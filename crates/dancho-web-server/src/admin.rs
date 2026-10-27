@@ -29,6 +29,22 @@ pub fn routes() -> Router<Engine> {
         .route("/api/admin/users/{id}/chats", get(user_chats))
         .route("/api/admin/chats/{id}", get(chat))
         .route("/api/admin/export", get(export))
+        .route("/api/admin/usage", get(usage))
+}
+
+/// Whether this user may see everything. Development is all admin.
+pub async fn is_admin(engine: &Engine, user: &str) -> anyhow::Result<bool> {
+    if matches!(*engine.auth, Auth::Dev) {
+        return Ok(true);
+    }
+    let username: Option<Option<String>> =
+        sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
+            .bind(user)
+            .fetch_optional(&engine.pool)
+            .await?;
+    Ok(username
+        .flatten()
+        .is_some_and(|name| engine.admins.contains(&name)))
 }
 
 /// A signed-in user whose username is in `DANCHO_WEB_ADMINS`.
@@ -153,7 +169,7 @@ async fn transcript(engine: &Engine, chat: &str) -> anyhow::Result<Option<Value>
             (answered.unwrap_or(asked), trace)
         })
         .collect();
-    let messages: Vec<Value> = db::messages(&engine.pool, chat)
+    let messages: Vec<Value> = db::messages(&engine.pool, chat, engine.files_base())
         .await?
         .into_iter()
         .map(|message| {
@@ -197,4 +213,82 @@ async fn export(State(engine): State<Engine>, _: Admin) -> Result<Response, ApiE
         body,
     )
         .into_response())
+}
+
+/// Where the Token Plan's own usage page is. No documented API returns the
+/// remaining balance, so the console is the honest answer for that.
+const CONSOLE_URL: &str = "https://modelstudio.console.alibabacloud.com/";
+
+#[derive(serde::Serialize, FromRow)]
+struct ModelUsage {
+    model: String,
+    replies: i64,
+    input_tokens: i64,
+    output_tokens: i64,
+}
+
+async fn model_usage(engine: &Engine, since: &str) -> anyhow::Result<Vec<ModelUsage>> {
+    Ok(sqlx::query_as(
+        "SELECT json_extract(trace, '$.model') AS model, count(*) AS replies, \
+         coalesce(sum(json_extract(trace, '$.usage.input_tokens')), 0) AS input_tokens, \
+         coalesce(sum(json_extract(trace, '$.usage.output_tokens')), 0) AS output_tokens \
+         FROM traces WHERE json_extract(trace, '$.started_at') >= ? \
+         AND json_extract(trace, '$.model') != '' \
+         GROUP BY model ORDER BY replies DESC",
+    )
+    .bind(since)
+    .fetch_all(&engine.pool)
+    .await?)
+}
+
+async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, ApiError> {
+    let now = time::OffsetDateTime::now_utc();
+    let today = format!("{}T00:00:00Z", now.date());
+    let month = format!(
+        "{:04}-{:02}-01T00:00:00Z",
+        now.year(),
+        u8::from(now.month())
+    );
+    let images = |since: String| {
+        let pool = engine.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM files WHERE kind = 'generated' AND created_at >= ?",
+            )
+            .bind(since)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let exhausted: Option<(String, String)> = sqlx::query_as(
+        "SELECT json_extract(trace, '$.started_at'), json_extract(trace, '$.error') FROM traces \
+         WHERE json_extract(trace, '$.ending') = 'failed' \
+         AND lower(json_extract(trace, '$.error')) LIKE '%quota%' \
+         AND json_extract(trace, '$.started_at') >= ? \
+         ORDER BY json_extract(trace, '$.started_at') DESC LIMIT 1",
+    )
+    .bind(format!(
+        "{}T00:00:00Z",
+        (now - time::Duration::days(7)).date()
+    ))
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let serper = match engine.tools.balance().await {
+        Some(balance) => json!({ "balance": balance }),
+        None => Value::Null,
+    };
+    Ok(Json(json!({
+        "serper": serper,
+        "qwen": {
+            "today": model_usage(&engine, &today).await?,
+            "month": model_usage(&engine, &month).await?,
+        },
+        "images": {
+            "today": images(today.clone()).await.map_err(anyhow::Error::from)?,
+            "month": images(month.clone()).await.map_err(anyhow::Error::from)?,
+        },
+        "quota_exhausted": exhausted.map(|(at, error)| json!({ "at": at, "error": error })),
+        "console_url": CONSOLE_URL,
+    })))
 }

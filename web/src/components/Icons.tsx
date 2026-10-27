@@ -36,3 +36,6 @@ export const IconChevron = (p: P) => <Svg {...p}><path d="M9 6l6 6-6 6" /></Svg>
 const THUMB = "M7 11v9H4v-9h3zM7 11l3.6-7c1.3 0 2.4 1 2.4 2.3V9h5.1a1.9 1.9 0 0 1 1.9 2.2l-1.2 7.1A2 2 0 0 1 16.8 20H7";
 export const IconThumbUp = (p: P) => <Svg {...p}><path d={THUMB} /></Svg>;
 export const IconThumbDown = (p: P) => <Svg {...p}><path d={THUMB} transform="rotate(180 12 12)" /></Svg>;
+export const IconImage = (p: P) => <Svg {...p}><rect x="4" y="5" width="16" height="14" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M20 16l-5-5-7 8" /></Svg>;
+export const IconMic = (p: P) => <Svg {...p}><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></Svg>;
+export const IconDownload = (p: P) => <Svg {...p}><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" /></Svg>;

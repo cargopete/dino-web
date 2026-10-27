@@ -37,6 +37,20 @@ impl Serper {
         }
     }
 
+    /// Serper's own account endpoint, beside the search one.
+    pub async fn balance(&self) -> Option<i64> {
+        let account = self.endpoint.trim_end_matches("/search").to_owned() + "/account";
+        let response = self
+            .client
+            .get(account)
+            .header("X-API-KEY", &self.key)
+            .send()
+            .await
+            .ok()?;
+        let body: serde_json::Value = response.error_for_status().ok()?.json().await.ok()?;
+        body["balance"].as_i64()
+    }
+
     pub async fn search(
         &self,
         query: &str,

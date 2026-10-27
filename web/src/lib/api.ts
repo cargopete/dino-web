@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, Me, Rating, StreamEvent } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, Me, Model, PlanUsage, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -51,7 +51,10 @@ export const api = {
   deleteAccount: () => call<void>("/me", { method: "DELETE" }),
   feedback: (messageId: string, rating: Rating, comment?: string) =>
     call<Feedback>(`/messages/${messageId}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment: comment || undefined }) }),
+  models: () => call<Model[]>("/models"),
+  upload: (jpeg: Blob) => call<Upload>("/uploads", { method: "POST", body: jpeg, headers: { "content-type": "image/jpeg" } }),
   admin: {
+    usage: () => call<PlanUsage>("/admin/usage"),
     users: () => call<AdminUser[]>("/admin/users"),
     chats: (userId: string) => call<AdminChatSummary[]>(`/admin/users/${userId}/chats`),
     chat: (id: string) => call<AdminChat>(`/admin/chats/${id}`),
@@ -59,16 +62,18 @@ export const api = {
   },
 };
 
+export type Outgoing = { content: string; model?: string; images?: string[] };
+
 export async function* sendMessage(
   id: string,
-  content: string,
+  { content, model, images }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const res = await fetch(`${BASE}/api/chats/${id}/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify({ content, lang }),
+    body: JSON.stringify({ content, lang, model, images: images?.length ? images : undefined }),
     credentials: "include",
     signal,
   });

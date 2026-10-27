@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
+import { useModels } from "@/lib/models";
 import { useChats } from "@/lib/useChats";
-import type { Me } from "@/lib/types";
+import type { ImageRef, Me } from "@/lib/types";
 import { Composer } from "./Composer";
 import { EmptyState } from "./EmptyState";
 import { IconMenu, IconPlus } from "./Icons";
@@ -15,6 +16,9 @@ type Props = { me: Me; onUsage: () => void; onSignOut: () => void; onDeleteAccou
 
 export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const c = useChats(onUsage, me.usage.limit);
+  const models = useModels();
+  const names = Object.fromEntries(models.list.map((m) => [m.key, m.name]));
+  const send = (text: string, images: ImageRef[] = []) => c.send(text, { model: models.current?.key, images });
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
   const found = c.chats.find((x) => x.id === c.activeId);
@@ -76,13 +80,13 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} />
+          <Thread turns={turns} names={names} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : (
-          <EmptyState onPick={c.send} />
+          <EmptyState onPick={(prompt) => void send(prompt)} />
         )}
-        <Composer busy={c.busy} onSend={c.send} onStop={c.stop} autoFocusKey={c.activeId ?? "new"} />
+        <Composer busy={c.busy} onSend={send} onStop={c.stop} autoFocusKey={c.activeId ?? "new"} models={models} />
       </main>
     </div>
   );

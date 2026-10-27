@@ -87,9 +87,9 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
 
 function Account({ me, onSignOut, onDeleteAccount }: { me: Me; onSignOut: () => void; onDeleteAccount: () => void }) {
   const { t } = useI18n();
-  const { used, limit } = me.usage;
+  const { used, limit, images_used, images_limit } = me.usage;
   return (
-    <div className="flex flex-col gap-2 border-t border-line px-4 py-3" aria-label={t.account}>
+    <div className="flex flex-col gap-2 border-t border-line px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]" aria-label={t.account}>
       {me.username && (
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="grid size-6 shrink-0 place-items-center rounded-full bg-inset font-mono text-[0.7rem] text-ink">
@@ -106,6 +106,11 @@ function Account({ me, onSignOut, onDeleteAccount }: { me: Me; onSignOut: () => 
       <p className={`label ${used >= limit ? "text-rust" : "text-faint"}`}>
         {limit < 4_000_000_000 ? t.usage(used, limit) : t.footer}
       </p>
+      {images_limit !== undefined && (
+        <p className={`label -mt-1.5 ${images_used >= images_limit ? "text-rust" : "text-faint"}`}>
+          {t.imageUsage(images_used, images_limit)}
+        </p>
+      )}
       <div className="flex items-center gap-4">
         {me.admin && (
           <Link href="/admin" className="label text-faint hover:text-ink">

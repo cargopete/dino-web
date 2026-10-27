@@ -11,9 +11,13 @@ const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["lati
 export const metadata: Metadata = {
   title: "dancho",
   description: "A chat assistant that can search Google and read the pages it finds.",
+  appleWebApp: { title: "dancho", statusBarStyle: "default" },
+  icons: { apple: "/apple-touch-icon.png" },
 };
 
 export const viewport: Viewport = {
+  // Lets the composer reach the bottom edge; it pads itself by the safe-area inset.
+  viewportFit: "cover",
   themeColor: [
     { media: "(prefers-color-scheme: dark)", color: "#171614" },
     { media: "(prefers-color-scheme: light)", color: "#fbfbfa" },

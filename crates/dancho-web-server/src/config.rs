@@ -23,6 +23,28 @@ pub struct Config {
     pub daily_limit: u32,
     /// Usernames allowed into the admin view.
     pub admins: Vec<String>,
+    pub daily_images: u32,
+    /// Where the API is reached from the browser, for absolute file links.
+    /// Absent means links are relative, as in development behind the rewrite.
+    pub public_url: Option<String>,
+}
+
+impl Config {
+    /// Photos and generated images live beside the database.
+    pub fn files_dir(&self) -> std::path::PathBuf {
+        std::path::Path::new(&self.database)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("files")
+    }
+
+    /// The native `DashScope` host, for the image API, which compatible mode lacks.
+    pub fn native_base(&self) -> String {
+        self.api_base
+            .trim_end_matches('/')
+            .trim_end_matches("/compatible-mode/v1")
+            .to_owned()
+    }
 }
 
 #[derive(Clone)]
@@ -57,6 +79,12 @@ impl Config {
         if dancho_model::builtin_profile(&model).is_none() {
             bail!("DANCHO_WEB_MODEL={model} is not a known dancho model profile");
         }
+        let daily_images = match non_empty("DANCHO_WEB_DAILY_IMAGES") {
+            Some(raw) => raw
+                .parse()
+                .with_context(|| format!("DANCHO_WEB_DAILY_IMAGES={raw} is not a count"))?,
+            None => 10,
+        };
         let daily_limit = match non_empty("DANCHO_WEB_DAILY_LIMIT") {
             Some(raw) => raw
                 .parse()
@@ -82,6 +110,9 @@ impl Config {
                         .collect()
                 })
                 .unwrap_or_default(),
+            daily_images,
+            public_url: non_empty("DANCHO_WEB_PUBLIC_URL")
+                .map(|u| u.trim_end_matches('/').to_owned()),
         })
     }
 }

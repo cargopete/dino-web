@@ -1,34 +1,45 @@
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
 import { Feedback } from "./Feedback";
+import { GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { Sources } from "./Sources";
 import { Thinking } from "./Thinking";
 import { ToolRow } from "./ToolRow";
 
-export function TurnView({ turn }: { turn: Turn }) {
+type Props = { turn: Turn; names: Record<string, string> };
+
+export function TurnView({ turn, names }: Props) {
   if (turn.role === "user") {
+    const text = turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-[10px] border border-line bg-inset px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">
-          {turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")}
-        </div>
+      <div className="flex flex-col items-end gap-2">
+        {!!turn.images?.length && <Photos images={turn.images} />}
+        {text && (
+          <div className="max-w-[85%] rounded-[10px] border border-line bg-inset px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {text}
+          </div>
+        )}
       </div>
     );
   }
-  return <AssistantTurn turn={turn} />;
+  return <AssistantTurn turn={turn} names={names} />;
 }
 
-function AssistantTurn({ turn }: { turn: Turn }) {
+function AssistantTurn({ turn, names }: Props) {
   const { t } = useI18n();
   const last = turn.parts.at(-1);
   const waiting = turn.streaming && (!last || last.kind !== "text");
   return (
     <article className="turn min-w-0">
-      <p className="kicker mb-2">dancho</p>
+      <p className="mb-2 flex items-baseline gap-3">
+        <span className="kicker">dancho</span>
+        {turn.model && <span className="label text-faint">{names[turn.model] ?? turn.model}</span>}
+      </p>
       {turn.parts.map((p, i) => {
         if (p.kind === "text") return <Markdown key={i} text={p.text} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;
+        if (p.kind === "image") return <GeneratedImage key={p.id} url={p.url} prompt={p.prompt} />;
         return <ToolRow key={p.id} tool={p} />;
       })}
       {waiting && !turn.parts.some((p) => p.kind === "tool" && p.status === "running") && (

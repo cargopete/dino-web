@@ -64,6 +64,8 @@ pub struct Message {
     pub sources: Vec<Source>,
     pub created_at: String,
     pub feedback: Option<Feedback>,
+    pub model: Option<String>,
+    pub images: Vec<crate::images::ImageRef>,
 }
 
 #[derive(FromRow)]
@@ -75,6 +77,7 @@ struct MessageRow {
     created_at: String,
     rating: Option<i64>,
     comment: Option<String>,
+    model: Option<String>,
 }
 
 impl From<MessageRow> for Message {
@@ -89,12 +92,14 @@ impl From<MessageRow> for Message {
                 rating,
                 comment: row.comment,
             }),
+            model: row.model,
+            images: Vec::new(),
         }
     }
 }
 
 const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at, \
-     f.rating, f.comment";
+     f.rating, f.comment, m.model";
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
@@ -152,7 +157,8 @@ pub async fn delete_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<bo
     Ok(done.rows_affected() > 0)
 }
 
-pub async fn messages(pool: &SqlitePool, chat: &str) -> Result<Vec<Message>> {
+/// `files_base` prefixes image links: the API's public origin, or empty.
+pub async fn messages(pool: &SqlitePool, chat: &str, files_base: &str) -> Result<Vec<Message>> {
     let rows: Vec<MessageRow> = sqlx::query_as(&format!(
         "SELECT {MESSAGE_COLUMNS} FROM messages m \
          LEFT JOIN feedback f ON f.message_id = m.id \
@@ -161,7 +167,40 @@ pub async fn messages(pool: &SqlitePool, chat: &str) -> Result<Vec<Message>> {
     .bind(chat)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(Message::from).collect())
+    let links: Vec<(String, String)> = sqlx::query_as(
+        "SELECT mi.message_id, mi.file_id FROM message_images mi \
+         JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ? \
+         ORDER BY mi.position",
+    )
+    .bind(chat)
+    .fetch_all(pool)
+    .await?;
+    let mut messages: Vec<Message> = rows.into_iter().map(Message::from).collect();
+    for (message, file) in links {
+        if let Some(found) = messages.iter_mut().find(|m| m.id == message) {
+            found.images.push(crate::images::ImageRef {
+                url: format!("{files_base}/api/files/{file}"),
+                id: file,
+            });
+        }
+    }
+    Ok(messages)
+}
+
+pub async fn link_images(
+    pool: &SqlitePool,
+    message: &str,
+    images: &[crate::images::ImageRef],
+) -> Result<()> {
+    for (position, image) in images.iter().enumerate() {
+        sqlx::query("INSERT INTO message_images (message_id, file_id, position) VALUES (?, ?, ?)")
+            .bind(message)
+            .bind(&image.id)
+            .bind(i64::try_from(position).unwrap_or(i64::MAX))
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn add_message(
@@ -170,16 +209,18 @@ pub async fn add_message(
     role: &str,
     content: &str,
     sources: &[Source],
+    model: Option<&str>,
 ) -> Result<Message> {
     let row: MessageRow = sqlx::query_as(
-        "INSERT INTO messages (id, chat_id, role, content, sources) VALUES (?, ?, ?, ?, ?) \
-         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment",
+        "INSERT INTO messages (id, chat_id, role, content, sources, model) VALUES (?, ?, ?, ?, ?, ?) \
+         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model",
     )
     .bind(new_id())
     .bind(chat)
     .bind(role)
     .bind(content)
     .bind(serde_json::to_string(sources)?)
+    .bind(model)
     .fetch_one(pool)
     .await?;
     sqlx::query("UPDATE chats SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")

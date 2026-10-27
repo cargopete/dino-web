@@ -4,7 +4,9 @@ mod auth;
 mod chat;
 mod config;
 mod db;
+mod images;
 mod lang;
+mod models;
 mod tools;
 mod trace;
 
@@ -18,7 +20,6 @@ use dancho_model::ModelError;
 use dancho_model::ModelSession;
 use dancho_model::qwen::QwenConfig;
 use dancho_model::qwen::QwenSession;
-use dancho_protocol::ModelProfile;
 use dancho_protocol::ToolDefinition;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -34,16 +35,18 @@ use crate::tools::search::Serper;
 struct Qwen {
     api_base: String,
     api_key: String,
-    profile: ModelProfile,
 }
 
 impl SessionFactory for Qwen {
     fn create(
         &self,
+        model: &str,
         system_prompt: String,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
-        let mut config = QwenConfig::new(&self.api_base, self.profile.clone());
+        let profile = dancho_model::builtin_profile(model)
+            .ok_or_else(|| ModelError::Configuration(format!("unknown model {model}")))?;
+        let mut config = QwenConfig::new(&self.api_base, profile);
         config.api_key = Some(self.api_key.clone());
         config.system_prompt = system_prompt;
         config.tools = tools;
@@ -67,12 +70,22 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("SERPER_API_KEY is not set: web_search is off");
     }
     let tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
-    let profile = dancho_model::builtin_profile(&config.model).context("unknown model")?;
+    if !models::is_offered(&config.model) {
+        anyhow::bail!(
+            "DANCHO_WEB_MODEL={} is not one of the offered models",
+            config.model
+        );
+    }
     let sessions = Arc::new(Qwen {
         api_base: config.api_base.clone(),
         api_key: config.qwen_api_key.clone(),
-        profile,
     });
+    let files = images::Store::new(config.files_dir(), pool.clone(), config.public_url.clone())?;
+    let swept = files.sweep().await?;
+    if swept > 0 {
+        tracing::info!(swept, "removed image files whose account was deleted");
+    }
+    let painter = images::Painter::new(&config.native_base(), config.qwen_api_key.clone());
     let cors = match &config.auth {
         Auth::Password(password) => Some(cors(&password.app_url)?),
         Auth::Dev => {
@@ -82,7 +95,10 @@ async fn main() -> anyhow::Result<()> {
     };
     let engine = Engine::new(pool, tools, sessions)
         .with_auth(config.auth.clone(), config.daily_limit)
-        .with_admins(config.admins.clone());
+        .with_admins(config.admins.clone())
+        .with_model(config.model.clone())
+        .with_files(files)
+        .with_painter(painter, config.daily_images);
     let app = api::router(engine)
         .layer(tower::util::option_layer(cors))
         .layer(TraceLayer::new_for_http());

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Trace, TraceTool } from "@/lib/types";
+import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, ModelUsage, PlanUsage, Trace, TraceTool } from "@/lib/types";
 import { IconChevron } from "./Icons";
 import { Markdown } from "./Markdown";
 
@@ -22,6 +22,7 @@ export function Admin() {
   const [chats, setChats] = useState<AdminChatSummary[] | null>(null);
   const [chat, setChat] = useState<AdminChat | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [usage, setUsage] = useState<PlanUsage | string | null>(null);
 
   const fail = (e: unknown) => {
     if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setGate({ kind: "denied" });
@@ -35,6 +36,7 @@ export function Admin() {
         if (!me.admin) return setGate({ kind: "denied" });
         setUsers(await api.admin.users());
         setGate({ kind: "ok" });
+        api.admin.usage().then(setUsage, (e: Error) => setUsage(e.message));
       } catch (e) {
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setGate({ kind: "denied" });
         else setGate({ kind: "down", detail: (e as Error).message });
@@ -89,6 +91,7 @@ export function Admin() {
         </a>
       </header>
       <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
+        {!user && <Usage usage={usage} />}
         <nav className="mb-6 flex flex-wrap items-center gap-2 text-sm" aria-label="Breadcrumb">
           <button type="button" className={user ? crumb : "text-ink"} onClick={() => {
               setUser(null);
@@ -124,6 +127,81 @@ export function Admin() {
           <Users users={users} onOpen={openUser} />
         )}
       </main>
+    </div>
+  );
+}
+
+const num = (n: number) => n.toLocaleString();
+
+function Usage({ usage }: { usage: PlanUsage | string | null }) {
+  if (usage === null) return <p className="mb-8 text-sm text-muted">Loading usage...</p>;
+  if (typeof usage === "string") {
+    return <p className="mb-8 text-sm text-muted">Usage unavailable: {usage}</p>;
+  }
+  const q = usage.quota_exhausted;
+  return (
+    <section className="mb-10" aria-label="Plan usage">
+      {q && (
+        <div role="alert" className="mb-4 rounded-[10px] border border-rust bg-wash-rust px-4 py-3 text-sm">
+          <p className="label mb-1 text-rust">Token Plan quota exhausted</p>
+          <p className="text-ink">
+            A reply failed for lack of quota at {when(q.at)}: <span className="font-mono text-[0.8rem]">{q.error}</span>
+          </p>
+        </div>
+      )}
+      <div className="grid gap-4 sm:grid-cols-[auto_auto_1fr]">
+        <Stat label="Serper balance" value={usage.serper ? num(usage.serper.balance) : "unknown"} />
+        <Stat label="Images" value={`${num(usage.images.today)} today · ${num(usage.images.month)} month`} />
+        <div className="flex flex-col justify-end sm:items-end">
+          <a href={usage.console_url} target="_blank" rel="noopener noreferrer" className="text-sm text-accent underline-offset-4 hover:underline">
+            Exact remaining Token Plan balance (Alibaba console)
+          </a>
+        </div>
+      </div>
+      <div className="mt-5 grid gap-6 lg:grid-cols-2">
+        <ModelTable title="Qwen today" rows={usage.qwen.today} />
+        <ModelTable title="Qwen this month" rows={usage.qwen.month} />
+      </div>
+    </section>
+  );
+}
+
+const Stat = ({ label, value }: { label: string; value: string }) => (
+  <div className="rounded-[10px] border border-line bg-elev px-4 py-3">
+    <p className="label text-muted">{label}</p>
+    <p className="mt-1 font-mono text-ink">{value}</p>
+  </div>
+);
+
+function ModelTable({ title, rows }: { title: string; rows: ModelUsage[] }) {
+  return (
+    <div className="min-w-0">
+      <p className="kicker mb-2">{title}</p>
+      {rows.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-sm">
+            <thead>
+              <tr>
+                {["Model", "Replies", "Input", "Output"].map((h) => (
+                  <th key={h} className={th}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.model}>
+                  <td className={`${td} font-mono`}>{r.model}</td>
+                  <td className={`${td} font-mono`}>{num(r.replies)}</td>
+                  <td className={`${td} font-mono`}>{num(r.input_tokens)}</td>
+                  <td className={`${td} font-mono`}>{num(r.output_tokens)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="text-sm text-muted">No replies.</p>
+      )}
     </div>
   );
 }
@@ -220,6 +298,7 @@ function MessageView({ m, username }: { m: AdminMessage; username: string }) {
       <p className="mb-2 flex flex-wrap items-baseline gap-x-3">
         <span className="kicker">{user ? username : "dancho"}</span>
         <span className="label text-faint">{when(m.created_at)}</span>
+        {m.model && <span className="label text-faint">{m.model}</span>}
         {m.feedback && (
           <span className={`label ${m.feedback.rating === 1 ? "text-ok" : "text-rust"}`}>
             {m.feedback.rating === 1 ? "rated up" : "rated down"}
@@ -230,6 +309,16 @@ function MessageView({ m, username }: { m: AdminMessage; username: string }) {
         <div className="rounded-[10px] border border-line bg-inset px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.content}</div>
       ) : (
         <Markdown text={m.content} />
+      )}
+      {!!m.images?.length && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {m.images.map((img) => (
+            <a key={img.id} href={img.url} target="_blank" rel="noopener noreferrer">
+              {/* eslint-disable-next-line @next/next/no-img-element -- served by the API with the session cookie */}
+              <img src={img.url} alt="" className="size-24 rounded-[8px] border border-line bg-inset object-cover" />
+            </a>
+          ))}
+        </div>
       )}
       {m.feedback?.comment && (
         <p className="mt-2 border-l-2 border-rust pl-3 text-sm text-muted">&ldquo;{m.feedback.comment}&rdquo;</p>

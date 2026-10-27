@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use base64::Engine as _;
 use dancho_model::ModelError;
 use dancho_model::ModelSession;
 use dancho_model::SessionState;
@@ -16,6 +17,7 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use serde::Serialize;
 use serde_json::Value;
+use serde_json::json;
 use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
@@ -23,6 +25,9 @@ use crate::config::Auth;
 use crate::db;
 use crate::db::Message;
 use crate::db::Source;
+use crate::images::ImageRef;
+use crate::images::Painter;
+use crate::images::Store;
 use crate::lang::Lang;
 use crate::tools;
 use crate::tools::Tools;
@@ -39,6 +44,7 @@ const DEFAULT_TITLE: &str = "New chat";
 pub trait SessionFactory: Send + Sync {
     fn create(
         &self,
+        model: &str,
         system_prompt: String,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError>;
@@ -54,6 +60,10 @@ pub struct Engine {
     pub limiter: Arc<crate::auth::Limiter>,
     /// Usernames allowed into `/api/admin`.
     pub admins: Arc<Vec<String>>,
+    pub default_model: String,
+    pub files: Option<Arc<Store>>,
+    pub painter: Option<Arc<Painter>>,
+    pub daily_images: u32,
     busy: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -69,11 +79,21 @@ impl Drop for Busy {
     }
 }
 
-/// The reply as it is written: its text, its sources and its trace.
+/// The reply as it is written: its text, sources, images and trace.
 struct Draft {
+    user: String,
+    chat: String,
     text: String,
     sources: Vec<Source>,
+    images: Vec<ImageRef>,
     recorder: Recorder,
+}
+
+/// A photo sent with a message, already checked and read from disk.
+pub struct Attachment {
+    pub image: ImageRef,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
 }
 
 /// One message to answer, and who asked it.
@@ -82,7 +102,13 @@ pub struct Ask {
     pub chat: db::Chat,
     pub content: String,
     pub lang: Lang,
+    pub model: String,
+    pub images: Vec<Attachment>,
 }
+
+const GENERATE_IMAGE: &str = "generate_image";
+const EDIT_IMAGE: &str = "edit_image";
+const MAX_IMAGE_PROMPT: usize = 2_000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
@@ -110,6 +136,11 @@ pub enum Event {
     Title {
         title: String,
     },
+    Image {
+        id: String,
+        url: String,
+        prompt: String,
+    },
     Done(Message),
     Error {
         message: String,
@@ -126,6 +157,7 @@ impl Event {
             Self::ToolDone { .. } => "tool_done",
             Self::Sources { .. } => "sources",
             Self::Title { .. } => "title",
+            Self::Image { .. } => "image",
             Self::Done(_) => "done",
             Self::Error { .. } => "error",
         }
@@ -156,8 +188,69 @@ impl Engine {
             daily_limit: u32::MAX,
             limiter: Arc::default(),
             admins: Arc::default(),
+            default_model: crate::models::DEFAULT.into(),
+            files: None,
+            painter: None,
+            daily_images: u32::MAX,
             busy: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_model(mut self, model: String) -> Self {
+        self.default_model = model;
+        self
+    }
+
+    #[must_use]
+    pub fn with_files(mut self, store: Store) -> Self {
+        self.files = Some(Arc::new(store));
+        self
+    }
+
+    #[must_use]
+    pub fn with_painter(mut self, painter: Painter, daily_images: u32) -> Self {
+        self.painter = Some(Arc::new(painter));
+        self.daily_images = daily_images;
+        self
+    }
+
+    /// Prefix for image links in responses: the API's public origin, or empty.
+    pub fn files_base(&self) -> &str {
+        self.files.as_ref().map_or("", |store| store.base())
+    }
+
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        let mut tools = self.tools.definitions();
+        if self.painter.is_some() && self.files.is_some() {
+            tools.push(ToolDefinition {
+                name: GENERATE_IMAGE.into(),
+                description: "Draw a new picture from a description, when the user asks for \
+                              an image, illustration, logo, card or similar. Describe it in \
+                              detail, in English or the user's language."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "prompt": { "type": "string" } },
+                    "required": ["prompt"]
+                }),
+            });
+            tools.push(ToolDefinition {
+                name: EDIT_IMAGE.into(),
+                description: "Change a photo the user sent, or a picture you drew earlier \
+                              in this chat, as the prompt says. `image` is its id."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "prompt": { "type": "string" },
+                        "image": { "type": "string" }
+                    },
+                    "required": ["prompt", "image"]
+                }),
+            });
+        }
+        tools
     }
 
     #[must_use]
@@ -198,15 +291,20 @@ impl Engine {
             chat,
             content,
             lang,
+            model,
+            images,
         } = ask;
         let lang = *lang;
-        let asked = db::add_message(&self.pool, &chat.id, "user", content, &[]).await?;
+        let mut asked = db::add_message(&self.pool, &chat.id, "user", content, &[], None).await?;
+        let attached: Vec<ImageRef> = images.iter().map(|a| a.image.clone()).collect();
+        db::link_images(&self.pool, &asked.id, &attached).await?;
+        asked.images.clone_from(&attached);
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
 
         let mut session = match self
             .sessions
-            .create(system_prompt(lang), self.tools.definitions())
+            .create(model, system_prompt(lang), self.definitions())
         {
             Ok(session) => session,
             Err(error) => {
@@ -222,27 +320,26 @@ impl Engine {
             }
         };
 
-        if let Some(saved) = db::load_state(&self.pool, &chat.id).await? {
-            let restored = serde_json::from_str::<SessionState>(&saved)
-                .map_err(|error| error.to_string())
-                .and_then(|state| session.restore_state(&state).map_err(|e| e.to_string()));
-            if let Err(error) = restored {
-                tracing::warn!(chat = %chat.id, "starting the model history afresh: {error}");
-            }
-        }
+        self.restore(session.as_mut(), &chat.id).await?;
 
         let mut draft = Draft {
+            user: user.clone(),
+            chat: chat.id.clone(),
             text: String::new(),
             sources: Vec::new(),
+            images: Vec::new(),
             recorder: Recorder::start(&session.profile().key),
         };
+        let input = model_input(content, images);
         let ending = self
-            .run_turns(session.as_mut(), content, lang, tx, &mut draft)
+            .run_turns(session.as_mut(), input, lang, tx, &mut draft)
             .await;
         let Draft {
             text,
             sources,
+            images: drawn,
             recorder,
+            ..
         } = draft;
         let trace = match &ending {
             Ending::Finished => recorder.finish(TraceEnding::Finished, None),
@@ -251,16 +348,20 @@ impl Engine {
         };
 
         if matches!(ending, Ending::Finished) {
-            let _ = session.elide_tool_results(KEEP_RECENT_RESULTS);
-            match session.export_state() {
-                Ok(state) => {
-                    db::save_state(&self.pool, &chat.id, &serde_json::to_string(&state)?).await?;
-                }
-                Err(error) => tracing::warn!(chat = %chat.id, "history not saved: {error}"),
-            }
+            self.save_history(session.as_mut(), &chat.id).await?;
         }
-        if !text.is_empty() || matches!(ending, Ending::Finished) {
-            let reply = db::add_message(&self.pool, &chat.id, "assistant", &text, &sources).await?;
+        if !text.is_empty() || !drawn.is_empty() || matches!(ending, Ending::Finished) {
+            let mut reply = db::add_message(
+                &self.pool,
+                &chat.id,
+                "assistant",
+                &text,
+                &sources,
+                Some(model),
+            )
+            .await?;
+            db::link_images(&self.pool, &reply.id, &drawn).await?;
+            reply.images = drawn;
             db::save_trace(&self.pool, &asked_id, Some(&reply.id), &trace).await?;
             if chat.title == DEFAULT_TITLE {
                 let title = title_from(content);
@@ -284,17 +385,45 @@ impl Engine {
         Ok(())
     }
 
+    /// Puts the chat's saved history into a new session. Every offered model
+    /// speaks the same protocol through the same adapter, so the history carries
+    /// over when the model changes; anything else starts afresh, and says so.
+    async fn restore(&self, session: &mut dyn ModelSession, chat: &str) -> anyhow::Result<()> {
+        let Some(saved) = db::load_state(&self.pool, chat).await? else {
+            return Ok(());
+        };
+        let key = session.profile().key.clone();
+        let restored = serde_json::from_str::<SessionState>(&saved)
+            .map_err(|error| error.to_string())
+            .and_then(|mut state| {
+                state.model_key = key;
+                session.restore_state(&state).map_err(|e| e.to_string())
+            });
+        if let Err(error) = restored {
+            tracing::warn!(chat = %chat, "starting the model history afresh: {error}");
+        }
+        Ok(())
+    }
+
+    /// Only a finished reply's history is kept: a stopped one would leave the
+    /// model mid-thought.
+    async fn save_history(&self, session: &mut dyn ModelSession, chat: &str) -> anyhow::Result<()> {
+        let _ = session.elide_tool_results(KEEP_RECENT_RESULTS);
+        match session.export_state() {
+            Ok(state) => db::save_state(&self.pool, chat, &serde_json::to_string(&state)?).await?,
+            Err(error) => tracing::warn!(chat = %chat, "history not saved: {error}"),
+        }
+        Ok(())
+    }
+
     async fn run_turns(
         &self,
         session: &mut dyn ModelSession,
-        content: &str,
+        mut input: TurnInput,
         lang: Lang,
         tx: &mpsc::Sender<Event>,
         draft: &mut Draft,
     ) -> Ending {
-        let mut input = TurnInput::User {
-            content: content.to_owned(),
-        };
         for round in 0..=MAX_TOOL_ROUNDS {
             let mut stream = match session.next(input).await {
                 Ok(stream) => stream,
@@ -344,14 +473,7 @@ impl Engine {
                 return Ending::Failed(format!("stopped after {MAX_TOOL_ROUNDS} rounds of tools"));
             }
             match self
-                .run_tools(
-                    &calls,
-                    lang,
-                    tx,
-                    &mut draft.sources,
-                    &mut draft.recorder,
-                    round + 1 == MAX_TOOL_ROUNDS,
-                )
+                .run_tools(&calls, lang, tx, draft, round + 1 == MAX_TOOL_ROUNDS)
                 .await
             {
                 Some(results) => input = TurnInput::ToolResults { results },
@@ -367,8 +489,7 @@ impl Engine {
         calls: &[ToolCall],
         lang: Lang,
         tx: &mpsc::Sender<Event>,
-        sources: &mut Vec<Source>,
-        recorder: &mut Recorder,
+        draft: &mut Draft,
         last_round: bool,
     ) -> Option<Vec<ToolResult>> {
         for call in calls {
@@ -379,15 +500,27 @@ impl Engine {
             };
             tx.send(started).await.ok()?;
         }
-        let raws = join_all(calls.iter().map(|call| async move {
-            let started = Instant::now();
-            let raw = self.tools.run(call, lang).await;
-            (raw, started.elapsed())
+        let (user, chat) = (draft.user.as_str(), draft.chat.as_str());
+        let drawn: Vec<String> = draft.images.iter().map(|i| i.id.clone()).collect();
+        let outcomes = join_all(calls.iter().map(|call| {
+            let drawn = &drawn;
+            async move {
+                let started = Instant::now();
+                let outcome = if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
+                    Outcome::Image(self.image_tool(call, user, chat, drawn).await)
+                } else {
+                    Outcome::Tool(self.tools.run(call, lang).await)
+                };
+                (outcome, started.elapsed())
+            }
         }))
         .await;
         let mut results = Vec::with_capacity(calls.len());
-        for (call, (raw, took)) in calls.iter().zip(raws) {
-            let mut done = tools::finish(raw, sources, lang);
+        for (call, (outcome, took)) in calls.iter().zip(outcomes) {
+            let (mut done, image) = match outcome {
+                Outcome::Tool(raw) => (tools::finish(raw, &mut draft.sources, lang), None),
+                Outcome::Image(result) => image_done(call, result, lang),
+            };
             if last_round {
                 done.output.content.push_str(
                     "\n\n[No more tool calls are available for this reply. Answer now with what you have.]",
@@ -395,7 +528,7 @@ impl Engine {
             }
             // Recorded before anything is sent, so a browser that leaves mid-round
             // does not take the record with it.
-            recorder.tool(ToolTrace {
+            draft.recorder.tool(ToolTrace {
                 id: call.id.clone(),
                 name: call.name.clone(),
                 input: call.arguments.clone(),
@@ -404,6 +537,16 @@ impl Engine {
                 output: done.output.content.clone(),
                 duration_ms: crate::trace::millis(took),
             });
+            if let Some((image, prompt)) = image {
+                draft.images.push(image.clone());
+                tx.send(Event::Image {
+                    id: image.id,
+                    url: image.url,
+                    prompt,
+                })
+                .await
+                .ok()?;
+            }
             tx.send(Event::ToolDone {
                 id: call.id.clone(),
                 ok: !done.output.is_error,
@@ -424,6 +567,139 @@ impl Engine {
             });
         }
         Some(results)
+    }
+
+    /// Draws or edits one picture, stores it, and spends one from the allowance.
+    async fn image_tool(
+        &self,
+        call: &ToolCall,
+        user: &str,
+        chat: &str,
+        drawn: &[String],
+    ) -> Result<(ImageRef, String), String> {
+        let (Some(painter), Some(files)) = (&self.painter, &self.files) else {
+            return Err("drawing is not available".into());
+        };
+        let prompt = call.arguments["prompt"].as_str().unwrap_or_default().trim();
+        if prompt.is_empty() || prompt.chars().count() > MAX_IMAGE_PROMPT {
+            return Err(format!("a prompt is 1 to {MAX_IMAGE_PROMPT} characters"));
+        }
+        let source = if call.name == EDIT_IMAGE {
+            let id = call.arguments["image"].as_str().unwrap_or_default();
+            Some(self.editable(files, user, chat, drawn, id).await?)
+        } else {
+            None
+        };
+        let allowed = crate::auth::take_image(&self.pool, user, self.daily_images)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !allowed {
+            return Err(format!(
+                "today's allowance of {} images is used up; it resets at midnight UTC",
+                self.daily_images
+            ));
+        }
+        let bytes = match painter.paint(prompt, source.as_deref()).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = crate::auth::give_back_image(&self.pool, user).await;
+                return Err(error.to_string());
+            }
+        };
+        let image = files
+            .save(user, "generated", "image/png", &bytes, Some(prompt))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok((image, prompt.to_owned()))
+    }
+
+    /// A data URL for an image this person may edit here: one they sent in this
+    /// chat, or one drawn in this chat or in this reply.
+    async fn editable(
+        &self,
+        files: &Store,
+        user: &str,
+        chat: &str,
+        drawn: &[String],
+        id: &str,
+    ) -> Result<String, String> {
+        let in_chat: Option<String> = sqlx::query_scalar(
+            "SELECT mi.file_id FROM message_images mi JOIN messages m ON m.id = mi.message_id \
+             WHERE m.chat_id = ? AND mi.file_id = ?",
+        )
+        .bind(chat)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        if in_chat.is_none() && !drawn.iter().any(|d| d == id) {
+            return Err(format!("there is no image {id} in this chat"));
+        }
+        let file = files
+            .load(id)
+            .await
+            .map_err(|e| e.to_string())?
+            .filter(|file| file.user_id == user)
+            .ok_or_else(|| format!("there is no image {id} in this chat"))?;
+        Ok(crate::images::data_url(&file.media_type, &file.bytes))
+    }
+}
+
+/// What the model is sent for this message: the text, and any photos with
+/// their ids, so it can name one to `edit_image`.
+fn model_input(content: &str, images: &[Attachment]) -> TurnInput {
+    if images.is_empty() {
+        return TurnInput::User {
+            content: content.to_owned(),
+        };
+    }
+    let ids: Vec<&str> = images.iter().map(|a| a.image.id.as_str()).collect();
+    TurnInput::UserWithImages {
+        content: format!(
+            "{content}\n\n[Photos attached, by id: {}. `edit_image` can take one.]",
+            ids.join(", ")
+        ),
+        images: images
+            .iter()
+            .map(|a| dancho_protocol::Image {
+                media_type: a.media_type.clone(),
+                data: base64::engine::general_purpose::STANDARD.encode(&a.bytes),
+            })
+            .collect(),
+    }
+}
+
+enum Outcome {
+    Tool(tools::Raw),
+    Image(Result<(ImageRef, String), String>),
+}
+
+fn image_done(
+    call: &ToolCall,
+    result: Result<(ImageRef, String), String>,
+    lang: Lang,
+) -> (tools::Done, Option<(ImageRef, String)>) {
+    match result {
+        Ok((image, prompt)) => (
+            tools::Done {
+                output: dancho_protocol::ToolOutput::success(format!(
+                    "Image {} is drawn and already shown to the user in your reply. Say a \
+                     line about it if useful; do not paste a link to it.",
+                    image.id
+                )),
+                summary: lang.drew(call.name == EDIT_IMAGE),
+                new_sources: Vec::new(),
+            },
+            Some((image, prompt)),
+        ),
+        Err(message) => (
+            tools::Done {
+                summary: message.clone(),
+                output: dancho_protocol::ToolOutput::error(message),
+                new_sources: Vec::new(),
+            },
+            None,
+        ),
     }
 }
 

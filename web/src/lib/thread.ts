@@ -1,17 +1,21 @@
-import type { Feedback, Message, Source, StreamEvent } from "./types";
+import type { Feedback, ImageRef, Message, Source, StreamEvent, ToolInput } from "./types";
 
 export type ToolStatus = "running" | "ok" | "failed";
 
 export type Part =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string }
-  | { kind: "tool"; id: string; name: string; input: { query?: string; url?: string }; status: ToolStatus; summary?: string };
+  | { kind: "tool"; id: string; name: string; input: ToolInput; status: ToolStatus; summary?: string }
+  | { kind: "image"; id: string; url: string; prompt?: string };
 
 export type Turn = {
   key: string;
   role: "user" | "assistant";
   parts: Part[];
   sources: Source[];
+  // Photos a person sent; generated images are parts of the reply.
+  images?: ImageRef[];
+  model?: string | null;
   streaming?: boolean;
   stopped?: boolean;
   error?: string;
@@ -20,12 +24,18 @@ export type Turn = {
   feedback?: Feedback | null;
 };
 
+const imageParts = (images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));
+
 export function fromMessage(m: Message): Turn {
+  const images = m.images ?? [];
+  const user = m.role === "user";
   return {
     key: m.id,
     role: m.role,
-    parts: [{ kind: "text", text: m.content }],
+    parts: [...(user ? [] : imageParts(images)), { kind: "text", text: m.content }],
     sources: m.sources,
+    images: user ? images : undefined,
+    model: m.model ?? null,
     messageId: m.id,
     feedback: m.feedback ?? null,
   };
@@ -65,16 +75,21 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
       };
     case "sources":
       return { ...turn, sources: mergeSources(turn.sources, ev.data.sources) };
+    case "image":
+      return { ...turn, parts: [...turn.parts, { kind: "image", ...ev.data }] };
     case "done": {
       const final = ev.data;
       // The stored message is authoritative; keep the tool rows unless the text disagrees.
-      const parts =
+      const kept =
         textOf(turn) === final.content
           ? turn.parts
           : [...turn.parts.filter((p) => p.kind !== "text"), { kind: "text" as const, text: final.content }];
+      const shown = new Set(kept.flatMap((p) => (p.kind === "image" ? [p.id] : [])));
+      const parts = [...imageParts((final.images ?? []).filter((i) => !shown.has(i.id))), ...kept];
       return {
         ...turn,
         parts,
+        model: final.model ?? turn.model,
         sources: final.sources.length ? final.sources : turn.sources,
         streaming: false,
         messageId: final.id,

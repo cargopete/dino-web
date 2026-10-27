@@ -1,6 +1,8 @@
-// Wire types from RFC-0001 and RFC-0002.
+// Wire types from RFC-0001, RFC-0002 and RFC-0003.
 
 export type Source = { title: string; url: string; snippet: string };
+
+export type ImageRef = { id: string; url: string };
 
 export type Message = {
   id: string;
@@ -9,7 +11,15 @@ export type Message = {
   sources: Source[];
   created_at: string;
   feedback: Feedback | null;
+  model: string | null;
+  images: ImageRef[];
 };
+
+export type Model = { key: string; name: string; vision: boolean; default: boolean };
+
+export type Upload = { id: string; url: string; media_type: string };
+
+export type ToolInput = { query?: string; url?: string; prompt?: string; image?: string };
 
 export type Rating = 1 | -1;
 
@@ -23,9 +33,10 @@ export type StreamEvent =
   | { event: "user"; data: Message }
   | { event: "text"; data: { text: string } }
   | { event: "reasoning"; data: { text: string } }
-  | { event: "tool"; data: { id: string; name: string; input: { query?: string; url?: string } } }
+  | { event: "tool"; data: { id: string; name: string; input: ToolInput } }
   | { event: "tool_done"; data: { id: string; ok: boolean; summary: string } }
   | { event: "sources"; data: { sources: Source[] } }
+  | { event: "image"; data: ImageRef & { prompt: string } }
   | { event: "title"; data: { title: string } }
   | { event: "done"; data: Message }
   | { event: "error"; data: { message: string } };
@@ -34,7 +45,7 @@ export type Me = {
   id: string;
   name: string;
   username: string | null;
-  usage: { used: number; limit: number };
+  usage: { used: number; limit: number; images_used: number; images_limit: number };
   consent: Consent;
   admin: boolean;
 };
@@ -81,3 +92,13 @@ export type Trace = {
 export type AdminMessage = Message & { trace: Trace | null };
 
 export type AdminChat = { id: string; title: string; user: { id: string; username: string }; messages: AdminMessage[] };
+
+export type ModelUsage = { model: string; replies: number; input_tokens: number; output_tokens: number };
+
+export type PlanUsage = {
+  serper: { balance: number } | null;
+  qwen: { today: ModelUsage[]; month: ModelUsage[] };
+  images: { today: number; month: number };
+  quota_exhausted: { at: string; error: string } | null;
+  console_url: string;
+};

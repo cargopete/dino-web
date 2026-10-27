@@ -1,12 +1,31 @@
-// A stand-in for dancho-web-server that speaks RFC-0001 and RFC-0002's /api, in memory.
-// Prompts containing "fail" end in an error event; "slow" doubles the delays.
+// A stand-in for dancho-web-server that speaks RFC-0001, RFC-0002 and RFC-0003's /api, in memory.
+// Prompts containing "fail" end in an error event; "slow" doubles the delays; "draw" generates an image.
 // One session for the whole process: it starts signed in as an admin with no consent.
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.PORT ?? 8787);
+const ORIGIN = `http://127.0.0.1:${PORT}`;
 const chats = new Map();
 const users = new Map();
+const files = new Map();
+const MODELS = [
+  { key: "qwen3.7-plus", name: "Qwen 3.7 Plus", vision: true, default: true },
+  { key: "qwen3.8-max", name: "Qwen 3.8 Max", vision: true, default: false },
+  { key: "qwen3.7-max", name: "Qwen 3.7 Max", vision: false, default: false },
+  { key: "deepseek-v4-pro", name: "DeepSeek V4 Pro", vision: false, default: false },
+  { key: "glm-5.3", name: "GLM 5.3", vision: false, default: false },
+];
+const IMAGE_LIMIT = 10;
+const fileRef = (id) => ({ id, url: `${ORIGIN}/api/files/${id}` });
+
+function drawn(prompt) {
+  const id = randomUUID();
+  const label = prompt.replace(/[<&>"]/g, "").slice(0, 40);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#cd8560"/><stop offset="1" stop-color="#1f6c9f"/></linearGradient></defs><rect width="1024" height="1024" fill="url(#g)"/><circle cx="700" cy="330" r="140" fill="#ece9e3" opacity="0.85"/><path d="M0 780 L300 520 L560 760 L760 600 L1024 820 V1024 H0Z" fill="#171614" opacity="0.8"/><text x="64" y="960" font-family="monospace" font-size="40" fill="#ece9e3">${label}</text></svg>`;
+  files.set(id, { type: "image/svg+xml", body: Buffer.from(svg), generated: true, at: now() });
+  return id;
+}
 let session = null;
 
 const now = () => new Date().toISOString();
@@ -22,7 +41,12 @@ const me = (u) => ({
   id: u.id,
   name: u.username,
   username: u.username,
-  usage: { used: [...chats.values()].filter((c) => c.user_id === u.id).flatMap((c) => c.messages).filter((m) => m.role === "user").length, limit: 50 },
+  usage: {
+    used: [...chats.values()].filter((c) => c.user_id === u.id).flatMap((c) => c.messages).filter((m) => m.role === "user").length,
+    limit: 50,
+    images_used: [...files.values()].filter((f) => f.generated).length,
+    images_limit: IMAGE_LIMIT,
+  },
   consent: u.consent,
   admin: u.admin,
 });
@@ -41,7 +65,7 @@ function seed() {
   mira.consent_at = now();
   const chat = { id: randomUUID(), user_id: mira.id, title: "Sofia weather", created_at: now(), updated_at: now(), messages: [] };
   chat.messages.push(
-    { id: randomUUID(), role: "user", content: "Weather in Sofia tomorrow?", sources: [], created_at: now(), feedback: null, trace: null },
+    { id: randomUUID(), role: "user", content: "Weather in Sofia tomorrow?", sources: [], created_at: now(), feedback: null, model: null, images: [], trace: null },
     {
       id: randomUUID(),
       role: "assistant",
@@ -49,9 +73,11 @@ function seed() {
       sources: [{ title: "Sinoptik", url: "https://www.sinoptik.bg/", snippet: "Прогноза за времето" }],
       created_at: now(),
       feedback: { rating: -1, comment: "It said 14, it was 8." },
+      model: "qwen3.7-plus",
+      images: [],
       trace: trace({ query: "Sofia weather tomorrow" }, "finished"),
     },
-    { id: randomUUID(), role: "user", content: "And Plovdiv?", sources: [], created_at: now(), feedback: null, trace: trace({ query: "Plovdiv weather" }, "failed") },
+    { id: randomUUID(), role: "user", content: "And Plovdiv?", sources: [], created_at: now(), feedback: null, model: null, images: [], trace: trace({ query: "Plovdiv weather" }, "failed") },
   );
   chats.set(chat.id, chat);
   session = addUser("pete", true).id;
@@ -84,6 +110,12 @@ function trace(input, ending) {
 function json(res, status, body) {
   res.writeHead(status, { "content-type": "application/json" });
   res.end(body === undefined ? undefined : JSON.stringify(body));
+}
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks);
 }
 
 async function readJson(req) {
@@ -133,7 +165,13 @@ function replyFor(prompt) {
 async function stream(req, res, chat) {
   const body = await readJson(req);
   const content = String(body.content ?? "").trim();
-  if (!content) return json(res, 400, { error: "content is empty" });
+  const ids = Array.isArray(body.images) ? body.images : [];
+  const model = MODELS.find((m) => m.key === (body.model ?? "qwen3.7-plus"));
+  if (!model) return json(res, 400, { error: "unknown model", code: "unknown_model" });
+  if (ids.length > 4) return json(res, 400, { error: "at most 4 images", code: "too_many_images" });
+  if (ids.some((id) => !files.has(id))) return json(res, 400, { error: "unknown image", code: "unknown_image" });
+  if (ids.length && !model.vision) return json(res, 400, { error: `${model.key} cannot see images`, code: "model_cannot_see" });
+  if (!content && !ids.length) return json(res, 400, { error: "content is empty" });
 
   res.writeHead(200, {
     "content-type": "text/event-stream",
@@ -149,7 +187,7 @@ async function stream(req, res, chat) {
   const slow = /slow/i.test(content) ? 2 : 1;
   const wait = (ms) => sleep(ms * slow);
 
-  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, trace: null };
+  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, model: null, images: ids.map(fileRef), trace: null };
   chat.messages.push(user);
   send("user", bare(user));
 
@@ -157,6 +195,19 @@ async function stream(req, res, chat) {
   send("reasoning", { text: "The user wants practical guidance. " });
   await wait(250);
   send("reasoning", { text: "A search will give current sources to cite." });
+
+  const images = [];
+  if (/draw|нарисувай/i.test(content)) {
+    const toolId = randomUUID();
+    const prompt = content.slice(0, 120);
+    const edit = ids.length > 0;
+    send("tool", { id: toolId, name: edit ? "edit_image" : "generate_image", input: edit ? { prompt, image: ids[0] } : { prompt } });
+    await wait(1500);
+    const id = drawn(prompt);
+    images.push(fileRef(id));
+    send("image", { ...fileRef(id), prompt });
+    send("tool_done", { id: toolId, ok: true, summary: edit ? "edited the image" : "drew a 1024×1024 picture" });
+  }
 
   const searchId = randomUUID();
   await wait(300);
@@ -204,6 +255,8 @@ async function stream(req, res, chat) {
     sources: SOURCES,
     created_at: now(),
     feedback: null,
+    model: model.key,
+    images,
     trace: trace({ query: content.slice(0, 80) }, "finished"),
   };
   chat.messages.push(reply);
@@ -237,6 +290,22 @@ const server = http.createServer(async (req, res) => {
     u.last_seen_at = now();
 
     if (path === "me" && req.method === "GET") return json(res, 200, me(u));
+    if (path === "models" && req.method === "GET") return json(res, 200, MODELS);
+    if (path === "uploads" && req.method === "POST") {
+      const type = String(req.headers["content-type"] ?? "").split(";")[0];
+      if (!["image/jpeg", "image/png", "image/webp"].includes(type)) return json(res, 415, { error: "unsupported image type", code: "unsupported_media_type" });
+      const buf = await readBody(req);
+      if (buf.length > 5 * 1024 * 1024) return json(res, 413, { error: "image is larger than 5 MB", code: "too_large" });
+      const id = randomUUID();
+      files.set(id, { type, body: buf, generated: false, at: now() });
+      return json(res, 200, { ...fileRef(id), media_type: type });
+    }
+    if (parts[1] === "files" && req.method === "GET") {
+      const f = files.get(parts[2]);
+      if (!f) return json(res, 404, { error: "file not found" });
+      res.writeHead(200, { "content-type": f.type, "cache-control": "private, max-age=31536000, immutable" });
+      return res.end(f.body);
+    }
     if (path === "me" && req.method === "DELETE") {
       for (const c of [...chats.values()]) if (c.user_id === u.id) chats.delete(c.id);
       users.delete(u.id);
@@ -279,6 +348,21 @@ const server = http.createServer(async (req, res) => {
       if (parts[2] === "chats") {
         const c = chats.get(parts[3]);
         return c ? json(res, 200, adminChat(c)) : json(res, 404, { error: "chat not found" });
+      }
+      if (path === "admin/usage") {
+        const replies = all.flatMap((c) => c.messages).filter((m) => m.role === "assistant");
+        const rows = MODELS.map((m) => {
+          const mine = replies.filter((r) => r.model === m.key);
+          return { model: m.key, replies: mine.length, input_tokens: mine.length * 3120, output_tokens: mine.length * 412 };
+        }).filter((r) => r.replies);
+        const drawnCount = [...files.values()].filter((f) => f.generated).length;
+        return json(res, 200, {
+          serper: { balance: 2499 },
+          qwen: { today: rows, month: rows.map((r) => ({ ...r, replies: r.replies + 40, input_tokens: r.input_tokens + 120_000, output_tokens: r.output_tokens + 18_000 })) },
+          images: { today: drawnCount, month: drawnCount + 7 },
+          quota_exhausted: process.env.MOCK_QUOTA ? { at: now(), error: "Free allocated quota exceeded." } : null,
+          console_url: "https://bailian.console.aliyun.com/",
+        });
       }
       if (path === "admin/export") {
         res.writeHead(200, { "content-type": "application/x-ndjson", "content-disposition": 'attachment; filename="dancho-export.jsonl"' });

@@ -50,6 +50,11 @@ impl Tools {
         Self { serper }
     }
 
+    /// Searches left on the Serper account, when it says.
+    pub async fn balance(&self) -> Option<i64> {
+        self.serper.as_ref()?.balance().await
+    }
+
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         let mut tools = Vec::new();
         if self.serper.is_some() {

@@ -4,10 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, sendMessage } from "./api";
 import { useI18n } from "./i18n";
 import { applyEvent, fromMessage, settle, type Turn } from "./thread";
-import type { ChatSummary } from "./types";
+import type { ChatSummary, ImageRef } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
 export type ListError = { kind: "load" | "start" | "rename" | "delete"; detail: string };
+export type SendExtras = { model?: string; images?: ImageRef[] };
 
 const readHash = () => (typeof window === "undefined" ? null : window.location.hash.slice(1) || null);
 
@@ -76,7 +77,7 @@ export function useChats(onSettled?: () => void, limit = 0) {
   }, [select]);
 
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, { model, images = [] }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
         try {
@@ -101,8 +102,8 @@ export function useChats(onSettled?: () => void, limit = 0) {
         [chatId]: {
           turns: [
             ...(all[chatId]?.turns ?? []),
-            { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [] },
-            { key: replyKey, role: "assistant", parts: [], sources: [], streaming: true },
+            { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [], images },
+            { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true },
           ],
         },
       }));
@@ -111,7 +112,7 @@ export function useChats(onSettled?: () => void, limit = 0) {
       controllers.current.set(chatId, ctl);
       setStreaming((s) => ({ ...s, [chatId]: true }));
       try {
-        for await (const ev of sendMessage(chatId, content, lang, ctl.signal)) {
+        for await (const ev of sendMessage(chatId, { content, model, images: images.map((i) => i.id) }, lang, ctl.signal)) {
           if (ev.event === "user") continue;
           if (ev.event === "title") touch(chatId, { title: ev.data.title });
           else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
@@ -123,6 +124,7 @@ export function useChats(onSettled?: () => void, limit = 0) {
         const limited = e instanceof ApiError && e.status === 429;
         // onSettled refreshes `me`, which takes the gate back to the consent screen.
         const consent = e instanceof ApiError && e.code === "consent_required";
+        const known = e instanceof ApiError && e.code ? strings.sendErrors[e.code] : undefined;
         patchTurn(chatId, replyKey, (t) =>
           aborted
             ? { ...settle(t), stopped: true }
@@ -132,7 +134,7 @@ export function useChats(onSettled?: () => void, limit = 0) {
                   ? strings.dailyLimit(limit)
                   : consent
                     ? strings.consentRequired
-                    : (e as Error).message || strings.networkError,
+                    : (known ?? ((e as Error).message || strings.networkError)),
               },
         );
       } finally {

@@ -22,6 +22,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::auth;
 use crate::auth::CurrentUser;
 use crate::chat::Ask;
+use crate::chat::Attachment;
 use crate::chat::Engine;
 use crate::db;
 use crate::lang::Lang;
@@ -39,6 +40,14 @@ pub fn router(engine: Engine) -> Router {
         )
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/messages/{id}/feedback", post(feedback))
+        .route("/api/models", get(models))
+        .route(
+            "/api/uploads",
+            post(upload).layer(axum::extract::DefaultBodyLimit::max(
+                crate::images::MAX_UPLOAD_BYTES + 1024,
+            )),
+        )
+        .route("/api/files/{id}", get(file))
         .merge(auth::routes())
         .merge(crate::admin::routes())
         .with_state(engine)
@@ -122,7 +131,7 @@ async fn get_chat(
     let chat = db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    let messages = db::messages(&engine.pool, &chat.id).await?;
+    let messages = db::messages(&engine.pool, &chat.id, engine.files_base()).await?;
     Ok(Json(json!({
         "id": chat.id,
         "title": chat.title,
@@ -168,10 +177,17 @@ async fn delete_chat(
 
 #[derive(Deserialize)]
 struct NewMessage {
+    #[serde(default)]
     content: String,
     #[serde(default)]
     lang: Lang,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    images: Vec<String>,
 }
+
+const MAX_IMAGES: usize = 4;
 
 async fn send_message(
     State(engine): State<Engine>,
@@ -180,8 +196,48 @@ async fn send_message(
     Json(body): Json<NewMessage>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>> {
     let content = body.content.trim().to_owned();
-    if content.is_empty() {
+    if content.is_empty() && body.images.is_empty() {
         return Err(ApiError::bad_request("the message is empty"));
+    }
+    let model = body.model.unwrap_or_else(|| engine.default_model.clone());
+    if !crate::models::is_offered(&model) {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "unknown_model",
+            format!("{model} is not offered"),
+        ));
+    }
+    if body.images.len() > MAX_IMAGES {
+        return Err(ApiError::bad_request(format!(
+            "at most {MAX_IMAGES} photos per message"
+        )));
+    }
+    if !body.images.is_empty() && !crate::models::can_see(&model) {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "model_cannot_see",
+            format!("{model} cannot read photos"),
+        ));
+    }
+    let images = attachments(&engine, &user, &body.images).await?;
+    if body.images.is_empty() && !crate::models::can_see(&model) {
+        // Earlier photos are in the history the model is sent; one that cannot
+        // see would fail partway into the reply instead of here.
+        let photos: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM message_images mi JOIN messages m ON m.id = mi.message_id \
+             WHERE m.chat_id = ? AND m.role = 'user'",
+        )
+        .bind(&id)
+        .fetch_one(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+        if photos > 0 {
+            return Err(ApiError::coded(
+                StatusCode::BAD_REQUEST,
+                "model_cannot_see",
+                format!("this chat has photos, and {model} cannot read them"),
+            ));
+        }
     }
     if content.chars().count() > MAX_MESSAGE_CHARS {
         return Err(ApiError::bad_request(format!(
@@ -218,6 +274,8 @@ async fn send_message(
         chat,
         content,
         lang: body.lang,
+        model,
+        images,
     };
     tokio::spawn(engine.reply(ask, tx, busy));
     let stream = ReceiverStream::new(rx).map(|event| {
@@ -287,4 +345,113 @@ async fn feedback(
         rating: body.rating,
         comment,
     }))
+}
+
+async fn models(State(engine): State<Engine>, _: CurrentUser) -> Json<Vec<crate::models::Choice>> {
+    Json(crate::models::offered(&engine.default_model))
+}
+
+/// Photos the sender uploaded, read back from disk in the order given.
+async fn attachments(engine: &Engine, user: &str, ids: &[String]) -> ApiResult<Vec<Attachment>> {
+    let Some(files) = &engine.files else {
+        return if ids.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(ApiError::bad_request("photos are not available"))
+        };
+    };
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let file = files
+            .load(id)
+            .await?
+            .filter(|file| file.user_id == user && file.kind == "upload")
+            .ok_or_else(|| {
+                ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such photo")
+            })?;
+        out.push(Attachment {
+            image: crate::images::ImageRef {
+                id: id.clone(),
+                url: files.url(id),
+            },
+            media_type: file.media_type,
+            bytes: file.bytes,
+        });
+    }
+    Ok(out)
+}
+
+async fn upload(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    body: axum::body::Bytes,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let Some(files) = &engine.files else {
+        return Err(ApiError::bad_request("photos are not available"));
+    };
+    if body.len() > crate::images::MAX_UPLOAD_BYTES {
+        return Err(ApiError::coded(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "a photo is at most 5 MB",
+        ));
+    }
+    // The bytes decide the type; the header is the client's opinion.
+    let media_type = crate::images::sniff(&body).ok_or_else(|| {
+        ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_an_image",
+            "send a JPEG, PNG or WebP photo",
+        )
+    })?;
+    let image = files.save(&user, "upload", media_type, &body, None).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": image.id, "url": image.url, "media_type": media_type })),
+    ))
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    #[serde(default)]
+    download: Option<String>,
+}
+
+async fn file(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<FileQuery>,
+) -> ApiResult<Response> {
+    let Some(files) = &engine.files else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
+    };
+    let file = files.load(&id).await?;
+    let allowed = match &file {
+        Some(file) if file.user_id == user => true,
+        Some(_) => crate::admin::is_admin(&engine, &user).await?,
+        None => false,
+    };
+    let Some(file) = file.filter(|_| allowed) else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
+    };
+    // A `download` attribute is ignored across origins, so the server says it.
+    let disposition = if query.download.is_some() {
+        let extension = file.media_type.rsplit('/').next().unwrap_or("png");
+        format!("attachment; filename=\"dancho-{id}.{extension}\"")
+    } else {
+        "inline".to_owned()
+    };
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, file.media_type),
+            (axum::http::header::CONTENT_DISPOSITION, disposition),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable".to_owned(),
+            ),
+        ],
+        file.bytes,
+    )
+        .into_response())
 }
