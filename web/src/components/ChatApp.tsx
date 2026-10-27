@@ -24,10 +24,12 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const names = Object.fromEntries(models.list.map((m) => [m.key, m.name]));
   const send = (text: string, images: ImageRef[] = [], files: FileRef[] = []) =>
     c.send(text, { model: models.current?.key, images, files });
+  const compare = (text: string, pair: [string, string], images: ImageRef[] = [], files: FileRef[] = []) =>
+    c.compare(text, pair, { images, files });
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
   const found = c.chats.find((x) => x.id === c.activeId);
-  const title = found ? chatTitle(found.title) : t.newChat;
+  const title = found ? chatTitle(found.title) : (c.thread?.title ?? t.newChat);
   const turns = c.thread?.turns ?? [];
   const close = <T extends unknown[]>(fn: (...a: T) => void) => (...a: T) => {
     setDrawer(false);
@@ -93,7 +95,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         ) : (
           <EmptyState onPick={(prompt) => void send(prompt)} />
         )}
-        <Composer busy={c.busy} onSend={send} onStop={c.stop} autoFocusKey={c.activeId ?? "new"} models={models} />
+        <Composer busy={c.busy} onSend={send} onCompare={compare} onStop={c.stop} autoFocusKey={c.activeId ?? "new"} models={models} />
       </main>
     </div>
   );

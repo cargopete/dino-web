@@ -10,9 +10,10 @@ import { Sources } from "./Sources";
 import { Thinking } from "./Thinking";
 import { ToolRow } from "./ToolRow";
 
-type Props = { turn: Turn; names: Record<string, string> };
+// `column`: one side of a comparison, headed by its model rather than by dancho.
+type Props = { turn: Turn; names: Record<string, string>; column?: boolean };
 
-export function TurnView({ turn, names }: Props) {
+export function TurnView({ turn, names, column }: Props) {
   if (turn.role === "user") {
     const text = turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
     return (
@@ -27,10 +28,10 @@ export function TurnView({ turn, names }: Props) {
       </div>
     );
   }
-  return <AssistantTurn turn={turn} names={names} />;
+  return <AssistantTurn turn={turn} names={names} column={column} />;
 }
 
-function AssistantTurn({ turn, names }: Props) {
+function AssistantTurn({ turn, names, column }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -38,8 +39,14 @@ function AssistantTurn({ turn, names }: Props) {
   return (
     <article ref={article} className="turn min-w-0">
       <p className="mb-2 flex items-baseline gap-3">
-        <span className="kicker">dancho</span>
-        {turn.model && <span className="label text-faint">{names[turn.model] ?? turn.model}</span>}
+        {column && turn.model ? (
+          <span className="kicker">{names[turn.model] ?? turn.model}</span>
+        ) : (
+          <>
+            <span className="kicker">dancho</span>
+            {turn.model && <span className="label text-faint">{names[turn.model] ?? turn.model}</span>}
+          </>
+        )}
       </p>
       {turn.parts.map((p, i) => {
         if (p.kind === "text") return <Markdown key={i} text={p.text} />;

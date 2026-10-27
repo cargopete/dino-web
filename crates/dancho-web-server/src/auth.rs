@@ -145,15 +145,27 @@ fn client(headers: &HeaderMap) -> String {
 
 /// Counts one message against today's allowance. `false` once it is spent.
 pub async fn take_message(pool: &SqlitePool, user: &str, limit: u32) -> anyhow::Result<bool> {
+    take_messages(pool, user, limit, 1).await
+}
+
+/// Counts `n` messages at once, or none when fewer than `n` are left.
+pub async fn take_messages(
+    pool: &SqlitePool,
+    user: &str,
+    limit: u32,
+    n: u32,
+) -> anyhow::Result<bool> {
     sqlx::query("INSERT INTO usage (user_id, day) VALUES (?, date('now')) ON CONFLICT DO NOTHING")
         .bind(user)
         .execute(pool)
         .await?;
     let taken: Option<i64> = sqlx::query_scalar(
-        "UPDATE usage SET messages = messages + 1 \
-         WHERE user_id = ? AND day = date('now') AND messages < ? RETURNING messages",
+        "UPDATE usage SET messages = messages + ? \
+         WHERE user_id = ? AND day = date('now') AND messages + ? <= ? RETURNING messages",
     )
+    .bind(n)
     .bind(user)
+    .bind(n)
     .bind(limit)
     .fetch_optional(pool)
     .await?;

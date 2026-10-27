@@ -37,6 +37,10 @@ What the plan offers, checked 2026-10-27 against
   by `deploy/extract.py` (pypdf, python-docx) and given to the model.
 - Memory (RFC-0004): a short note per person in every chat's instructions,
   kept by the model through `update_memory` and editable in the Memory panel.
+- Read aloud with the device's own voices (no server speech: the plan's TTS
+  model refused every documented request shape on 2026-10-27).
+- Compare (RFC-0005): one question to two models at once, side by side, in its
+  own chat; traces are now keyed per answer (migration 0006).
 
 ## Was "Now" (RFC-0003), all done
 

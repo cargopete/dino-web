@@ -242,26 +242,26 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         names,
         [
             "user",
+            "title",
             "tool",
             "tool_done",
             "sources",
             "text",
             "text",
-            "title",
             "done"
         ]
     );
     assert_eq!(
-        events[1].1,
+        events[2].1,
         json!({ "id": "call-1", "name": "web_search",
                                      "input": { "query": "sofia weather" } })
     );
-    assert_eq!(events[2].1["ok"], true);
+    assert_eq!(events[3].1["ok"], true);
     assert_eq!(
-        events[3].1["sources"][0]["url"],
+        events[4].1["sources"][0]["url"],
         "https://weather.example/sofia"
     );
-    assert_eq!(events[6].1["title"], "Weather in Sofia today?");
+    assert_eq!(events[1].1["title"], "Weather in Sofia today?");
     let done = &events[7].1;
     assert_eq!(done["role"], "assistant");
     assert_eq!(
@@ -1784,4 +1784,124 @@ async fn memory_is_kept_edited_and_read() {
     )
     .await;
     assert_eq!(body, r#"{"memory":""}"#);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn comparing_two_models() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([
+            vec![saying("An answer.")],
+            vec![saying("An answer.")],
+        ])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let probe = pool.clone();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone()).with_auth(crate::config::Auth::Dev, 3),
+    );
+    let compare = |body: Value| {
+        let app = app.clone();
+        async move { call(&app, "POST", "/api/compare", None, Some(body)).await }
+    };
+
+    let (status, _, body) =
+        compare(json!({ "content": "hi", "models": ["glm-5.3", "glm-5.3"] })).await;
+    assert_eq!(
+        (status, body.contains("same_model")),
+        (StatusCode::BAD_REQUEST, true)
+    );
+    let (status, _, body) =
+        compare(json!({ "content": "hi", "models": ["glm-5.3", "gpt-9"] })).await;
+    assert_eq!(
+        (status, body.contains("unknown_model")),
+        (StatusCode::BAD_REQUEST, true)
+    );
+
+    let (status, _, body) = compare(json!({
+        "content": "Which is the oldest city in Europe?",
+        "models": ["qwen3.7-plus", "deepseek-v4-pro"]
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let events = sse_events(&body);
+    let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names.iter().filter(|n| **n == "user").count(), 1);
+    assert_eq!(names.iter().filter(|n| **n == "title").count(), 1);
+    assert_eq!(*names.last().unwrap(), "compared");
+    let chat = events.last().unwrap().1["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Each lane is its own model, and every lane event says which lane it is.
+    for (lane, model) in [(0, "qwen3.7-plus"), (1, "deepseek-v4-pro")] {
+        let done: Vec<&Value> = events
+            .iter()
+            .filter(|(n, d)| n == "done" && d["lane"] == lane)
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(done.len(), 1, "lane {lane}");
+        assert_eq!(done[0]["model"], model);
+        assert!(events.iter().any(|(n, d)| n == "text" && d["lane"] == lane));
+    }
+    assert!(events.iter().all(
+        |(n, d)| matches!(n.as_str(), "user" | "title" | "compared") || d.get("lane").is_some()
+    ));
+    // A comparison is a fresh question: no saved history is loaded or kept.
+    assert!(factory.restored.lock().unwrap().is_none());
+    let state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM chat_state WHERE chat_id = ?")
+            .bind(&chat)
+            .fetch_optional(&probe)
+            .await
+            .unwrap();
+    assert!(state.is_none());
+
+    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    let messages = stored["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(stored["title"], "Which is the oldest city in Europe?");
+    let mut models: Vec<&str> = messages[1..]
+        .iter()
+        .map(|m| m["model"].as_str().unwrap())
+        .collect();
+    models.sort_unstable();
+    assert_eq!(models, ["deepseek-v4-pro", "qwen3.7-plus"]);
+    let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
+    let transcript: Value = serde_json::from_str(&body).unwrap();
+    for message in &transcript["messages"].as_array().unwrap()[1..] {
+        assert_eq!(
+            message["trace"]["model"], message["model"],
+            "each answer keeps its own trace"
+        );
+    }
+
+    // Two were spent of three; another comparison needs two, so it is refused
+    // whole, and makes no chat.
+    let chats_before: i64 = sqlx::query_scalar("SELECT count(*) FROM chats")
+        .fetch_one(&probe)
+        .await
+        .unwrap();
+    let (status, _, body) =
+        compare(json!({ "content": "again", "models": ["qwen3.7-plus", "glm-5.3"] })).await;
+    assert_eq!(
+        (status, body.contains("daily_limit")),
+        (StatusCode::TOO_MANY_REQUESTS, true)
+    );
+    let chats_after: i64 = sqlx::query_scalar("SELECT count(*) FROM chats")
+        .fetch_one(&probe)
+        .await
+        .unwrap();
+    assert_eq!(chats_before, chats_after);
+    let (_, _, body) = call(&app, "GET", "/api/me", None, None).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["usage"]["used"],
+        2
+    );
 }

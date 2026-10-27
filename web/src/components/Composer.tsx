@@ -24,18 +24,22 @@ type Doc = { key: number; name: string; kind: FileKind; status: Status; ref?: Fi
 type Props = {
   busy: boolean;
   onSend: (text: string, images: ImageRef[], files: FileRef[]) => void;
+  onCompare: (text: string, pair: [string, string], images: ImageRef[], files: FileRef[]) => void;
   onStop: () => void;
   autoFocusKey: string;
   models: Models;
 };
 
-export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) {
+export function Composer({ busy, onSend, onCompare, onStop, autoFocusKey, models }: Props) {
   const [text, setText] = useState("");
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [note, setNote] = useState<string | null>(null);
   // The model chosen before photos forced a switch, restored if they are all removed.
   const [switchedFrom, setSwitchedFrom] = useState<string | null>(null);
+  const [switchedSecondFrom, setSwitchedSecondFrom] = useState<string | null>(null);
+  // Per question: it turns itself off after sending.
+  const [comparing, setComparing] = useState(false);
   const { t, lang } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -92,17 +96,34 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
     const room = MAX_PHOTOS - photos.length;
     const picked = images.slice(0, Math.max(0, room));
     if (images.length > room) notes.push(t.photoLimit);
-    const { current, vision } = models;
-    if (picked.length && current && !current.vision && vision) {
-      setSwitchedFrom(current.key);
-      models.choose(vision.key, false);
-      notes.push(t.switchedModel(vision.name));
-    }
+    if (picked.length) notes.push(...seeing(comparing));
     setNote(notes.join(" ") || null);
     if (!picked.length) return;
     const added = picked.map((file) => ({ key: ++seq.current, preview: URL.createObjectURL(file), status: "uploading" as const }));
     setPhotos((ps) => [...ps, ...added]);
     added.forEach((p, i) => void upload(p.key, picked[i]));
+  };
+
+  // Photos need a model that sees them, and in a comparison both models must.
+  const seeing = (compare: boolean): string[] => {
+    const notes: string[] = [];
+    const { list, current, vision, second } = models;
+    let first = current;
+    if (current && !current.vision && vision) {
+      setSwitchedFrom(current.key);
+      models.choose(vision.key, false);
+      notes.push(t.switchedModel(vision.name));
+      first = vision;
+    }
+    if (compare && second && (!second.vision || second.key === first?.key)) {
+      const other = list.find((m) => m.vision && m.key !== first?.key);
+      if (other) {
+        setSwitchedSecondFrom(second.key);
+        models.chooseSecond(other.key, false);
+        notes.push(t.switchedModel(other.name));
+      } else notes.push(t.compareNoVision);
+    }
+    return notes;
   };
 
   // Documents go up as they are: no resizing, and any model can read them.
@@ -144,6 +165,10 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
       models.choose(switchedFrom, false);
       setSwitchedFrom(null);
     }
+    if (!rest.length && switchedSecondFrom) {
+      models.chooseSecond(switchedSecondFrom, false);
+      setSwitchedSecondFrom(null);
+    }
   };
 
   const all = [...photos, ...docs];
@@ -151,12 +176,18 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
   const failed = all.some((p) => p.status === "failed");
   const ready = photos.flatMap((p) => (p.status === "ready" && p.ref ? [p.ref] : []));
   const readyDocs = docs.flatMap((d) => (d.status === "ready" && d.ref ? [d.ref] : []));
-  const sendable = !busy && !uploading && !failed && (!!text.trim() || ready.length > 0 || readyDocs.length > 0);
+  const { current, second } = models;
+  const pair = comparing && current && second ? ([current.key, second.key] as [string, string]) : null;
+  const unseen = !!pair && photos.length > 0 && !(current?.vision && second?.vision);
+  const sendable = !busy && !uploading && !failed && !unseen && (!!text.trim() || ready.length > 0 || readyDocs.length > 0);
 
   const submit = () => {
     if (!sendable) return;
     dictation.stop();
-    onSend(text.trim(), ready, readyDocs);
+    if (pair) onCompare(text.trim(), pair, ready, readyDocs);
+    else onSend(text.trim(), ready, readyDocs);
+    setComparing(false);
+    setSwitchedSecondFrom(null);
     setText("");
     photos.forEach((p) => URL.revokeObjectURL(p.preview));
     setPhotos([]);
@@ -279,16 +310,46 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
               <IconMic className={dictation.listening ? "pulse" : undefined} />
             </button>
           )}
-          {models.current && (
+          {current && (
             <ModelPicker
               models={models.list}
-              current={models.current}
+              current={current}
               needsVision={photos.length > 0}
               onPick={(key) => {
                 models.choose(key);
                 setSwitchedFrom(null);
               }}
             />
+          )}
+          {current && second && (
+            <button
+              type="button"
+              aria-pressed={comparing}
+              onClick={() => {
+                const on = !comparing;
+                setComparing(on);
+                if (on && photos.length) setNote(seeing(true).join(" ") || null);
+              }}
+              className={`label h-8 shrink-0 rounded-[6px] px-2 transition-colors hover:bg-inset ${comparing ? "text-accent" : "text-faint hover:text-ink"}`}
+            >
+              {t.compare}
+            </button>
+          )}
+          {pair && second && (
+            <>
+              <span className="label hidden shrink-0 text-faint sm:inline">{t.versus}</span>
+              <ModelPicker
+                models={models.others}
+                current={second}
+                needsVision={photos.length > 0}
+                label={t.secondModel}
+                alignEnd
+                onPick={(key) => {
+                  models.chooseSecond(key);
+                  setSwitchedSecondFrom(null);
+                }}
+              />
+            </>
           )}
           <span className="flex-1" />
           {busy ? (
@@ -312,6 +373,11 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
           )}
         </div>
       </div>
+      {pair && (
+        <p className="mt-2 px-1 text-center text-[0.8rem] text-muted">
+          {t.compareHint}
+        </p>
+      )}
       {note && (
         <p role="status" className="mt-2 px-1 text-center text-[0.8rem] text-muted">
           {note}

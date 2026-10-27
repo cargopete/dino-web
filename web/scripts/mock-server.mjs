@@ -1,6 +1,7 @@
-// A stand-in for dancho-web-server that speaks RFC-0001 to RFC-0004's /api, in memory.
-// Prompts containing "fail" end in an error event; "slow" doubles the delays; "draw" generates an image;
-// "remember" or "запомни" updates the memory note.
+// A stand-in for dancho-web-server that speaks RFC-0001 to RFC-0005's /api, in memory.
+// Prompts containing "fail" end in an error event (in a comparison, only lane 1 fails); "slow" doubles
+// the delays; "draw" generates an image; "remember" or "запомни" updates the memory note.
+// MOCK_LIMIT sets the daily allowance, so a comparison's 429 is easy to reach.
 // One session for the whole process: it starts signed in as an admin with no consent.
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -18,6 +19,7 @@ const MODELS = [
   { key: "glm-5.3", name: "GLM 5.3", vision: false, default: false },
 ];
 const IMAGE_LIMIT = 10;
+const LIMIT = Number(process.env.MOCK_LIMIT ?? 50);
 const MEMORY_LIMIT = 2000;
 const DOC_TYPES = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
 const memories = new Map();
@@ -49,13 +51,17 @@ function addUser(username, admin) {
   return u;
 }
 
+// A comparison's question counts twice.
+const used = (u) =>
+  [...chats.values()].filter((c) => c.user_id === u.id).flatMap((c) => c.messages).filter((m) => m.role === "user").reduce((n, m) => n + (m.weight ?? 1), 0);
+
 const me = (u) => ({
   id: u.id,
   name: u.username,
   username: u.username,
   usage: {
-    used: [...chats.values()].filter((c) => c.user_id === u.id).flatMap((c) => c.messages).filter((m) => m.role === "user").length,
-    limit: 50,
+    used: used(u),
+    limit: LIMIT,
     images_used: [...files.values()].filter((f) => f.generated).length,
     images_limit: IMAGE_LIMIT,
   },
@@ -67,6 +73,7 @@ const me = (u) => ({
 const bare = (m) => {
   const out = { ...m };
   delete out.trace;
+  delete out.weight;
   return out;
 };
 const adminChat = (c) => ({ id: c.id, title: c.title, user: { id: c.user_id, username: users.get(c.user_id)?.username }, messages: c.messages });
@@ -93,6 +100,16 @@ function seed() {
   );
   chats.set(chat.id, chat);
   session = addUser("pete", true).id;
+
+  // A stored comparison: answers in the order they finished, not lane order.
+  const compared = { id: randomUUID(), user_id: session, title: "Kettle descaling", created_at: now(), updated_at: now(), messages: [] };
+  const answer = (model, content) => ({ id: randomUUID(), role: "assistant", content, sources: SOURCES.slice(0, 2), created_at: now(), feedback: null, model, images: [], trace: null });
+  compared.messages.push(
+    { id: randomUUID(), role: "user", content: "How do I descale a kettle without vinegar?", sources: [], created_at: now(), feedback: null, model: null, images: [], trace: null, weight: 2 },
+    answer("glm-5.3", "Use **citric acid**: two tablespoons in a half-full kettle, boil, leave for 20 minutes, rinse twice [1](https://www.lonelyplanet.com/portugal/lisbon)."),
+    answer("qwen3.7-plus", "Three options that work:\n\n- Citric acid, 1 to 2 tablespoons per litre.\n- Lemon juice, if citric acid is not to hand.\n- Baking soda for light scale.\n\nBoil, let it sit, then rinse until the water runs clear [2](https://pasteisdebelem.pt/en/)."),
+  );
+  chats.set(compared.id, compared);
 }
 
 function trace(input, ending) {
@@ -174,38 +191,39 @@ function replyFor(prompt) {
   ];
 }
 
-async function stream(req, res, chat) {
-  const body = await readJson(req);
-  const content = String(body.content ?? "").trim();
-  const ids = Array.isArray(body.images) ? body.images : [];
-  const docIds = Array.isArray(body.files) ? body.files : [];
-  const model = MODELS.find((m) => m.key === (body.model ?? "qwen3.7-plus"));
-  if (!model) return json(res, 400, { error: "unknown model", code: "unknown_model" });
-  if (ids.length > 4) return json(res, 400, { error: "at most 4 images", code: "too_many_images" });
-  if (ids.some((id) => !files.has(id))) return json(res, 400, { error: "unknown image", code: "unknown_image" });
-  if (ids.length && !model.vision) return json(res, 400, { error: `${model.key} cannot see images`, code: "model_cannot_see" });
-  if (docIds.length > 3) return json(res, 400, { error: "at most 3 files", code: "too_many_files" });
-  if (docIds.some((id) => !files.get(id)?.name)) return json(res, 400, { error: "unknown file", code: "unknown_file" });
-  if (!content && !ids.length && !docIds.length) return json(res, 400, { error: "content is empty" });
-
+function sse(res) {
   res.writeHead(200, {
     "content-type": "text/event-stream",
     "cache-control": "no-cache, no-transform",
     connection: "keep-alive",
     "x-accel-buffering": "no",
   });
-  let closed = false;
-  res.on("close", () => (closed = true));
-  const send = (event, data) => {
-    if (!closed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const out = { closed: false };
+  res.on("close", () => (out.closed = true));
+  out.send = (event, data) => {
+    if (!out.closed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
-  const slow = /slow/i.test(content) ? 2 : 1;
-  const wait = (ms) => sleep(ms * slow);
+  return out;
+}
 
-  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, model: null, images: ids.map(fileRef), files: docIds.map(docRef), trace: null };
-  chat.messages.push(user);
-  send("user", bare(user));
+function validate(body) {
+  const ids = Array.isArray(body.images) ? body.images : [];
+  const docIds = Array.isArray(body.files) ? body.files : [];
+  if (ids.length > 4) return { error: "at most 4 images", code: "too_many_images" };
+  if (ids.some((id) => !files.has(id))) return { error: "unknown image", code: "unknown_image" };
+  if (docIds.length > 3) return { error: "at most 3 files", code: "too_many_files" };
+  if (docIds.some((id) => !files.get(id)?.name)) return { error: "unknown file", code: "unknown_file" };
+  return { ids, docIds };
+}
 
+function titleOnce(chat, content, send) {
+  if (chat.title !== "New chat") return;
+  chat.title = content.length > 40 ? `${content.slice(0, 40).trimEnd()}...` : content;
+  send("title", { title: chat.title });
+}
+
+// One model's answer. `send` adds the lane in a comparison. Returns the stored reply, or null.
+async function answer({ chat, user, content, ids, model, send, wait, closed, fails }) {
   await wait(300);
   send("reasoning", { text: "The user wants practical guidance. " });
   await wait(250);
@@ -255,13 +273,12 @@ async function stream(req, res, chat) {
 
   let text = "";
   const chunks = replyFor(content);
-  const fail = /fail/i.test(content);
   for (const [i, chunk] of chunks.entries()) {
-    if (closed) return;
-    if (fail && i === 5) {
+    if (closed()) return null;
+    if (fails && i === 5) {
       user.trace = trace({ query: content.slice(0, 80) }, "failed");
       send("error", { message: "upstream model returned 529: overloaded" });
-      return res.end();
+      return null;
     }
     // Split into small pieces so the UI sees many text events.
     for (const piece of chunk.match(/.{1,18}/gs) ?? []) {
@@ -271,10 +288,6 @@ async function stream(req, res, chat) {
     }
   }
 
-  if (chat.title === "New chat") {
-    chat.title = content.length > 40 ? `${content.slice(0, 40).trimEnd()}...` : content;
-    send("title", { title: chat.title });
-  }
   const reply = {
     id: randomUUID(),
     role: "assistant",
@@ -289,6 +302,70 @@ async function stream(req, res, chat) {
   chat.messages.push(reply);
   chat.updated_at = now();
   send("done", bare(reply));
+  return reply;
+}
+
+async function stream(req, res, chat) {
+  const body = await readJson(req);
+  const content = String(body.content ?? "").trim();
+  const model = MODELS.find((m) => m.key === (body.model ?? "qwen3.7-plus"));
+  if (!model) return json(res, 400, { error: "unknown model", code: "unknown_model" });
+  const checked = validate(body);
+  if (checked.error) return json(res, 400, checked);
+  const { ids, docIds } = checked;
+  if (ids.length && !model.vision) return json(res, 400, { error: `${model.key} cannot see images`, code: "model_cannot_see" });
+  if (!content && !ids.length && !docIds.length) return json(res, 400, { error: "content is empty" });
+
+  const out = sse(res);
+  const slow = /slow/i.test(content) ? 2 : 1;
+  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, model: null, images: ids.map(fileRef), files: docIds.map(docRef), trace: null };
+  chat.messages.push(user);
+  out.send("user", bare(user));
+  titleOnce(chat, content, out.send);
+  await answer({ chat, user, content, ids, model, send: out.send, wait: (ms) => sleep(ms * slow), closed: () => out.closed, fails: /fail/i.test(content) });
+  res.end();
+}
+
+async function compare(req, res, u) {
+  const body = await readJson(req);
+  const content = String(body.content ?? "").trim();
+  const keys = Array.isArray(body.models) ? body.models : [];
+  if (keys.length !== 2) return json(res, 400, { error: "two models", code: "bad_request" });
+  if (keys[0] === keys[1]) return json(res, 400, { error: "the two models are the same", code: "same_model" });
+  const pair = keys.map((k) => MODELS.find((m) => m.key === k));
+  if (pair.some((m) => !m)) return json(res, 400, { error: "unknown model", code: "unknown_model" });
+  const checked = validate(body);
+  if (checked.error) return json(res, 400, checked);
+  const { ids, docIds } = checked;
+  if (ids.length && pair.some((m) => !m.vision)) return json(res, 400, { error: "both models must see images", code: "model_cannot_see" });
+  if (!content && !ids.length && !docIds.length) return json(res, 400, { error: "content is empty" });
+  if (LIMIT - used(u) < 2) return json(res, 429, { error: "daily limit reached", code: "daily_limit" });
+
+  const chat = { id: randomUUID(), user_id: u.id, title: "New chat", created_at: now(), updated_at: now(), messages: [] };
+  chats.set(chat.id, chat);
+  const out = sse(res);
+  const slow = /slow/i.test(content) ? 2 : 1;
+  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, model: null, images: ids.map(fileRef), files: docIds.map(docRef), trace: null, weight: 2 };
+  chat.messages.push(user);
+  out.send("user", bare(user));
+  titleOnce(chat, content, out.send);
+  // Lane 0 runs a little slower, so lane 1 usually finishes, and is stored, first.
+  await Promise.all(
+    pair.map((model, lane) =>
+      answer({
+        chat,
+        user,
+        content,
+        ids,
+        model,
+        send: (event, data) => out.send(event, { ...data, lane }),
+        wait: (ms) => sleep(ms * slow * (lane === 0 ? 1.3 : 1)),
+        closed: () => out.closed,
+        fails: lane === 1 && /fail/i.test(content),
+      }),
+    ),
+  );
+  out.send("compared", { chat_id: chat.id });
   res.end();
 }
 
@@ -417,6 +494,11 @@ const server = http.createServer(async (req, res) => {
         return res.end(all.map((c) => JSON.stringify(adminChat(c)) + "\n").join(""));
       }
       return json(res, 404, { error: "not found" });
+    }
+
+    if (path === "compare" && req.method === "POST") {
+      if (u.consent !== "accepted") return json(res, 403, { error: "consent required", code: "consent_required" });
+      return await compare(req, res, u);
     }
 
     if (parts[1] !== "chats") return json(res, 404, { error: "not found" });

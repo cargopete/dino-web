@@ -46,6 +46,11 @@ export type StreamEvent =
   | { event: "done"; data: Message }
   | { event: "error"; data: { message: string } };
 
+// RFC-0005: lane events carry `lane` in their data, and `compared` closes the stream.
+export type Lane = 0 | 1;
+
+export type CompareEvent = StreamEvent | { event: "compared"; data: { chat_id: string } };
+
 export type Me = {
   id: string;
   name: string;
