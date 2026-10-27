@@ -1,0 +1,176 @@
+//! What is done to a finished reply's text before it is stored.
+
+use std::fmt::Write as _;
+
+use crate::db::Source;
+
+const OPEN: &str = "<suggestions>";
+const CLOSE: &str = "</suggestions>";
+pub const MAX_SUGGESTIONS: usize = 4;
+const MAX_SUGGESTION_CHARS: usize = 80;
+
+/// Takes the trailing `<suggestions>a | b</suggestions>` block off the reply.
+pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
+    let Some(start) = text.rfind(OPEN) else {
+        return (text.to_owned(), Vec::new());
+    };
+    let inner = &text[start + OPEN.len()..];
+    let inner = inner.find(CLOSE).map_or(inner, |end| &inner[..end]);
+    let suggestions = inner
+        .split(['|', '\n'])
+        .map(|s| s.trim().trim_start_matches(['-', '*']).trim())
+        .filter(|s| !s.is_empty() && s.chars().count() <= MAX_SUGGESTION_CHARS)
+        .take(MAX_SUGGESTIONS)
+        .map(str::to_owned)
+        .collect();
+    (text[..start].trim_end().to_owned(), suggestions)
+}
+
+/// Turns a bare `[3]` into `[3](url of source 3)`. Some models cite by number
+/// alone, which the browser cannot follow.
+pub fn link_citations(text: &str, sources: &[Source]) -> String {
+    if sources.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        if fenced {
+            out.push_str(line);
+        } else {
+            link_line(line, sources, &mut out);
+        }
+    }
+    out
+}
+
+fn link_line(line: &str, sources: &[Source], out: &mut String) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut copied = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'[' {
+            i += 1;
+            continue;
+        }
+        let digits = bytes[i + 1..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let close = i + 1 + digits;
+        let before = line[..i].chars().next_back();
+        let is_bare = (1..=3).contains(&digits)
+            && bytes.get(close) == Some(&b']')
+            && bytes.get(close + 1) != Some(&b'(')
+            && !before.is_some_and(char::is_alphanumeric);
+        if is_bare {
+            let n: usize = line[i + 1..close].parse().unwrap_or(0);
+            if let Some(source) = n.checked_sub(1).and_then(|k| sources.get(k)) {
+                out.push_str(&line[copied..i]);
+                let _ = write!(out, "[{n}]({})", source.url);
+                copied = close + 1;
+            }
+        }
+        i = close.max(i + 1);
+    }
+    out.push_str(&line[copied..]);
+}
+
+/// Words a Bulgarian reply should not contain: any in a CJK script, and any
+/// that mixes Latin and Cyrillic letters, like "Изbral".
+pub fn foreign_words(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let cjk = word.chars().any(is_cjk);
+        let cyrillic = word.chars().any(is_cyrillic);
+        let latin = word.chars().any(|c| c.is_ascii_alphabetic());
+        if (cjk || (cyrillic && latin)) && !found.iter().any(|f| f == word) {
+            found.push(word.to_owned());
+        }
+    }
+    found
+}
+
+/// The lines holding any of `words`, in order and without repeats.
+pub fn lines_with<'a>(text: &'a str, words: &[String]) -> Vec<&'a str> {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if words.iter().any(|w| line.contains(w.as_str())) && !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+fn is_cyrillic(c: char) -> bool {
+    matches!(c, '\u{0400}'..='\u{04FF}')
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30FF}'
+        | '\u{3400}'..='\u{4DBF}'
+        | '\u{4E00}'..='\u{9FFF}'
+        | '\u{AC00}'..='\u{D7AF}'
+        | '\u{F900}'..='\u{FAFF}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(url: &str) -> Source {
+        Source {
+            title: String::new(),
+            url: url.into(),
+            snippet: String::new(),
+        }
+    }
+
+    #[test]
+    fn suggestions_come_off_the_end() {
+        let (text, s) =
+            split_suggestions("Answer.\n\n<suggestions>Да | Не, благодаря |  </suggestions>\n");
+        assert_eq!(text, "Answer.");
+        assert_eq!(s, vec!["Да", "Не, благодаря"]);
+        let (text, s) = split_suggestions("No block here.");
+        assert_eq!((text.as_str(), s.len()), ("No block here.", 0));
+        // A block the model never closed still comes off.
+        let (text, s) = split_suggestions("A.\n<suggestions>\n- one\n- two");
+        assert_eq!((text.as_str(), s), ("A.", vec!["one".into(), "two".into()]));
+    }
+
+    #[test]
+    fn bare_citations_become_links_and_others_are_left_alone() {
+        let sources = [source("https://a.example/"), source("https://b.example/")];
+        assert_eq!(
+            link_citations("Sunny [1][2], see [1](https://a.example/).", &sources),
+            "Sunny [1](https://a.example/)[2](https://b.example/), see [1](https://a.example/)."
+        );
+        assert_eq!(
+            link_citations("x[1] and [9] and [12345]", &sources),
+            "x[1] and [9] and [12345]"
+        );
+        assert_eq!(
+            link_citations("```\nv[1] [1]\n```\n[2]", &sources),
+            "```\nv[1] [1]\n```\n[2](https://b.example/)"
+        );
+        assert_eq!(
+            link_citations("Цена [1].", &sources),
+            "Цена [1](https://a.example/)."
+        );
+    }
+
+    #[test]
+    fn mixed_and_cjk_words_are_found_and_names_are_not() {
+        let text =
+            "Изbral съм дати.\nЗа да锁定 (заключиш) цените.\nWizz Air и Booking.com са добре.";
+        let words = foreign_words(text);
+        assert_eq!(words, vec!["Изbral", "да锁定"]);
+        assert_eq!(lines_with(text, &words).len(), 2);
+        assert!(foreign_words("Летище BGY, Terravision за €5.").is_empty());
+    }
+}

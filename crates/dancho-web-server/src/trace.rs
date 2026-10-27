@@ -49,6 +49,9 @@ pub struct Trace {
     pub usage: Usage,
     pub reasoning: String,
     pub tools: Vec<ToolTrace>,
+    /// What was changed in the text after the model finished, or failed to be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A trace being written while the reply runs.
@@ -72,6 +75,7 @@ impl Recorder {
                 usage: Usage::default(),
                 reasoning: String::new(),
                 tools: Vec::new(),
+                notes: Vec::new(),
             },
             started: Instant::now(),
         }
@@ -86,6 +90,10 @@ impl Recorder {
         self.trace.usage.input_tokens += usage.input_tokens;
         self.trace.usage.output_tokens += usage.output_tokens;
         self.trace.usage.reasoning_tokens += usage.reasoning_tokens;
+    }
+
+    pub fn note(&mut self, note: impl Into<String>) {
+        self.trace.notes.push(note.into());
     }
 
     pub fn tool(&mut self, tool: ToolTrace) {

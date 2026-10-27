@@ -13,8 +13,8 @@ use crate::lang::Lang;
 use search::SearchResults;
 use search::Serper;
 
-const SEARCH: &str = "web_search";
-const FETCH: &str = "web_fetch";
+pub const SEARCH: &str = "web_search";
+pub const FETCH: &str = "web_fetch";
 
 pub struct Tools {
     serper: Option<Serper>,

@@ -4,7 +4,9 @@ import { useEffect, useRef } from "react";
 import type { Turn } from "@/lib/thread";
 import { TurnView } from "./TurnView";
 
-export function Thread({ turns, names }: { turns: Turn[]; names: Record<string, string> }) {
+type Props = { turns: Turn[]; names: Record<string, string>; busy: boolean; onSend: (text: string) => void };
+
+export function Thread({ turns, names, busy, onSend }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
 
@@ -23,8 +25,8 @@ export function Thread({ turns, names }: { turns: Turn[]; names: Record<string, 
       }}
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-8 sm:px-6" aria-live="polite" aria-busy={turns.some((t) => t.streaming)}>
-        {turns.map((t) => (
-          <TurnView key={t.key} turn={t} names={names} />
+        {turns.map((t, i) => (
+          <TurnView key={t.key} turn={t} names={names} latest={i === turns.length - 1} onSend={busy ? undefined : onSend} />
         ))}
       </div>
     </div>

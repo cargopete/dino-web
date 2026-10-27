@@ -138,6 +138,7 @@ async fn get_chat(
         "title": chat.title,
         "updated_at": chat.updated_at,
         "messages": messages,
+        "answering": engine.is_answering(&chat.id),
     })))
 }
 
@@ -193,6 +194,19 @@ struct NewMessage {
 const MAX_DOCUMENTS: usize = 3;
 
 const MAX_IMAGES: usize = 4;
+
+fn claim(engine: &Engine, chat: &str) -> ApiResult<crate::chat::Busy> {
+    if engine.is_draining() {
+        return Err(ApiError::coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "restarting",
+            "the server is restarting; try again in a minute",
+        ));
+    }
+    engine
+        .claim(chat)
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "this chat is already answering"))
+}
 
 async fn send_message(
     State(engine): State<Engine>,
@@ -265,9 +279,7 @@ async fn send_message(
             "accept the privacy notice first",
         ));
     }
-    let busy = engine
-        .claim(&chat.id)
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "this chat is already answering"))?;
+    let busy = claim(&engine, &chat.id)?;
     if !auth::take_message(&engine.pool, &user, engine.daily_limit).await? {
         return Err(ApiError::coded(
             StatusCode::TOO_MANY_REQUESTS,

@@ -1785,3 +1785,176 @@ async fn memory_is_kept_edited_and_read() {
     .await;
     assert_eq!(body, r#"{"memory":""}"#);
 }
+
+fn scripted(scripts: Vec<Script>) -> Arc<Factory> {
+    Arc::new(Factory {
+        scripts: Mutex::new(scripts.into()),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    })
+}
+
+async fn new_chat(app: &Router) -> String {
+    let (_, body) = send(app, "POST", "/api/chats", Some(json!({}))).await;
+    serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn searching(id: &str) -> Vec<ModelEvent> {
+    calling(id, "web_search", json!({ "query": "sofia weather" }))
+}
+
+#[tokio::test]
+async fn rounds_are_paragraphs_citations_link_and_suggestions_are_kept() {
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let mut first = saying("Let me look");
+    first.splice(1..1, searching("s1").into_iter().take(1));
+    let factory = scripted(vec![vec![
+        first,
+        saying("Sunny [1].\n\n<suggestions>Tomorrow? | This week</suggestions>"),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory));
+    let id = new_chat(&app).await;
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Weather?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(
+        done["content"],
+        "Let me look\n\nSunny [1](https://weather.example/sofia)."
+    );
+    assert_eq!(done["suggestions"], json!(["Tomorrow?", "This week"]));
+
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    let chat: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(chat["answering"], false);
+    assert_eq!(
+        chat["messages"][1]["suggestions"],
+        json!(["Tomorrow?", "This week"])
+    );
+    assert_eq!(chat["messages"][0]["suggestions"], json!([]));
+}
+
+#[tokio::test]
+async fn a_reply_may_search_six_times() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits.clone(), Arc::default()).await;
+    let mut round: Vec<ModelEvent> = (0..7)
+        .flat_map(|i| searching(&format!("s{i}")).into_iter().take(1))
+        .collect();
+    round.push(ModelEvent::Finished {
+        reason: StopReason::ToolUse,
+    });
+    let factory = scripted(vec![vec![round, saying("Done.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Weather?" })),
+    )
+    .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 6);
+    let refused = sse_events(&body)
+        .into_iter()
+        .filter(|(n, d)| n == "tool_done" && d["ok"] == false)
+        .count();
+    assert_eq!(refused, 1);
+}
+
+#[tokio::test]
+async fn words_in_another_script_are_rewritten_in_bulgarian() {
+    let factory = scripted(vec![
+        vec![saying("Изbral съм дати.\nВсичко друго е наред.")],
+        vec![saying("Избрал съм дати.")],
+        vec![saying("За да锁定 цените.")],
+        vec![saying("Ред едно.\nРед две.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "План", "lang": "bg" })),
+    )
+    .await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    assert_eq!(done["content"], "Избрал съм дати.\nВсичко друго е наред.");
+
+    // An answer that does not fit line for line is not used.
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "Още", "lang": "bg" })),
+    )
+    .await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    assert_eq!(done["content"], "За да锁定 цените.");
+    let traces: Vec<String> = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(traces[0].contains("rewrote words in another script: Изbral"));
+    assert!(traces[1].contains("script repair rejected"));
+}
+
+#[tokio::test]
+async fn a_stopping_server_takes_no_new_replies_and_unanswered_questions_are_marked() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool.clone(), Tools::new(None), scripted(Vec::new()));
+    let app = api::router(engine.clone());
+    let id = new_chat(&app).await;
+    db::add_message(&pool, &id, "user", "draw a dog", &[], None)
+        .await
+        .unwrap();
+
+    engine.drain();
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "hello" })),
+    )
+    .await;
+    assert_eq!(
+        (status, body.contains("restarting")),
+        (StatusCode::SERVICE_UNAVAILABLE, true)
+    );
+    engine.idle().await;
+
+    assert_eq!(db::mark_interrupted(&pool, "{}").await.unwrap(), 1);
+    assert_eq!(
+        db::mark_interrupted(&pool, "{}").await.unwrap(),
+        0,
+        "only once"
+    );
+}

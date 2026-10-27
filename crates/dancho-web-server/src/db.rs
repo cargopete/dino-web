@@ -67,6 +67,7 @@ pub struct Message {
     pub model: Option<String>,
     pub images: Vec<crate::images::ImageRef>,
     pub files: Vec<crate::images::FileRef>,
+    pub suggestions: Vec<String>,
 }
 
 #[derive(FromRow)]
@@ -79,6 +80,7 @@ struct MessageRow {
     rating: Option<i64>,
     comment: Option<String>,
     model: Option<String>,
+    suggestions: String,
 }
 
 impl From<MessageRow> for Message {
@@ -96,12 +98,13 @@ impl From<MessageRow> for Message {
             model: row.model,
             images: Vec::new(),
             files: Vec::new(),
+            suggestions: serde_json::from_str(&row.suggestions).unwrap_or_default(),
         }
     }
 }
 
 const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at, \
-     f.rating, f.comment, m.model";
+     f.rating, f.comment, m.model, m.suggestions";
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
@@ -223,7 +226,7 @@ pub async fn add_message(
 ) -> Result<Message> {
     let row: MessageRow = sqlx::query_as(
         "INSERT INTO messages (id, chat_id, role, content, sources, model) VALUES (?, ?, ?, ?, ?, ?) \
-         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model",
+         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model, suggestions",
     )
     .bind(new_id())
     .bind(chat)
@@ -293,4 +296,34 @@ pub async fn set_memory(pool: &SqlitePool, user: &str, memory: &str) -> Result<(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+pub async fn set_suggestions(
+    pool: &SqlitePool,
+    message: &str,
+    suggestions: &[String],
+) -> Result<()> {
+    sqlx::query("UPDATE messages SET suggestions = ? WHERE id = ?")
+        .bind(serde_json::to_string(suggestions)?)
+        .bind(message)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Questions whose reply never finished or failed in a way that was recorded:
+/// the server stopped while answering. They get a failed trace, once.
+pub async fn mark_interrupted(pool: &SqlitePool, trace: &str) -> Result<u64> {
+    let done = sqlx::query(
+        "INSERT INTO traces (user_message_id, assistant_message_id, trace) \
+         SELECT m.id, NULL, ? FROM messages m \
+         WHERE m.role = 'user' \
+           AND NOT EXISTS (SELECT 1 FROM traces t WHERE t.user_message_id = m.id) \
+           AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.chat_id = m.chat_id \
+                           AND a.seq > m.seq AND a.role = 'assistant')",
+    )
+    .bind(trace)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
 }
