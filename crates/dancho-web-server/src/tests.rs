@@ -90,9 +90,14 @@ impl SessionFactory for Factory {
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         *self.prompt.lock().unwrap() = system_prompt;
         *self.tools_offered.lock().unwrap() = tools.into_iter().map(|t| t.name).collect();
+        let turns: VecDeque<_> = self.scripts.lock().unwrap().pop_front().unwrap().into();
+        // An empty script stands for a provider that cannot be reached at all.
+        if turns.is_empty() {
+            return Err(ModelError::Configuration("the model is unreachable".into()));
+        }
         Ok(Box::new(Scripted {
             profile: dancho_model::builtin_profile("qwen3.7-plus").unwrap(),
-            turns: self.scripts.lock().unwrap().pop_front().unwrap().into(),
+            turns,
             inputs: self.inputs.clone(),
             restored: self.restored.clone(),
         }))
@@ -535,6 +540,7 @@ async fn accounts_sessions_limits_and_isolation() {
         signup_code: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
+    let probe = pool.clone();
     let app = api::router(Engine::new(pool, Tools::new(None), factory).with_auth(auth, 1));
 
     let (status, _, _) = call(&app, "GET", "/api/me", None, None).await;
@@ -595,6 +601,85 @@ async fn accounts_sessions_limits_and_isolation() {
         .unwrap()
         .to_owned();
     let uri = format!("/api/chats/{chat}/messages");
+    // Nothing is sent to the model until the notice is accepted, and a refusal
+    // spends nothing from the allowance.
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &uri,
+        Some(&alice),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["code"],
+        "consent_required"
+    );
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/consent",
+        Some(&alice),
+        Some(json!({"accept": false})),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["consent"],
+        "declined"
+    );
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &uri,
+        Some(&alice),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "declined is not accepted");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/consent",
+        Some(&alice),
+        Some(json!({"accept": true})),
+    )
+    .await;
+    let me: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (me["consent"].as_str(), me["admin"].as_bool()),
+        (Some("accepted"), Some(false))
+    );
+    assert_eq!(me["usage"]["used"], 0);
+
+    // An answer to an older notice is no answer.
+    sqlx::query("UPDATE users SET consent_version = 'older' WHERE username = 'alice'")
+        .execute(&probe)
+        .await
+        .unwrap();
+    let (_, _, body) = call(&app, "GET", "/api/me", Some(&alice), None).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["consent"],
+        Value::Null
+    );
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &uri,
+        Some(&alice),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    call(
+        &app,
+        "POST",
+        "/api/consent",
+        Some(&alice),
+        Some(json!({"accept": true})),
+    )
+    .await;
+
     let (status, _, _) = call(
         &app,
         "POST",
@@ -713,4 +798,249 @@ async fn a_sign_up_code_gates_new_accounts() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn traces_feedback_admin_and_deleting_an_account() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = fake_serper(hits, seen).await;
+    let usage = |input, output| ModelEvent::Usage {
+        usage: dancho_protocol::TokenUsage {
+            input_tokens: input,
+            output_tokens: output,
+            ..Default::default()
+        },
+    };
+    let searched = vec![
+        vec![
+            ModelEvent::ReasoningDelta {
+                text: "Weather is current, ".into(),
+            },
+            ModelEvent::ReasoningDelta {
+                text: "so search.".into(),
+            },
+            ModelEvent::ToolCallCompleted {
+                call: ToolCall {
+                    id: "s1".into(),
+                    name: "web_search".into(),
+                    arguments: json!({ "query": "sofia weather", "num": 3 }),
+                },
+            },
+            usage(100, 10),
+            ModelEvent::Finished {
+                reason: StopReason::ToolUse,
+            },
+        ],
+        vec![
+            ModelEvent::TextDelta {
+                text: "Sunny [1](https://weather.example/sofia).".into(),
+            },
+            usage(200, 20),
+            ModelEvent::Finished {
+                reason: StopReason::EndTurn,
+            },
+        ],
+    ];
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([searched, Vec::new()])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+    });
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(
+        Engine::new(pool, tools, factory)
+            .with_auth(auth, 10)
+            .with_admins(vec!["root".into()]),
+    );
+    let accept = |who: String| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/api/consent",
+                Some(&who),
+                Some(json!({"accept": true})),
+            )
+            .await;
+        }
+    };
+    let (_, root, _) = account(&app, "register", "root", "root password").await;
+    let root = root.unwrap();
+    let (_, carol, _) = account(&app, "register", "carol", "carols password").await;
+    let carol = carol.unwrap();
+    accept(root.clone()).await;
+    accept(carol.clone()).await;
+    let (_, _, body) = call(&app, "GET", "/api/me", Some(&root), None).await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["admin"], true);
+
+    let new_chat = || {
+        let app = app.clone();
+        let carol = carol.clone();
+        async move {
+            let (_, _, body) =
+                call(&app, "POST", "/api/chats", Some(&carol), Some(json!({}))).await;
+            serde_json::from_str::<Value>(&body).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let good = new_chat().await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{good}/messages"),
+        Some(&carol),
+        Some(json!({"content": "Weather in Sofia?"})),
+    )
+    .await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    let reply = done["id"].as_str().unwrap().to_owned();
+    assert_eq!(done["feedback"], Value::Null);
+
+    let broken = new_chat().await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{broken}/messages"),
+        Some(&carol),
+        Some(json!({"content": "Anything?"})),
+    )
+    .await;
+    assert!(sse_events(&body).iter().any(|(n, _)| n == "error"));
+
+    // Feedback: own replies only, and a rating is 1 or -1.
+    let rate = |who: String, rating: i64| {
+        let app = app.clone();
+        let uri = format!("/api/messages/{reply}/feedback");
+        async move {
+            call(
+                &app,
+                "POST",
+                &uri,
+                Some(&who),
+                Some(json!({"rating": rating, "comment": " too vague "})),
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(rate(root.clone(), 1).await, StatusCode::NOT_FOUND);
+    assert_eq!(rate(carol.clone(), 5).await, StatusCode::BAD_REQUEST);
+    assert_eq!(rate(carol.clone(), -1).await, StatusCode::OK);
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{good}"),
+        Some(&carol),
+        None,
+    )
+    .await;
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        stored["messages"][1]["feedback"],
+        json!({"rating": -1, "comment": "too vague"})
+    );
+
+    // The admin view is the operator's alone.
+    let (status, _, _) = call(&app, "GET", "/api/admin/users", Some(&carol), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, body) = call(&app, "GET", "/api/admin/users", Some(&root), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let users: Value = serde_json::from_str(&body).unwrap();
+    let row = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "carol")
+        .unwrap();
+    assert_eq!(
+        (row["chats"].as_i64(), row["messages"].as_i64()),
+        (Some(2), Some(3))
+    );
+    assert_eq!(
+        (row["thumbs_up"].as_i64(), row["thumbs_down"].as_i64()),
+        (Some(0), Some(1))
+    );
+    assert_eq!(row["consent"], "accepted");
+    assert!(row["last_seen_at"].is_string());
+
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/admin/chats/{good}"),
+        Some(&root),
+        None,
+    )
+    .await;
+    let transcript: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(transcript["user"]["username"], "carol");
+    let trace = &transcript["messages"][1]["trace"];
+    assert_eq!(trace["model"], "qwen3.7-plus");
+    assert_eq!(trace["ending"], "finished");
+    assert_eq!(trace["reasoning"], "Weather is current, so search.");
+    assert_eq!(trace["usage"]["input_tokens"], 300);
+    assert_eq!(trace["usage"]["output_tokens"], 30);
+    let tool = &trace["tools"][0];
+    assert_eq!(tool["input"], json!({ "query": "sofia weather", "num": 3 }));
+    assert_eq!(tool["ok"], true);
+    assert!(
+        tool["output"]
+            .as_str()
+            .unwrap()
+            .starts_with("[1] Sofia forecast")
+    );
+    assert_eq!(transcript["messages"][0]["trace"], Value::Null);
+
+    // A reply that failed before writing anything: its trace is on the question.
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/admin/chats/{broken}"),
+        Some(&root),
+        None,
+    )
+    .await;
+    let transcript: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(transcript["messages"].as_array().unwrap().len(), 1);
+    let trace = &transcript["messages"][0]["trace"];
+    assert_eq!(trace["ending"], "failed");
+    assert!(
+        trace["error"].as_str().unwrap().contains("unreachable"),
+        "{trace}"
+    );
+
+    let (_, headers, body) = call(&app, "GET", "/api/admin/export", Some(&root), None).await;
+    assert_eq!(headers["content-type"], "application/x-ndjson");
+    assert_eq!(body.lines().count(), 2);
+    assert!(
+        body.lines()
+            .all(|line| serde_json::from_str::<Value>(line).is_ok())
+    );
+
+    // Deleting the account takes everything of it.
+    let (status, headers, _) = call(&app, "DELETE", "/api/me", Some(&carol), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(set_cookies(&headers)[0].contains("Max-Age=0"));
+    let (status, _, _) = call(&app, "GET", "/api/me", Some(&carol), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, _, body) = call(&app, "GET", "/api/admin/export", Some(&root), None).await;
+    assert_eq!(body, "", "no chats, messages or traces are left");
+    let (_, _, body) = call(&app, "GET", "/api/admin/users", Some(&root), None).await;
+    assert!(!body.contains("carol"));
 }

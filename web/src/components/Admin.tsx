@@ -1,0 +1,308 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { ApiError, api } from "@/lib/api";
+import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Trace, TraceTool } from "@/lib/types";
+import { IconChevron } from "./Icons";
+import { Markdown } from "./Markdown";
+
+// Operator-only, so English only.
+
+type Gate = { kind: "loading" } | { kind: "denied" } | { kind: "down"; detail: string } | { kind: "ok" };
+
+const when = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never";
+const ms = (n: number) => (n < 1000 ? `${n} ms` : `${(n / 1000).toFixed(1)} s`);
+
+export function Admin() {
+  const [gate, setGate] = useState<Gate>({ kind: "loading" });
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [user, setUser] = useState<AdminUser | null>(null);
+  const [chats, setChats] = useState<AdminChatSummary[] | null>(null);
+  const [chat, setChat] = useState<AdminChat | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const fail = (e: unknown) => {
+    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setGate({ kind: "denied" });
+    else setError((e as Error).message);
+  };
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const me = await api.me();
+        if (!me.admin) return setGate({ kind: "denied" });
+        setUsers(await api.admin.users());
+        setGate({ kind: "ok" });
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setGate({ kind: "denied" });
+        else setGate({ kind: "down", detail: (e as Error).message });
+      }
+    })();
+  }, []);
+
+  const openUser = async (u: AdminUser) => {
+    setUser(u);
+    setChat(null);
+    setChats(null);
+    setError(null);
+    try {
+      setChats(await api.admin.chats(u.id));
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const openChat = async (id: string) => {
+    setError(null);
+    try {
+      setChat(await api.admin.chat(id));
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  if (gate.kind === "loading") return <div className="grid h-dvh place-items-center"><span className="spinner" aria-label="Loading" /></div>;
+  if (gate.kind !== "ok") {
+    return (
+      <div className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-3 px-6">
+        <p className="kicker">admin</p>
+        <p className="text-muted">{gate.kind === "denied" ? "Not available." : `The server cannot be reached: ${gate.detail}`}</p>
+        <Link href="/" className="w-fit text-sm text-accent underline-offset-4 hover:underline">
+          Back to dancho
+        </Link>
+      </div>
+    );
+  }
+
+  const crumb = "text-muted hover:text-ink";
+  return (
+    <div className="min-h-dvh">
+      <header className="flex h-14 items-center gap-4 border-b border-line px-4 sm:px-6">
+        <Link href="/" className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
+          dancho<span className="text-rust">.</span>
+        </Link>
+        <span className="kicker">admin</span>
+        <a href={api.admin.exportUrl} className="label ml-auto text-muted hover:text-ink">
+          Export all (JSONL)
+        </a>
+      </header>
+      <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
+        <nav className="mb-6 flex flex-wrap items-center gap-2 text-sm" aria-label="Breadcrumb">
+          <button type="button" className={user ? crumb : "text-ink"} onClick={() => {
+              setUser(null);
+              setChat(null);
+            }}>
+            Users
+          </button>
+          {user && (
+            <>
+              <span className="text-faint">/</span>
+              <button type="button" className={chat ? crumb : "text-ink"} onClick={() => setChat(null)}>
+                {user.username}
+              </button>
+            </>
+          )}
+          {chat && (
+            <>
+              <span className="text-faint">/</span>
+              <span className="min-w-0 truncate text-ink">{chat.title}</span>
+            </>
+          )}
+        </nav>
+        {error && (
+          <p role="alert" className="mb-6 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm">
+            {error}
+          </p>
+        )}
+        {chat ? (
+          <Transcript chat={chat} />
+        ) : user ? (
+          chats ? <Chats chats={chats} onOpen={openChat} /> : <p className="text-muted">Loading...</p>
+        ) : (
+          <Users users={users} onOpen={openUser} />
+        )}
+      </main>
+    </div>
+  );
+}
+
+const th = "label border-b border-line py-2 pr-4 text-left font-medium text-rust";
+const td = "border-b border-line py-2.5 pr-4 align-top";
+
+function Users({ users, onOpen }: { users: AdminUser[]; onOpen: (u: AdminUser) => void }) {
+  if (!users.length) return <p className="text-muted">No users.</p>;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-sm">
+        <thead>
+          <tr>
+            {["User", "Created", "Last seen", "Consent", "Chats", "Messages", "Feedback"].map((h) => (
+              <th key={h} className={th}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {users.map((u) => (
+            <tr key={u.id} onClick={() => onOpen(u)} className="cursor-pointer hover:bg-elev">
+              <td className={td}>
+                <button type="button" className="text-accent hover:underline" onClick={() => onOpen(u)}>
+                  {u.username}
+                </button>
+              </td>
+              <td className={`${td} text-muted`}>{when(u.created_at)}</td>
+              <td className={`${td} text-muted`}>{when(u.last_seen_at)}</td>
+              <td className={td} title={u.consent_at ? when(u.consent_at) : undefined}>
+                <span className={u.consent === "accepted" ? "text-ok" : u.consent === "declined" ? "text-rust" : "text-faint"}>
+                  {u.consent ?? "none"}
+                </span>
+              </td>
+              <td className={`${td} font-mono`}>{u.chats}</td>
+              <td className={`${td} font-mono`}>{u.messages}</td>
+              <td className={`${td} font-mono whitespace-nowrap`}>
+                {u.thumbs_up} up / {u.thumbs_down} down
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Chats({ chats, onOpen }: { chats: AdminChatSummary[]; onOpen: (id: string) => void }) {
+  if (!chats.length) return <p className="text-muted">No chats.</p>;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-sm">
+        <thead>
+          <tr>
+            {["Title", "Created", "Updated", "Messages"].map((h) => (
+              <th key={h} className={th}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {chats.map((c) => (
+            <tr key={c.id} onClick={() => onOpen(c.id)} className="cursor-pointer hover:bg-elev">
+              <td className={td}>
+                <button type="button" className="text-left text-accent hover:underline" onClick={() => onOpen(c.id)}>
+                  {c.title || "Untitled"}
+                </button>
+              </td>
+              <td className={`${td} text-muted`}>{when(c.created_at)}</td>
+              <td className={`${td} text-muted`}>{when(c.updated_at)}</td>
+              <td className={`${td} font-mono`}>{c.messages}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Transcript({ chat }: { chat: AdminChat }) {
+  if (!chat.messages.length) return <p className="text-muted">No messages.</p>;
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-8">
+      {chat.messages.map((m) => (
+        <MessageView key={m.id} m={m} username={chat.user.username} />
+      ))}
+    </div>
+  );
+}
+
+function MessageView({ m, username }: { m: AdminMessage; username: string }) {
+  const user = m.role === "user";
+  return (
+    <article className="min-w-0">
+      <p className="mb-2 flex flex-wrap items-baseline gap-x-3">
+        <span className="kicker">{user ? username : "dancho"}</span>
+        <span className="label text-faint">{when(m.created_at)}</span>
+        {m.feedback && (
+          <span className={`label ${m.feedback.rating === 1 ? "text-ok" : "text-rust"}`}>
+            {m.feedback.rating === 1 ? "rated up" : "rated down"}
+          </span>
+        )}
+      </p>
+      {user ? (
+        <div className="rounded-[10px] border border-line bg-inset px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.content}</div>
+      ) : (
+        <Markdown text={m.content} />
+      )}
+      {m.feedback?.comment && (
+        <p className="mt-2 border-l-2 border-rust pl-3 text-sm text-muted">&ldquo;{m.feedback.comment}&rdquo;</p>
+      )}
+      {m.trace && <TraceView trace={m.trace} orphan={user} />}
+    </article>
+  );
+}
+
+function TraceView({ trace, orphan }: { trace: Trace; orphan: boolean }) {
+  const u = trace.usage;
+  const ending = trace.ending === "finished" ? "text-ok" : trace.ending === "failed" ? "text-rust" : "text-warn";
+  return (
+    <section className="mt-4 rounded-[10px] border border-line bg-code px-4 py-3 text-sm">
+      <p className="label mb-2 text-muted">{orphan ? "Reply trace (no message was stored)" : "Trace"}</p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-mono text-[0.8rem]">
+        <dt className="text-faint">model</dt>
+        <dd className="text-ink">{trace.model}</dd>
+        <dt className="text-faint">started</dt>
+        <dd className="text-ink">{when(trace.started_at)}, took {ms(trace.duration_ms)}</dd>
+        <dt className="text-faint">tokens</dt>
+        <dd className="text-ink">
+          {u.input_tokens} in · {u.output_tokens} out · {u.reasoning_tokens} reasoning
+        </dd>
+        <dt className="text-faint">ending</dt>
+        <dd className={ending}>
+          {trace.ending}
+          {trace.error && <span className="text-ink">: {trace.error}</span>}
+        </dd>
+      </dl>
+      {trace.reasoning && (
+        <Fold label="Reasoning">
+          <Pre>{trace.reasoning}</Pre>
+        </Fold>
+      )}
+      {trace.tools.map((tool) => (
+        <ToolView key={tool.id} tool={tool} />
+      ))}
+    </section>
+  );
+}
+
+function ToolView({ tool }: { tool: TraceTool }) {
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <p className="flex flex-wrap items-baseline gap-x-3 font-mono text-[0.8rem]">
+        <span className="text-ink">{tool.name}</span>
+        <span className={tool.ok ? "text-ok" : "text-warn"}>{tool.ok ? "ok" : "failed"}</span>
+        <span className="text-faint">{ms(tool.duration_ms)}</span>
+      </p>
+      <p className="mt-1 font-mono text-[0.8rem] break-all text-muted">{JSON.stringify(tool.input)}</p>
+      {tool.summary && <p className="mt-1 text-muted">{tool.summary}</p>}
+      <Fold label={`Output (${tool.output.length.toLocaleString()} chars)`}>
+        <Pre>{tool.output}</Pre>
+      </Fold>
+    </div>
+  );
+}
+
+function Fold({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <details className="group mt-2">
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-muted select-none hover:text-ink [&::-webkit-details-marker]:hidden">
+        <IconChevron width={14} height={14} className="transition-transform duration-200 group-open:rotate-90" />
+        {label}
+      </summary>
+      <div className="mt-2">{children}</div>
+    </details>
+  );
+}
+
+const Pre = ({ children }: { children: string }) => (
+  <pre className="max-h-96 overflow-auto rounded-[8px] border border-line bg-bg px-3 py-2 font-mono text-[0.78rem] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-ink">
+    {children}
+  </pre>
+);

@@ -1,3 +1,4 @@
+mod admin;
 mod api;
 mod auth;
 mod chat;
@@ -5,6 +6,7 @@ mod config;
 mod db;
 mod lang;
 mod tools;
+mod trace;
 
 #[cfg(test)]
 mod tests;
@@ -78,8 +80,9 @@ async fn main() -> anyhow::Result<()> {
             None
         }
     };
-    let engine =
-        Engine::new(pool, tools, sessions).with_auth(config.auth.clone(), config.daily_limit);
+    let engine = Engine::new(pool, tools, sessions)
+        .with_auth(config.auth.clone(), config.daily_limit)
+        .with_admins(config.admins.clone());
     let app = api::router(engine)
         .layer(tower::util::option_layer(cors))
         .layer(TraceLayer::new_for_http());

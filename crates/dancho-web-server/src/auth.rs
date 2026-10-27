@@ -48,7 +48,32 @@ pub fn routes() -> Router<Engine> {
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
-        .route("/api/me", get(me))
+        .route("/api/me", get(me).delete(delete_account))
+        .route("/api/consent", post(consent))
+}
+
+/// Shown to people before they can chat. Bump it when the notice changes.
+pub const CONSENT_VERSION: &str = "2026-10-27";
+
+/// Whether this person has accepted the notice. Development needs no notice.
+pub async fn consented(engine: &Engine, user: &str) -> anyhow::Result<bool> {
+    if matches!(*engine.auth, Auth::Dev) {
+        return Ok(true);
+    }
+    Ok(current_consent(engine, user).await?.as_deref() == Some("accepted"))
+}
+
+/// The answer given to the notice now in force. An answer to an older notice
+/// is no answer, so a changed notice is put to everyone again.
+async fn current_consent(engine: &Engine, user: &str) -> anyhow::Result<Option<String>> {
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT consent, consent_version FROM users WHERE id = ?")
+            .bind(user)
+            .fetch_optional(&engine.pool)
+            .await?;
+    Ok(row.and_then(|(consent, version)| {
+        consent.filter(|_| version.as_deref() == Some(CONSENT_VERSION))
+    }))
 }
 
 /// Who is asking: the signed-in user, or the local user in development.
@@ -69,7 +94,17 @@ impl FromRequestParts<Engine> for CurrentUser {
         .fetch_optional(&engine.pool)
         .await
         .map_err(anyhow::Error::from)?;
-        user.map(Self).ok_or_else(ApiError::unauthorized)
+        let user = user.ok_or_else(ApiError::unauthorized)?;
+        // At most once every five minutes, so reading a chat is not a write.
+        sqlx::query(&format!(
+            "UPDATE users SET last_seen_at = {NOW} WHERE id = ? AND \
+             (last_seen_at IS NULL OR last_seen_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes'))"
+        ))
+        .bind(&user)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+        Ok(Self(user))
     }
 }
 
@@ -133,6 +168,14 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
             .await
             .map_err(anyhow::Error::from)?;
     let (name, username) = row.ok_or_else(ApiError::unauthorized)?;
+    let consent = if matches!(*engine.auth, Auth::Dev) {
+        Some("accepted".to_owned())
+    } else {
+        current_consent(engine, user).await?
+    };
+    let admin = username
+        .as_ref()
+        .is_some_and(|name| engine.admins.contains(name));
     let today: i64 =
         sqlx::query_scalar("SELECT messages FROM usage WHERE user_id = ? AND day = date('now')")
             .bind(user)
@@ -144,6 +187,8 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
         "id": user,
         "name": name,
         "username": username,
+        "consent": consent,
+        "admin": admin,
         "usage": { "used": today, "limit": engine.daily_limit },
     }))
 }
@@ -308,6 +353,47 @@ async fn logout(State(engine): State<Engine>, headers: HeaderMap) -> Result<Resp
             .await
             .map_err(anyhow::Error::from)?;
     }
+    let cleared = set_cookie(settings, "", 0);
+    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cleared)]).into_response())
+}
+
+#[derive(Deserialize)]
+struct ConsentBody {
+    accept: bool,
+}
+
+async fn consent(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Json(body): Json<ConsentBody>,
+) -> Result<Response, ApiError> {
+    password_auth(&engine)?;
+    sqlx::query(&format!(
+        "UPDATE users SET consent = ?, consent_version = ?, consent_at = {NOW} WHERE id = ?"
+    ))
+    .bind(if body.accept { "accepted" } else { "declined" })
+    .bind(CONSENT_VERSION)
+    .bind(&user)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    tracing::info!(user = %user, accepted = body.accept, "consent recorded");
+    Ok(Json(me_json(&engine, &user).await?).into_response())
+}
+
+/// Removes the account and, through the foreign keys, every chat, message,
+/// trace, piece of feedback, session and count that belonged to it.
+async fn delete_account(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+) -> Result<Response, ApiError> {
+    let settings = password_auth(&engine)?;
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(&user)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    tracing::info!(user = %user, "account deleted");
     let cleared = set_cookie(settings, "", 0);
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cleared)]).into_response())
 }

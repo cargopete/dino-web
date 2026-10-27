@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useI18n } from "@/lib/i18n";
 import type { ChatSummary, Me } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
@@ -16,9 +17,10 @@ type Props = {
   onDelete: (id: string) => void;
   me: Me;
   onSignOut: () => void;
+  onDeleteAccount: () => void;
 };
 
-export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRename, onDelete, me, onSignOut }: Props) {
+export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRename, onDelete, me, onSignOut, onDeleteAccount }: Props) {
   const { t } = useI18n();
   return (
     <>
@@ -77,13 +79,13 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
             </ul>
           )}
         </nav>
-        <Account me={me} onSignOut={onSignOut} />
+        <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} />
       </aside>
     </>
   );
 }
 
-function Account({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
+function Account({ me, onSignOut, onDeleteAccount }: { me: Me; onSignOut: () => void; onDeleteAccount: () => void }) {
   const { t } = useI18n();
   const { used, limit } = me.usage;
   return (
@@ -104,6 +106,16 @@ function Account({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       <p className={`label ${used >= limit ? "text-rust" : "text-faint"}`}>
         {limit < 4_000_000_000 ? t.usage(used, limit) : t.footer}
       </p>
+      <div className="flex items-center gap-4">
+        {me.admin && (
+          <Link href="/admin" className="label text-faint hover:text-ink">
+            {t.admin}
+          </Link>
+        )}
+        <button type="button" onClick={onDeleteAccount} className="label text-faint hover:text-rust">
+          {t.deleteAccount}
+        </button>
+      </div>
     </div>
   );
 }

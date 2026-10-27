@@ -10,6 +10,7 @@ import { LangToggle } from "./LangToggle";
 type State = { kind: "loading" } | { kind: "out" } | { kind: "in"; me: Me } | { kind: "down" };
 
 export function AuthGate() {
+  const { t } = useI18n();
   const [state, setState] = useState<State>({ kind: "loading" });
 
   const refresh = useCallback(async () => {
@@ -26,7 +27,20 @@ export function AuthGate() {
     void refresh();
   }, [refresh]);
 
+  const deleteAccount = async () => {
+    if (!window.confirm(t.confirmDeleteAccount)) return;
+    try {
+      await api.deleteAccount();
+      setState({ kind: "out" });
+    } catch (e) {
+      window.alert(`${t.deleteAccountFailed}: ${(e as Error).message}`);
+    }
+  };
+
   if (state.kind === "loading") return <Loader />;
+  if (state.kind === "in" && state.me.consent !== "accepted") {
+    return <Consent me={state.me} onChange={(me) => setState({ kind: "in", me })} onDeleteAccount={deleteAccount} />;
+  }
   if (state.kind === "in") {
     return (
       <ChatApp
@@ -38,10 +52,83 @@ export function AuthGate() {
           } catch {}
           setState({ kind: "out" });
         }}
+        onDeleteAccount={deleteAccount}
       />
     );
   }
   return <SignIn down={state.kind === "down"} onSignedIn={(me) => setState({ kind: "in", me })} />;
+}
+
+function Screen({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-dvh flex-col">
+      <header className="flex h-14 items-center justify-between border-b border-line px-4 sm:px-6">
+        <span className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
+          dancho<span className="text-rust">.</span>
+        </span>
+        <LangToggle />
+      </header>
+      <main className="rise mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12 sm:px-6">{children}</main>
+    </div>
+  );
+}
+
+const CONTACT = process.env.NEXT_PUBLIC_CONTACT_EMAIL;
+
+function Consent({ me, onChange, onDeleteAccount }: { me: Me; onChange: (me: Me) => void; onDeleteAccount: () => void }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const answer = async (accept: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onChange(await api.consent(accept));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : t.serverDown);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const primary = "rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60";
+  const secondary =
+    "rounded-[8px] border border-line-hi px-4 py-2.5 font-medium text-ink transition hover:border-accent hover:text-accent active:scale-[0.98] disabled:opacity-60";
+
+  return (
+    <Screen>
+      <p className="kicker mb-3">{t.privacy}</p>
+      <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.consentLead}</h1>
+      <p className="mt-4 text-muted">{t.consentBody}</p>
+      {CONTACT && (
+        <p className="mt-3 text-sm text-muted">{t.contact(CONTACT)}</p>
+      )}
+      {me.consent === "declined" && (
+        <p className="mt-6 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">{t.declined}</p>
+      )}
+      <div className="mt-8 grid grid-cols-2 gap-3">
+        <button type="button" disabled={busy} onClick={() => void answer(true)} className={primary}>
+          {t.accept}
+        </button>
+        {me.consent === "declined" ? (
+          <button type="button" disabled={busy} onClick={onDeleteAccount} className={secondary}>
+            {t.deleteAccount}
+          </button>
+        ) : (
+          <button type="button" disabled={busy} onClick={() => void answer(false)} className={secondary}>
+            {t.decline}
+          </button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
+          {error}
+        </p>
+      )}
+    </Screen>
+  );
 }
 
 type Mode = "signIn" | "create";
@@ -79,78 +166,70 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
     "w-full rounded-[8px] border border-line-hi bg-elev px-3.5 py-2.5 text-ink outline-none placeholder:text-faint focus:border-accent";
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex h-14 items-center justify-between border-b border-line px-4 sm:px-6">
-        <span className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
-          dancho<span className="text-rust">.</span>
-        </span>
-        <LangToggle />
-      </header>
-      <main className="rise mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12 sm:px-6">
-        <p className="kicker mb-3">dancho</p>
-        <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.signInTitle}</h1>
-        <p className="mt-4 text-muted">{t.signInBody}</p>
-        <form
-          className="mt-8 flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
+    <Screen>
+      <p className="kicker mb-3">dancho</p>
+      <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.signInTitle}</h1>
+      <p className="mt-4 text-muted">{t.signInBody}</p>
+      <form
+        className="mt-8 flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <label className="flex flex-col gap-1.5">
+          <span className="label text-muted">{t.username}</span>
+          <input
+            className={field}
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            required
+          />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="label text-muted">{t.password}</span>
+          <input
+            className={field}
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete={mode === "signIn" ? "current-password" : "new-password"}
+            required
+          />
+        </label>
+        {mode === "create" && needsCode && (
           <label className="flex flex-col gap-1.5">
-            <span className="label text-muted">{t.username}</span>
-            <input
-              className={field}
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              autoComplete="username"
-              autoCapitalize="none"
-              spellCheck={false}
-              required
-            />
+            <span className="label text-muted">{t.signupCode}</span>
+            <input className={field} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" />
           </label>
-          <label className="flex flex-col gap-1.5">
-            <span className="label text-muted">{t.password}</span>
-            <input
-              className={field}
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete={mode === "signIn" ? "current-password" : "new-password"}
-              required
-            />
-          </label>
-          {mode === "create" && needsCode && (
-            <label className="flex flex-col gap-1.5">
-              <span className="label text-muted">{t.signupCode}</span>
-              <input className={field} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" />
-            </label>
-          )}
-          <button
-            type="submit"
-            disabled={busy}
-            className="mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60"
-          >
-            {mode === "signIn" ? t.signIn : t.createAccount}
-          </button>
-        </form>
-        <button
-          type="button"
-          onClick={() => {
-            setMode(mode === "signIn" ? "create" : "signIn");
-            setError(null);
-          }}
-          className="mt-4 w-fit text-sm text-muted underline-offset-4 hover:text-ink hover:underline"
-        >
-          {mode === "signIn" ? t.toCreate : t.toSignIn}
-        </button>
-        {(error || down) && (
-          <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
-            {error ?? t.serverDown}
-          </p>
         )}
-      </main>
-    </div>
+        <button
+          type="submit"
+          disabled={busy}
+          className="mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60"
+        >
+          {mode === "signIn" ? t.signIn : t.createAccount}
+        </button>
+      </form>
+      <button
+        type="button"
+        onClick={() => {
+          setMode(mode === "signIn" ? "create" : "signIn");
+          setError(null);
+        }}
+        className="mt-4 w-fit text-sm text-muted underline-offset-4 hover:text-ink hover:underline"
+      >
+        {mode === "signIn" ? t.toCreate : t.toSignIn}
+      </button>
+      {(error || down) && (
+        <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
+          {error ?? t.serverDown}
+        </p>
+      )}
+    </Screen>
   );
 }
 

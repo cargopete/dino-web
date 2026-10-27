@@ -38,7 +38,9 @@ pub fn router(engine: Engine) -> Router {
             get(get_chat).patch(rename_chat).delete(delete_chat),
         )
         .route("/api/chats/{id}/messages", post(send_message))
+        .route("/api/messages/{id}/feedback", post(feedback))
         .merge(auth::routes())
+        .merge(crate::admin::routes())
         .with_state(engine)
 }
 
@@ -189,6 +191,13 @@ async fn send_message(
     let chat = db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    if !auth::consented(&engine, &user).await? {
+        return Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "consent_required",
+            "accept the privacy notice first",
+        ));
+    }
     let busy = engine
         .claim(&chat.id)
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "this chat is already answering"))?;
@@ -217,4 +226,65 @@ async fn send_message(
             .data(event.data().to_string()))
     });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+struct FeedbackBody {
+    rating: i64,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+const MAX_COMMENT_CHARS: usize = 2_000;
+
+async fn feedback(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<FeedbackBody>,
+) -> ApiResult<Json<db::Feedback>> {
+    if body.rating != 1 && body.rating != -1 {
+        return Err(ApiError::bad_request("a rating is 1 or -1"));
+    }
+    let comment = body
+        .comment
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
+    if comment
+        .as_ref()
+        .is_some_and(|c| c.chars().count() > MAX_COMMENT_CHARS)
+    {
+        return Err(ApiError::bad_request(format!(
+            "a comment is at most {MAX_COMMENT_CHARS} characters"
+        )));
+    }
+    // Only a reply in one of this person's own chats.
+    let owned: Option<String> = sqlx::query_scalar(
+        "SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id \
+         WHERE m.id = ? AND c.user_id = ? AND m.role = 'assistant'",
+    )
+    .bind(&id)
+    .bind(&user)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if owned.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such reply"));
+    }
+    sqlx::query(
+        "INSERT INTO feedback (message_id, user_id, rating, comment) VALUES (?, ?, ?, ?) \
+         ON CONFLICT(message_id) DO UPDATE SET rating = excluded.rating, \
+         comment = excluded.comment, created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+    )
+    .bind(&id)
+    .bind(&user)
+    .bind(body.rating)
+    .bind(&comment)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(db::Feedback {
+        rating: body.rating,
+        comment,
+    }))
 }

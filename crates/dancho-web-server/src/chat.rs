@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use dancho_model::ModelError;
 use dancho_model::ModelSession;
@@ -25,6 +26,9 @@ use crate::db::Source;
 use crate::lang::Lang;
 use crate::tools;
 use crate::tools::Tools;
+use crate::trace::Ending as TraceEnding;
+use crate::trace::Recorder;
+use crate::trace::ToolTrace;
 
 const MAX_TOOL_ROUNDS: usize = 8;
 /// Older tool results are hollowed out before the history is saved, so a long
@@ -48,6 +52,8 @@ pub struct Engine {
     pub auth: Arc<Auth>,
     pub daily_limit: u32,
     pub limiter: Arc<crate::auth::Limiter>,
+    /// Usernames allowed into `/api/admin`.
+    pub admins: Arc<Vec<String>>,
     busy: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -61,6 +67,13 @@ impl Drop for Busy {
     fn drop(&mut self) {
         self.set.lock().expect("busy set").remove(&self.chat);
     }
+}
+
+/// The reply as it is written: its text, its sources and its trace.
+struct Draft {
+    text: String,
+    sources: Vec<Source>,
+    recorder: Recorder,
 }
 
 /// One message to answer, and who asked it.
@@ -142,8 +155,15 @@ impl Engine {
             auth: Arc::new(Auth::Dev),
             daily_limit: u32::MAX,
             limiter: Arc::default(),
+            admins: Arc::default(),
             busy: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_admins(mut self, admins: Vec<String>) -> Self {
+        self.admins = Arc::new(admins);
+        self
     }
 
     #[must_use]
@@ -181,6 +201,7 @@ impl Engine {
         } = ask;
         let lang = *lang;
         let asked = db::add_message(&self.pool, &chat.id, "user", content, &[]).await?;
+        let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
 
         let mut session = match self
@@ -189,6 +210,9 @@ impl Engine {
         {
             Ok(session) => session,
             Err(error) => {
+                let trace =
+                    Recorder::start("").finish(TraceEnding::Failed, Some(error.to_string()));
+                db::save_trace(&self.pool, &asked_id, None, &trace).await?;
                 let _ = tx
                     .send(Event::Error {
                         message: error.to_string(),
@@ -197,6 +221,7 @@ impl Engine {
                 return Ok(());
             }
         };
+
         if let Some(saved) = db::load_state(&self.pool, &chat.id).await? {
             let restored = serde_json::from_str::<SessionState>(&saved)
                 .map_err(|error| error.to_string())
@@ -206,11 +231,24 @@ impl Engine {
             }
         }
 
-        let mut text = String::new();
-        let mut sources = Vec::new();
+        let mut draft = Draft {
+            text: String::new(),
+            sources: Vec::new(),
+            recorder: Recorder::start(&session.profile().key),
+        };
         let ending = self
-            .run_turns(session.as_mut(), content, lang, tx, &mut text, &mut sources)
+            .run_turns(session.as_mut(), content, lang, tx, &mut draft)
             .await;
+        let Draft {
+            text,
+            sources,
+            recorder,
+        } = draft;
+        let trace = match &ending {
+            Ending::Finished => recorder.finish(TraceEnding::Finished, None),
+            Ending::Cancelled => recorder.finish(TraceEnding::Stopped, None),
+            Ending::Failed(message) => recorder.finish(TraceEnding::Failed, Some(message.clone())),
+        };
 
         if matches!(ending, Ending::Finished) {
             let _ = session.elide_tool_results(KEEP_RECENT_RESULTS);
@@ -223,6 +261,7 @@ impl Engine {
         }
         if !text.is_empty() || matches!(ending, Ending::Finished) {
             let reply = db::add_message(&self.pool, &chat.id, "assistant", &text, &sources).await?;
+            db::save_trace(&self.pool, &asked_id, Some(&reply.id), &trace).await?;
             if chat.title == DEFAULT_TITLE {
                 let title = title_from(content);
                 db::rename_chat(&self.pool, user, &chat.id, &title).await?;
@@ -236,8 +275,11 @@ impl Engine {
                     .await;
             }
             let _ = tx.send(Event::Done(reply)).await;
-        } else if let Ending::Failed(message) = ending {
-            let _ = tx.send(Event::Error { message }).await;
+        } else {
+            db::save_trace(&self.pool, &asked_id, None, &trace).await?;
+            if let Ending::Failed(message) = ending {
+                let _ = tx.send(Event::Error { message }).await;
+            }
         }
         Ok(())
     }
@@ -248,8 +290,7 @@ impl Engine {
         content: &str,
         lang: Lang,
         tx: &mpsc::Sender<Event>,
-        text: &mut String,
-        sources: &mut Vec<Source>,
+        draft: &mut Draft,
     ) -> Ending {
         let mut input = TurnInput::User {
             content: content.to_owned(),
@@ -268,10 +309,17 @@ impl Engine {
                 };
                 let sent = match event {
                     ModelEvent::TextDelta { text: delta } => {
-                        text.push_str(&delta);
+                        draft.text.push_str(&delta);
                         tx.send(Event::Text { text: delta }).await
                     }
-                    ModelEvent::ReasoningDelta { text } => tx.send(Event::Reasoning { text }).await,
+                    ModelEvent::ReasoningDelta { text } => {
+                        draft.recorder.reasoning(&text);
+                        tx.send(Event::Reasoning { text }).await
+                    }
+                    ModelEvent::Usage { usage } => {
+                        draft.recorder.usage(&usage);
+                        Ok(())
+                    }
                     ModelEvent::ToolCallCompleted { call } => {
                         calls.push(call);
                         Ok(())
@@ -296,7 +344,14 @@ impl Engine {
                 return Ending::Failed(format!("stopped after {MAX_TOOL_ROUNDS} rounds of tools"));
             }
             match self
-                .run_tools(&calls, lang, tx, sources, round + 1 == MAX_TOOL_ROUNDS)
+                .run_tools(
+                    &calls,
+                    lang,
+                    tx,
+                    &mut draft.sources,
+                    &mut draft.recorder,
+                    round + 1 == MAX_TOOL_ROUNDS,
+                )
                 .await
             {
                 Some(results) => input = TurnInput::ToolResults { results },
@@ -313,6 +368,7 @@ impl Engine {
         lang: Lang,
         tx: &mpsc::Sender<Event>,
         sources: &mut Vec<Source>,
+        recorder: &mut Recorder,
         last_round: bool,
     ) -> Option<Vec<ToolResult>> {
         for call in calls {
@@ -323,15 +379,31 @@ impl Engine {
             };
             tx.send(started).await.ok()?;
         }
-        let raws = join_all(calls.iter().map(|call| self.tools.run(call, lang))).await;
+        let raws = join_all(calls.iter().map(|call| async move {
+            let started = Instant::now();
+            let raw = self.tools.run(call, lang).await;
+            (raw, started.elapsed())
+        }))
+        .await;
         let mut results = Vec::with_capacity(calls.len());
-        for (call, raw) in calls.iter().zip(raws) {
+        for (call, (raw, took)) in calls.iter().zip(raws) {
             let mut done = tools::finish(raw, sources, lang);
             if last_round {
                 done.output.content.push_str(
                     "\n\n[No more tool calls are available for this reply. Answer now with what you have.]",
                 );
             }
+            // Recorded before anything is sent, so a browser that leaves mid-round
+            // does not take the record with it.
+            recorder.tool(ToolTrace {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                input: call.arguments.clone(),
+                ok: !done.output.is_error,
+                summary: done.summary.clone(),
+                output: done.output.content.clone(),
+                duration_ms: crate::trace::millis(took),
+            });
             tx.send(Event::ToolDone {
                 id: call.id.clone(),
                 ok: !done.output.is_error,

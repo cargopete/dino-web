@@ -1,0 +1,105 @@
+//! Everything one reply did, kept whole for review.
+//!
+//! The model's saved history is elided to fit the window; this never is.
+
+use std::time::Duration;
+use std::time::Instant;
+
+use dancho_protocol::TokenUsage;
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    Finished,
+    Stopped,
+    Failed,
+}
+
+// The names are the wire contract's, which follow the providers'.
+#[allow(clippy::struct_field_names)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolTrace {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+    pub ok: bool,
+    pub summary: String,
+    /// The full text the model was given.
+    pub output: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trace {
+    pub model: String,
+    pub started_at: String,
+    pub duration_ms: u64,
+    pub ending: Ending,
+    pub error: Option<String>,
+    pub usage: Usage,
+    pub reasoning: String,
+    pub tools: Vec<ToolTrace>,
+}
+
+/// A trace being written while the reply runs.
+pub struct Recorder {
+    trace: Trace,
+    started: Instant,
+}
+
+impl Recorder {
+    pub fn start(model: &str) -> Self {
+        let started_at = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        Self {
+            trace: Trace {
+                model: model.to_owned(),
+                started_at,
+                duration_ms: 0,
+                ending: Ending::Finished,
+                error: None,
+                usage: Usage::default(),
+                reasoning: String::new(),
+                tools: Vec::new(),
+            },
+            started: Instant::now(),
+        }
+    }
+
+    pub fn reasoning(&mut self, text: &str) {
+        self.trace.reasoning.push_str(text);
+    }
+
+    /// Providers report usage per turn; a reply with tools has several.
+    pub fn usage(&mut self, usage: &TokenUsage) {
+        self.trace.usage.input_tokens += usage.input_tokens;
+        self.trace.usage.output_tokens += usage.output_tokens;
+        self.trace.usage.reasoning_tokens += usage.reasoning_tokens;
+    }
+
+    pub fn tool(&mut self, tool: ToolTrace) {
+        self.trace.tools.push(tool);
+    }
+
+    pub fn finish(mut self, ending: Ending, error: Option<String>) -> Trace {
+        self.trace.ending = ending;
+        self.trace.error = error;
+        self.trace.duration_ms = millis(self.started.elapsed());
+        self.trace
+    }
+}
+
+pub fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}

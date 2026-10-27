@@ -1,13 +1,85 @@
-// A stand-in for dancho-web-server that speaks RFC-0001's /api, in memory.
+// A stand-in for dancho-web-server that speaks RFC-0001 and RFC-0002's /api, in memory.
 // Prompts containing "fail" end in an error event; "slow" doubles the delays.
+// One session for the whole process: it starts signed in as an admin with no consent.
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const chats = new Map();
+const users = new Map();
+let session = null;
 
 const now = () => new Date().toISOString();
 const summary = (c) => ({ id: c.id, title: c.title, updated_at: c.updated_at });
+
+function addUser(username, admin) {
+  const u = { id: randomUUID(), username, admin, created_at: now(), last_seen_at: now(), consent: null, consent_at: null };
+  users.set(u.id, u);
+  return u;
+}
+
+const me = (u) => ({
+  id: u.id,
+  name: u.username,
+  username: u.username,
+  usage: { used: [...chats.values()].filter((c) => c.user_id === u.id).flatMap((c) => c.messages).filter((m) => m.role === "user").length, limit: 50 },
+  consent: u.consent,
+  admin: u.admin,
+});
+
+// Messages go out without their trace except on the admin routes.
+const bare = (m) => {
+  const out = { ...m };
+  delete out.trace;
+  return out;
+};
+const adminChat = (c) => ({ id: c.id, title: c.title, user: { id: c.user_id, username: users.get(c.user_id)?.username }, messages: c.messages });
+
+function seed() {
+  const mira = addUser("mira", false);
+  mira.consent = "accepted";
+  mira.consent_at = now();
+  const chat = { id: randomUUID(), user_id: mira.id, title: "Sofia weather", created_at: now(), updated_at: now(), messages: [] };
+  chat.messages.push(
+    { id: randomUUID(), role: "user", content: "Weather in Sofia tomorrow?", sources: [], created_at: now(), feedback: null, trace: null },
+    {
+      id: randomUUID(),
+      role: "assistant",
+      content: "Mostly cloudy, 9 to 14 °C, light rain after 16:00 [1](https://www.sinoptik.bg/).",
+      sources: [{ title: "Sinoptik", url: "https://www.sinoptik.bg/", snippet: "Прогноза за времето" }],
+      created_at: now(),
+      feedback: { rating: -1, comment: "It said 14, it was 8." },
+      trace: trace({ query: "Sofia weather tomorrow" }, "finished"),
+    },
+    { id: randomUUID(), role: "user", content: "And Plovdiv?", sources: [], created_at: now(), feedback: null, trace: trace({ query: "Plovdiv weather" }, "failed") },
+  );
+  chats.set(chat.id, chat);
+  session = addUser("pete", true).id;
+}
+
+function trace(input, ending) {
+  return {
+    model: "qwen3.7-plus",
+    started_at: now(),
+    duration_ms: 4180,
+    ending,
+    error: ending === "failed" ? "upstream model returned 529: overloaded" : null,
+    usage: { input_tokens: 3120, output_tokens: 412, reasoning_tokens: 188 },
+    reasoning: "The user wants a forecast. Search first, then answer briefly.\n\nPrefer a local source.",
+    tools: [
+      {
+        id: randomUUID(),
+        name: "web_search",
+        input,
+        ok: true,
+        summary: "3 results",
+        output: Array.from({ length: 40 }, (_, i) => `[${i + 1}] Result ${i + 1}\nhttps://example.com/${i + 1}\nA snippet of text that goes on for a while so the block wraps.`).join("\n\n"),
+        duration_ms: 812,
+      },
+      { id: randomUUID(), name: "web_fetch", input: { url: "http://10.0.0.7/admin" }, ok: false, summary: "refused: private address", output: "refused: host resolves to a private address", duration_ms: 3 },
+    ],
+  };
+}
 
 function json(res, status, body) {
   res.writeHead(status, { "content-type": "application/json" });
@@ -77,9 +149,9 @@ async function stream(req, res, chat) {
   const slow = /slow/i.test(content) ? 2 : 1;
   const wait = (ms) => sleep(ms * slow);
 
-  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now() };
+  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, trace: null };
   chat.messages.push(user);
-  send("user", user);
+  send("user", bare(user));
 
   await wait(300);
   send("reasoning", { text: "The user wants practical guidance. " });
@@ -109,6 +181,7 @@ async function stream(req, res, chat) {
   for (const [i, chunk] of chunks.entries()) {
     if (closed) return;
     if (fail && i === 5) {
+      user.trace = trace({ query: content.slice(0, 80) }, "failed");
       send("error", { message: "upstream model returned 529: overloaded" });
       return res.end();
     }
@@ -124,10 +197,18 @@ async function stream(req, res, chat) {
     chat.title = content.length > 40 ? `${content.slice(0, 40).trimEnd()}...` : content;
     send("title", { title: chat.title });
   }
-  const reply = { id: randomUUID(), role: "assistant", content: text, sources: SOURCES, created_at: now() };
+  const reply = {
+    id: randomUUID(),
+    role: "assistant",
+    content: text,
+    sources: SOURCES,
+    created_at: now(),
+    feedback: null,
+    trace: trace({ query: content.slice(0, 80) }, "finished"),
+  };
   chat.messages.push(reply);
   chat.updated_at = now();
-  send("done", reply);
+  send("done", bare(reply));
   res.end();
 }
 
@@ -137,26 +218,95 @@ const server = http.createServer(async (req, res) => {
   try {
     if (parts[0] !== "api") return json(res, 404, { error: "not found" });
     if (parts[1] === "health") return json(res, 200, { ok: true });
+    const path = parts.slice(1).join("/");
+
+    if (parts[1] === "auth") {
+      if (parts[2] === "logout") {
+        session = null;
+        return json(res, 204);
+      }
+      const { username } = await readJson(req);
+      const name = String(username ?? "").trim() || "pete";
+      const u = [...users.values()].find((x) => x.username === name) ?? addUser(name, true);
+      session = u.id;
+      return json(res, 200, me(u));
+    }
+
+    const u = session && users.get(session);
+    if (!u) return json(res, 401, { error: "not signed in", code: "unauthorized" });
+    u.last_seen_at = now();
+
+    if (path === "me" && req.method === "GET") return json(res, 200, me(u));
+    if (path === "me" && req.method === "DELETE") {
+      for (const c of [...chats.values()]) if (c.user_id === u.id) chats.delete(c.id);
+      users.delete(u.id);
+      session = null;
+      return json(res, 204);
+    }
+    if (path === "consent" && req.method === "POST") {
+      const { accept } = await readJson(req);
+      u.consent = accept ? "accepted" : "declined";
+      u.consent_at = now();
+      return json(res, 200, me(u));
+    }
+    if (parts[1] === "messages" && parts[3] === "feedback" && req.method === "POST") {
+      const m = [...chats.values()].filter((c) => c.user_id === u.id).flatMap((c) => c.messages).find((x) => x.id === parts[2]);
+      if (!m || m.role !== "assistant") return json(res, 404, { error: "message not found" });
+      const { rating, comment } = await readJson(req);
+      if (rating !== 1 && rating !== -1) return json(res, 400, { error: "rating must be 1 or -1" });
+      m.feedback = { rating, comment: comment ?? null };
+      return json(res, 200, m.feedback);
+    }
+
+    if (parts[1] === "admin") {
+      if (!u.admin) return json(res, 403, { error: "forbidden", code: "forbidden" });
+      const all = [...chats.values()];
+      if (path === "admin/users") {
+        const rows = [...users.values()].map((x) => {
+          const mine = all.filter((c) => c.user_id === x.id);
+          const msgs = mine.flatMap((c) => c.messages);
+          const rated = (r) => msgs.filter((m) => m.feedback?.rating === r).length;
+          const rest = { ...x };
+          delete rest.admin;
+          return { ...rest, chats: mine.length, messages: msgs.length, thumbs_up: rated(1), thumbs_down: rated(-1) };
+        });
+        return json(res, 200, rows.sort((a, b) => b.last_seen_at.localeCompare(a.last_seen_at)));
+      }
+      if (parts[2] === "users" && parts[4] === "chats") {
+        const mine = all.filter((c) => c.user_id === parts[3]);
+        return json(res, 200, mine.map((c) => ({ id: c.id, title: c.title, created_at: c.created_at, updated_at: c.updated_at, messages: c.messages.length })));
+      }
+      if (parts[2] === "chats") {
+        const c = chats.get(parts[3]);
+        return c ? json(res, 200, adminChat(c)) : json(res, 404, { error: "chat not found" });
+      }
+      if (path === "admin/export") {
+        res.writeHead(200, { "content-type": "application/x-ndjson", "content-disposition": 'attachment; filename="dancho-export.jsonl"' });
+        return res.end(all.map((c) => JSON.stringify(adminChat(c)) + "\n").join(""));
+      }
+      return json(res, 404, { error: "not found" });
+    }
+
     if (parts[1] !== "chats") return json(res, 404, { error: "not found" });
 
     if (parts.length === 2) {
       if (req.method === "GET") {
-        const list = [...chats.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+        const list = [...chats.values()].filter((c) => c.user_id === u.id).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
         return json(res, 200, list.map(summary));
       }
       if (req.method === "POST") {
         await readJson(req);
-        const chat = { id: randomUUID(), title: "New chat", updated_at: now(), messages: [] };
+        const chat = { id: randomUUID(), user_id: u.id, title: "New chat", created_at: now(), updated_at: now(), messages: [] };
         chats.set(chat.id, chat);
         return json(res, 200, summary(chat));
       }
     }
 
     const chat = chats.get(parts[2]);
-    if (!chat) return json(res, 404, { error: "chat not found" });
+    if (!chat || chat.user_id !== u.id) return json(res, 404, { error: "chat not found" });
 
     if (parts.length === 3) {
-      if (req.method === "GET") return json(res, 200, { ...summary(chat), messages: chat.messages });
+      if (req.method === "GET") return json(res, 200, { ...summary(chat), messages: chat.messages.map(bare) });
       if (req.method === "PATCH") {
         const { title } = await readJson(req);
         if (typeof title !== "string" || !title.trim()) return json(res, 400, { error: "title is empty" });
@@ -171,6 +321,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (parts.length === 4 && parts[3] === "messages" && req.method === "POST") {
+      if (u.consent !== "accepted") return json(res, 403, { error: "consent required", code: "consent_required" });
       return await stream(req, res, chat);
     }
     json(res, 405, { error: "method not allowed" });
@@ -180,6 +331,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+seed();
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`mock dancho api on http://127.0.0.1:${PORT}/api`);
 });

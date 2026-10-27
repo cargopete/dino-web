@@ -33,3 +33,6 @@ export const IconCross = (p: P) => <Svg {...p}><path d="M7 7l10 10M17 7L7 17" />
 export const IconSearch = (p: P) => <Svg {...p}><circle cx="11" cy="11" r="6" /><path d="M20 20l-4.5-4.5" /></Svg>;
 export const IconPage = (p: P) => <Svg {...p}><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5" /></Svg>;
 export const IconChevron = (p: P) => <Svg {...p}><path d="M9 6l6 6-6 6" /></Svg>;
+const THUMB = "M7 11v9H4v-9h3zM7 11l3.6-7c1.3 0 2.4 1 2.4 2.3V9h5.1a1.9 1.9 0 0 1 1.9 2.2l-1.2 7.1A2 2 0 0 1 16.8 20H7";
+export const IconThumbUp = (p: P) => <Svg {...p}><path d={THUMB} /></Svg>;
+export const IconThumbDown = (p: P) => <Svg {...p}><path d={THUMB} transform="rotate(180 12 12)" /></Svg>;

@@ -50,6 +50,12 @@ pub struct Source {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Feedback {
+    pub rating: i64,
+    pub comment: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Message {
     pub id: String,
@@ -57,6 +63,7 @@ pub struct Message {
     pub content: String,
     pub sources: Vec<Source>,
     pub created_at: String,
+    pub feedback: Option<Feedback>,
 }
 
 #[derive(FromRow)]
@@ -66,6 +73,8 @@ struct MessageRow {
     content: String,
     sources: String,
     created_at: String,
+    rating: Option<i64>,
+    comment: Option<String>,
 }
 
 impl From<MessageRow> for Message {
@@ -76,9 +85,16 @@ impl From<MessageRow> for Message {
             content: row.content,
             sources: serde_json::from_str(&row.sources).unwrap_or_default(),
             created_at: row.created_at,
+            feedback: row.rating.map(|rating| Feedback {
+                rating,
+                comment: row.comment,
+            }),
         }
     }
 }
+
+const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at, \
+     f.rating, f.comment";
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
@@ -137,10 +153,11 @@ pub async fn delete_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<bo
 }
 
 pub async fn messages(pool: &SqlitePool, chat: &str) -> Result<Vec<Message>> {
-    let rows: Vec<MessageRow> = sqlx::query_as(
-        "SELECT id, role, content, sources, created_at FROM messages \
-         WHERE chat_id = ? ORDER BY seq",
-    )
+    let rows: Vec<MessageRow> = sqlx::query_as(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages m \
+         LEFT JOIN feedback f ON f.message_id = m.id \
+         WHERE m.chat_id = ? ORDER BY m.seq"
+    ))
     .bind(chat)
     .fetch_all(pool)
     .await?;
@@ -156,7 +173,7 @@ pub async fn add_message(
 ) -> Result<Message> {
     let row: MessageRow = sqlx::query_as(
         "INSERT INTO messages (id, chat_id, role, content, sources) VALUES (?, ?, ?, ?, ?) \
-         RETURNING id, role, content, sources, created_at",
+         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment",
     )
     .bind(new_id())
     .bind(chat)
@@ -188,6 +205,23 @@ pub async fn save_state(pool: &SqlitePool, chat: &str, state: &str) -> Result<()
     )
     .bind(chat)
     .bind(state)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn save_trace(
+    pool: &SqlitePool,
+    user_message: &str,
+    assistant_message: Option<&str>,
+    trace: &crate::trace::Trace,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO traces (user_message_id, assistant_message_id, trace) VALUES (?, ?, ?)",
+    )
+    .bind(user_message)
+    .bind(assistant_message)
+    .bind(serde_json::to_string(trace)?)
     .execute(pool)
     .await?;
     Ok(())

@@ -1,5 +1,6 @@
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
+import { Feedback } from "./Feedback";
 import { Markdown } from "./Markdown";
 import { Sources } from "./Sources";
 import { Thinking } from "./Thinking";
@@ -41,6 +42,7 @@ function AssistantTurn({ turn }: { turn: Turn }) {
       )}
       {turn.stopped && <p className="label mt-3 text-muted">{t.stopped}</p>}
       <Sources sources={turn.sources} />
+      {turn.messageId && !turn.streaming && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} />}
     </article>
   );
 }

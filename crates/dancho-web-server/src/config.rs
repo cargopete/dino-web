@@ -21,6 +21,8 @@ pub struct Config {
     pub serper_api_key: Option<String>,
     pub auth: Auth,
     pub daily_limit: u32,
+    /// Usernames allowed into the admin view.
+    pub admins: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -72,6 +74,14 @@ impl Config {
             serper_api_key: non_empty("SERPER_API_KEY"),
             auth: auth_from_env()?,
             daily_limit,
+            admins: non_empty("DANCHO_WEB_ADMINS")
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|name| name.trim().to_lowercase())
+                        .filter(|name| !name.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }

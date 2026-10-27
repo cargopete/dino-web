@@ -74,6 +74,24 @@ const en = {
   dailyLimit: (limit: number) => `You have used today's ${limit} messages. The allowance resets at midnight UTC.`,
   usage: (used: number, limit: number) => `${used} of ${limit} messages today`,
   language: "Language",
+  privacy: "Privacy",
+  consentLead: "Your conversations are kept.",
+  consentBody:
+    "dancho stores your account and every conversation in full, including the searches it runs and the pages it reads, and any feedback you give. The operator reviews conversations to check that dancho behaves correctly and to improve it. To answer you, your messages are sent to Alibaba Cloud (Singapore), and search queries to Serper and Google. Your data is kept until you delete your account, which you can do at any time from the menu; that removes everything.",
+  contact: (email: string) => `Contact: ${email}`,
+  accept: "Accept",
+  decline: "Decline",
+  declined: "dancho cannot be used without agreeing to this.",
+  consentRequired: "Agree to how conversations are kept before sending messages.",
+  deleteAccount: "Delete account",
+  confirmDeleteAccount: "Delete your account? This removes all your chats and cannot be undone.",
+  deleteAccountFailed: "Could not delete the account",
+  admin: "Admin",
+  goodAnswer: "Good answer",
+  badAnswer: "Bad answer",
+  whatWentWrong: "What went wrong? (optional)",
+  thanks: "Thanks",
+  feedbackFailed: "Not saved",
 };
 
 export type Strings = typeof en;
@@ -148,6 +166,24 @@ const bg: Strings = {
   dailyLimit: (limit: number) => `Използва днешните си ${limit} съобщения. Лимитът се подновява в полунощ UTC.`,
   usage: (used: number, limit: number) => `${used} от ${limit} съобщения днес`,
   language: "Език",
+  privacy: "Поверителност",
+  consentLead: "Разговорите ти се пазят.",
+  consentBody:
+    "dancho съхранява профила ти и всеки разговор изцяло, включително търсенията, които прави, и страниците, които чете, както и оценките, които даваш. Операторът преглежда разговорите, за да провери дали dancho работи правилно и да го подобрява. За да ти отговори, съобщенията ти се изпращат до Alibaba Cloud (Сингапур), а търсенията до Serper и Google. Данните ти се пазят, докато не изтриеш профила си, което можеш да направиш по всяко време от менюто; това премахва всичко.",
+  contact: (email: string) => `Контакт: ${email}`,
+  accept: "Приемам",
+  decline: "Отказвам",
+  declined: "dancho не може да се използва без съгласието ти.",
+  consentRequired: "Приеми как се пазят разговорите, преди да пишеш.",
+  deleteAccount: "Изтрий профила",
+  confirmDeleteAccount: "Да изтрия ли профила ти? Това премахва всички чатове и не може да се отмени.",
+  deleteAccountFailed: "Профилът не можа да бъде изтрит",
+  admin: "Админ",
+  goodAnswer: "Добър отговор",
+  badAnswer: "Лош отговор",
+  whatWentWrong: "Какво не беше наред? (по желание)",
+  thanks: "Благодаря",
+  feedbackFailed: "Не се запази",
 };
 
 const STRINGS: Record<Lang, Strings> = { en, bg };

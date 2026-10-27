@@ -11,9 +11,9 @@ import { LangToggle } from "./LangToggle";
 import { Sidebar } from "./Sidebar";
 import { Thread } from "./Thread";
 
-type Props = { me: Me; onUsage: () => void; onSignOut: () => void };
+type Props = { me: Me; onUsage: () => void; onSignOut: () => void; onDeleteAccount: () => void };
 
-export function ChatApp({ me, onUsage, onSignOut }: Props) {
+export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const c = useChats(onUsage, me.usage.limit);
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
@@ -38,6 +38,7 @@ export function ChatApp({ me, onUsage, onSignOut }: Props) {
         onDelete={c.remove}
         me={me}
         onSignOut={onSignOut}
+        onDeleteAccount={onDeleteAccount}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">

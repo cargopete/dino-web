@@ -121,10 +121,19 @@ export function useChats(onSettled?: () => void, limit = 0) {
       } catch (e) {
         const aborted = ctl.signal.aborted;
         const limited = e instanceof ApiError && e.status === 429;
+        // onSettled refreshes `me`, which takes the gate back to the consent screen.
+        const consent = e instanceof ApiError && e.code === "consent_required";
         patchTurn(chatId, replyKey, (t) =>
           aborted
             ? { ...settle(t), stopped: true }
-            : { ...settle(t), error: limited ? strings.dailyLimit(limit) : (e as Error).message || strings.networkError },
+            : {
+                ...settle(t),
+                error: limited
+                  ? strings.dailyLimit(limit)
+                  : consent
+                    ? strings.consentRequired
+                    : (e as Error).message || strings.networkError,
+              },
         );
       } finally {
         controllers.current.delete(chatId);

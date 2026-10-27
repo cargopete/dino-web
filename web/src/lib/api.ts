@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { Chat, ChatSummary, Me, StreamEvent } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, Me, Rating, StreamEvent } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -47,6 +47,16 @@ export const api = {
     call<Me>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   register: (username: string, password: string, code: string) =>
     call<Me>("/auth/register", { method: "POST", body: JSON.stringify({ username, password, code: code || undefined }) }),
+  consent: (accept: boolean) => call<Me>("/consent", { method: "POST", body: JSON.stringify({ accept }) }),
+  deleteAccount: () => call<void>("/me", { method: "DELETE" }),
+  feedback: (messageId: string, rating: Rating, comment?: string) =>
+    call<Feedback>(`/messages/${messageId}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment: comment || undefined }) }),
+  admin: {
+    users: () => call<AdminUser[]>("/admin/users"),
+    chats: (userId: string) => call<AdminChatSummary[]>(`/admin/users/${userId}/chats`),
+    chat: (id: string) => call<AdminChat>(`/admin/chats/${id}`),
+    exportUrl: `${BASE}/api/admin/export`,
+  },
 };
 
 export async function* sendMessage(
