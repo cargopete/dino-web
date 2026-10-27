@@ -1,0 +1,33 @@
+# dancho web
+
+A chat on the web, for everyday questions rather than code, that can search
+Google and read pages. The server is Rust (axum) and reuses DanchoAI's model
+adapters; the frontend is Next.js. Design and API: [RFC-0001](docs/rfcs/RFC-0001-architecture.md).
+
+Phase 1: chat, streaming, `web_search` through Serper, `web_fetch`, history in
+SQLite. One implicit user; accounts and quotas are phase 2.
+
+## Run
+
+The server needs SSH access to the private `cargopete/danchoai` repository for
+its git dependencies.
+
+```sh
+cp .env.example .env           # fill in QWEN_API_KEY and SERPER_API_KEY
+set -a; source .env; set +a
+cargo run                      # API on 127.0.0.1:8787
+
+cd web && npm install && npm run dev   # UI on http://localhost:3000
+```
+
+Next.js forwards `/api` to the server, so open the UI's port, not the API's.
+
+## Test
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+The reply path is tested through the router with a scripted model and a fake
+Serper, so the tests need no keys and no network.

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/dancho-web-server"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+repository = "https://github.com/cargopete/dancho-web"
+
+[workspace.dependencies]
+# Pinned to the rename commit until danchoai tags a release.
+dancho-model = { git = "ssh://git@github.com/cargopete/danchoai.git", rev = "e125877ed345a816bc76cf36b090555062f3bb5d" }
+dancho-protocol = { git = "ssh://git@github.com/cargopete/danchoai.git", rev = "e125877ed345a816bc76cf36b090555062f3bb5d" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"

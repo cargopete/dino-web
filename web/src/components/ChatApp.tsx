@@ -1,0 +1,78 @@
+"use client";
+
+import { useState } from "react";
+import { useChats } from "@/lib/useChats";
+import { Composer } from "./Composer";
+import { EmptyState } from "./EmptyState";
+import { IconMenu, IconPlus } from "./Icons";
+import { Sidebar } from "./Sidebar";
+import { Thread } from "./Thread";
+
+export function ChatApp() {
+  const c = useChats();
+  const [drawer, setDrawer] = useState(false);
+  const title = c.chats.find((x) => x.id === c.activeId)?.title;
+  const turns = c.thread?.turns ?? [];
+  const close = <T extends unknown[]>(fn: (...a: T) => void) => (...a: T) => {
+    setDrawer(false);
+    fn(...a);
+  };
+
+  return (
+    <div className="flex h-dvh overflow-hidden">
+      <Sidebar
+        chats={c.chats}
+        activeId={c.activeId}
+        open={drawer}
+        onClose={() => setDrawer(false)}
+        onNew={close(() => c.select(null))}
+        onSelect={close((id: string) => c.select(id))}
+        onRename={c.rename}
+        onDelete={c.remove}
+      />
+      <main className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
+          <button
+            type="button"
+            onClick={() => setDrawer(true)}
+            aria-label="Open chat list"
+            className="grid size-9 place-items-center rounded-[6px] text-muted hover:text-ink md:hidden"
+          >
+            <IconMenu />
+          </button>
+          <p className="min-w-0 flex-1 truncate text-[0.95rem] font-medium">{title ?? "New chat"}</p>
+          <button
+            type="button"
+            onClick={() => c.select(null)}
+            aria-label="New chat"
+            className="grid size-9 place-items-center rounded-[6px] text-muted hover:text-ink md:hidden"
+          >
+            <IconPlus />
+          </button>
+        </header>
+        {c.listError && (
+          <div role="alert" className="flex items-center gap-3 border-b border-line bg-wash-rust px-5 py-2 text-sm">
+            <span className="label text-rust">Error</span>
+            <span className="min-w-0 flex-1 truncate">{c.listError}</span>
+            <button type="button" onClick={c.dismissError} className="label text-muted hover:text-ink">
+              Dismiss
+            </button>
+          </div>
+        )}
+        {c.thread?.error ? (
+          <div className="mx-auto w-full max-w-3xl flex-1 px-6 py-10">
+            <p className="kicker mb-2">Chat unavailable</p>
+            <p className="text-muted">{c.thread.error}</p>
+          </div>
+        ) : turns.length ? (
+          <Thread turns={turns} />
+        ) : c.activeId && !c.thread ? (
+          <div className="flex-1" aria-busy="true" />
+        ) : (
+          <EmptyState onPick={c.send} />
+        )}
+        <Composer busy={c.busy} onSend={c.send} onStop={c.stop} autoFocusKey={c.activeId ?? "new"} />
+      </main>
+    </div>
+  );
+}
