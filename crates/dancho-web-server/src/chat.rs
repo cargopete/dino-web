@@ -437,9 +437,10 @@ fn system_prompt(lang: Lang) -> String {
          anything after your training. Search again with a better query if the first results \
          are weak. Use web_fetch to read a page when the snippets are not enough or the user \
          gives a link. Do not search for things you can answer reliably from general knowledge.\n\n\
-         When you use search results, cite them inline as Markdown links with their numbers, \
-         like [1](https://example.com), right after the claim they support. Never invent a \
-         source or a number.\n\n\
+         When you use search results or a page you read, cite them inline as Markdown links \
+         with their numbers, like [1](https://example.com), right after the claim they \
+         support. A page you read has a number too: it is at the start of the page's text. \
+         Never invent a source or a number.\n\n\
          {}\n\n\
          Use Markdown where it helps: short \
          paragraphs, lists for steps or options, tables for comparisons. Be concise unless \
