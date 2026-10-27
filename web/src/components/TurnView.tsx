@@ -4,6 +4,7 @@ import type { Turn } from "@/lib/thread";
 import { Feedback } from "./Feedback";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
+import { ReadAloud } from "./ReadAloud";
 import { SaveAsPdf } from "./SaveAsPdf";
 import { Sources } from "./Sources";
 import { Thinking } from "./Thinking";
@@ -62,8 +63,9 @@ function AssistantTurn({ turn, names }: Props) {
         <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
           <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} />
           {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
-            <div className="mt-3">
+            <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1">
               <SaveAsPdf turn={turn} article={article} />
+              <ReadAloud text={turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("\n")} />
             </div>
           )}
         </div>
