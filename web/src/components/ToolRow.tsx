@@ -19,6 +19,12 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "edit_image") {
     return { verb: running ? t.editingImage : t.editedImage, object: tool.input.prompt ?? "" };
   }
+  if (tool.name === "make_document") {
+    return { verb: running ? t.writingDocument : t.wroteDocument, object: tool.input.title ?? "" };
+  }
+  if (tool.name === "make_slides") {
+    return { verb: running ? t.makingSlides : t.madeSlides, object: tool.input.title ?? "" };
+  }
   return { verb: running ? t.running(tool.name) : t.ran(tool.name), object: "" };
 }
 

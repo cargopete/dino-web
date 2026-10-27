@@ -25,6 +25,7 @@ use crate::config::Auth;
 use crate::db;
 use crate::db::Message;
 use crate::db::Source;
+use crate::images::FileRef;
 use crate::images::ImageRef;
 use crate::images::Painter;
 use crate::images::Store;
@@ -63,6 +64,7 @@ pub struct Engine {
     pub default_model: String,
     pub files: Option<Arc<Store>>,
     pub painter: Option<Arc<Painter>>,
+    pub docgen: Option<Arc<crate::docs::DocGen>>,
     pub daily_images: u32,
     busy: Arc<Mutex<HashSet<String>>>,
 }
@@ -86,6 +88,7 @@ struct Draft {
     text: String,
     sources: Vec<Source>,
     images: Vec<ImageRef>,
+    files: Vec<FileRef>,
     recorder: Recorder,
 }
 
@@ -109,6 +112,11 @@ pub struct Ask {
 const GENERATE_IMAGE: &str = "generate_image";
 const EDIT_IMAGE: &str = "edit_image";
 const MAX_IMAGE_PROMPT: usize = 2_000;
+const MAKE_DOCUMENT: &str = "make_document";
+const MAKE_SLIDES: &str = "make_slides";
+const MAX_OUTLINE_BYTES: usize = 200_000;
+const MAX_BLOCKS: usize = 300;
+const MAX_SLIDES: usize = 40;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
@@ -141,6 +149,7 @@ pub enum Event {
         url: String,
         prompt: String,
     },
+    File(FileRef),
     Done(Message),
     Error {
         message: String,
@@ -158,6 +167,7 @@ impl Event {
             Self::Sources { .. } => "sources",
             Self::Title { .. } => "title",
             Self::Image { .. } => "image",
+            Self::File(_) => "file",
             Self::Done(_) => "done",
             Self::Error { .. } => "error",
         }
@@ -191,6 +201,7 @@ impl Engine {
             default_model: crate::models::DEFAULT.into(),
             files: None,
             painter: None,
+            docgen: None,
             daily_images: u32::MAX,
             busy: Arc::default(),
         }
@@ -205,6 +216,12 @@ impl Engine {
     #[must_use]
     pub fn with_files(mut self, store: Store) -> Self {
         self.files = Some(Arc::new(store));
+        self
+    }
+
+    #[must_use]
+    pub fn with_docgen(mut self, docgen: crate::docs::DocGen) -> Self {
+        self.docgen = Some(Arc::new(docgen));
         self
     }
 
@@ -249,6 +266,9 @@ impl Engine {
                     "required": ["prompt", "image"]
                 }),
             });
+        }
+        if self.docgen.is_some() && self.files.is_some() {
+            tools.extend(document_definitions());
         }
         tools
     }
@@ -328,6 +348,7 @@ impl Engine {
             text: String::new(),
             sources: Vec::new(),
             images: Vec::new(),
+            files: Vec::new(),
             recorder: Recorder::start(&session.profile().key),
         };
         let input = model_input(content, images);
@@ -338,6 +359,7 @@ impl Engine {
             text,
             sources,
             images: drawn,
+            files: made,
             recorder,
             ..
         } = draft;
@@ -350,18 +372,14 @@ impl Engine {
         if matches!(ending, Ending::Finished) {
             self.save_history(session.as_mut(), &chat.id).await?;
         }
-        if !text.is_empty() || !drawn.is_empty() || matches!(ending, Ending::Finished) {
-            let mut reply = db::add_message(
-                &self.pool,
-                &chat.id,
-                "assistant",
-                &text,
-                &sources,
-                Some(model),
-            )
-            .await?;
-            db::link_images(&self.pool, &reply.id, &drawn).await?;
-            reply.images = drawn;
+        if !text.is_empty()
+            || !drawn.is_empty()
+            || !made.is_empty()
+            || matches!(ending, Ending::Finished)
+        {
+            let reply = self
+                .store_reply(&chat.id, &text, &sources, model, drawn, made)
+                .await?;
             db::save_trace(&self.pool, &asked_id, Some(&reply.id), &trace).await?;
             if chat.title == DEFAULT_TITLE {
                 let title = title_from(content);
@@ -403,6 +421,29 @@ impl Engine {
             tracing::warn!(chat = %chat, "starting the model history afresh: {error}");
         }
         Ok(())
+    }
+
+    /// The reply as a message, with what it drew and made linked to it.
+    async fn store_reply(
+        &self,
+        chat: &str,
+        text: &str,
+        sources: &[Source],
+        model: &str,
+        drawn: Vec<ImageRef>,
+        made: Vec<FileRef>,
+    ) -> anyhow::Result<Message> {
+        let mut reply =
+            db::add_message(&self.pool, chat, "assistant", text, sources, Some(model)).await?;
+        let mut linked = drawn.clone();
+        linked.extend(made.iter().map(|f| ImageRef {
+            id: f.id.clone(),
+            url: f.url.clone(),
+        }));
+        db::link_images(&self.pool, &reply.id, &linked).await?;
+        reply.images = drawn;
+        reply.files = made;
+        Ok(reply)
     }
 
     /// Only a finished reply's history is kept: a stopped one would leave the
@@ -508,6 +549,8 @@ impl Engine {
                 let started = Instant::now();
                 let outcome = if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
                     Outcome::Image(self.image_tool(call, user, chat, drawn).await)
+                } else if matches!(call.name.as_str(), MAKE_DOCUMENT | MAKE_SLIDES) {
+                    Outcome::File(self.document_tool(call, user, chat, drawn).await)
                 } else {
                     Outcome::Tool(self.tools.run(call, lang).await)
                 };
@@ -517,9 +560,15 @@ impl Engine {
         .await;
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
+            let mut made = None;
             let (mut done, image) = match outcome {
                 Outcome::Tool(raw) => (tools::finish(raw, &mut draft.sources, lang), None),
                 Outcome::Image(result) => image_done(call, result, lang),
+                Outcome::File(result) => {
+                    let (done, file) = file_done(result, lang);
+                    made = file;
+                    (done, None)
+                }
             };
             if last_round {
                 done.output.content.push_str(
@@ -537,6 +586,10 @@ impl Engine {
                 output: done.output.content.clone(),
                 duration_ms: crate::trace::millis(took),
             });
+            if let Some(file) = made {
+                draft.files.push(file.clone());
+                tx.send(Event::File(file)).await.ok()?;
+            }
             if let Some((image, prompt)) = image {
                 draft.images.push(image.clone());
                 tx.send(Event::Image {
@@ -623,6 +676,20 @@ impl Engine {
         drawn: &[String],
         id: &str,
     ) -> Result<String, String> {
+        let file = self.image_in_chat(files, user, chat, drawn, id).await?;
+        Ok(crate::images::data_url(&file.media_type, &file.bytes))
+    }
+
+    /// An image this person may use here: one they sent in this chat, or one
+    /// drawn in this chat or in this reply. Documents never, only pictures.
+    async fn image_in_chat(
+        &self,
+        files: &Store,
+        user: &str,
+        chat: &str,
+        drawn: &[String],
+        id: &str,
+    ) -> Result<crate::images::StoredFile, String> {
         let in_chat: Option<String> = sqlx::query_scalar(
             "SELECT mi.file_id FROM message_images mi JOIN messages m ON m.id = mi.message_id \
              WHERE m.chat_id = ? AND mi.file_id = ?",
@@ -639,9 +706,66 @@ impl Engine {
             .load(id)
             .await
             .map_err(|e| e.to_string())?
-            .filter(|file| file.user_id == user)
+            .filter(|file| file.user_id == user && file.media_type.starts_with("image/"))
             .ok_or_else(|| format!("there is no image {id} in this chat"))?;
-        Ok(crate::images::data_url(&file.media_type, &file.bytes))
+        Ok(file)
+    }
+
+    /// Builds a document or a deck from the model's outline, with any pictures
+    /// it names checked and handed over by path.
+    async fn document_tool(
+        &self,
+        call: &ToolCall,
+        user: &str,
+        chat: &str,
+        drawn: &[String],
+    ) -> Result<FileRef, String> {
+        let (Some(docgen), Some(files)) = (&self.docgen, &self.files) else {
+            return Err("documents are not available".into());
+        };
+        let slides = call.name == MAKE_SLIDES;
+        let mut spec = call.arguments.clone();
+        if spec.to_string().len() > MAX_OUTLINE_BYTES {
+            return Err("the outline is too long; make it shorter".into());
+        }
+        let title = spec["title"].as_str().unwrap_or_default().trim().to_owned();
+        if title.is_empty() {
+            return Err("a title is needed".into());
+        }
+        let (list, image_key, limit) = if slides {
+            ("slides", "image_path", MAX_SLIDES)
+        } else {
+            ("blocks", "path", MAX_BLOCKS)
+        };
+        let Some(items) = spec[list].as_array_mut() else {
+            return Err(format!("`{list}` must be a list"));
+        };
+        if items.is_empty() || items.len() > limit {
+            return Err(format!("`{list}` holds 1 to {limit} entries"));
+        }
+        for item in items.iter_mut() {
+            if let Some(id) = item["image"].as_str().map(str::to_owned) {
+                self.image_in_chat(files, user, chat, drawn, &id).await?;
+                item[image_key] = json!(files.path(&id).to_string_lossy());
+            }
+        }
+        spec["kind"] = json!(if slides { "pptx" } else { "docx" });
+        let media_type = if slides {
+            crate::docs::PPTX
+        } else {
+            crate::docs::DOCX
+        };
+        let bytes = docgen.build(&spec).await.map_err(|e| e.to_string())?;
+        let saved = files
+            .save(user, "generated", media_type, &bytes, Some(&title))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(FileRef {
+            name: crate::docs::filename(&title, media_type),
+            media_type: media_type.to_owned(),
+            id: saved.id,
+            url: saved.url,
+        })
     }
 }
 
@@ -672,6 +796,97 @@ fn model_input(content: &str, images: &[Attachment]) -> TurnInput {
 enum Outcome {
     Tool(tools::Raw),
     Image(Result<(ImageRef, String), String>),
+    File(Result<FileRef, String>),
+}
+
+fn file_done(result: Result<FileRef, String>, lang: Lang) -> (tools::Done, Option<FileRef>) {
+    match result {
+        Ok(file) => (
+            tools::Done {
+                output: dancho_protocol::ToolOutput::success(format!(
+                    "{} is ready and shown to the user as a download in your reply. Say a \
+                     line about what is in it; do not paste a link.",
+                    file.name
+                )),
+                summary: lang.made(&file.name),
+                new_sources: Vec::new(),
+            },
+            Some(file),
+        ),
+        Err(message) => (
+            tools::Done {
+                summary: message.clone(),
+                output: dancho_protocol::ToolOutput::error(message),
+                new_sources: Vec::new(),
+            },
+            None,
+        ),
+    }
+}
+
+fn document_definitions() -> [ToolDefinition; 2] {
+    let image = json!({ "type": "string", "description": "id of a photo the user sent or a picture drawn in this chat" });
+    [
+        ToolDefinition {
+            name: MAKE_DOCUMENT.into(),
+            description: "Make a Word document (.docx) the user can download: a letter, CV, \
+                          plan, recipe card, report, essay. Write the whole content here, in \
+                          the user's language. Text may use **bold** and *italic*."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "blocks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "type": { "type": "string", "enum": ["heading", "paragraph", "bullets", "numbered", "table", "image"] },
+                                "text": { "type": "string" },
+                                "level": { "type": "integer", "minimum": 1, "maximum": 3 },
+                                "items": { "type": "array", "items": { "type": "string" } },
+                                "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+                                "image": image,
+                                "caption": { "type": "string" }
+                            },
+                            "required": ["type"]
+                        }
+                    }
+                },
+                "required": ["title", "blocks"]
+            }),
+        },
+        ToolDefinition {
+            name: MAKE_SLIDES.into(),
+            description: "Make a PowerPoint presentation (.pptx) the user can download. A \
+                          title slide, then one entry per slide: a short title, 3 to 6 short \
+                          bullets, optional speaker notes and an optional picture. Draw \
+                          pictures first with generate_image if the deck should have them."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "subtitle": { "type": "string" },
+                    "slides": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": { "type": "string" },
+                                "bullets": { "type": "array", "items": { "type": "string" } },
+                                "notes": { "type": "string" },
+                                "image": image
+                            },
+                            "required": ["title"]
+                        }
+                    }
+                },
+                "required": ["title", "slides"]
+            }),
+        },
+    ]
 }
 
 fn image_done(

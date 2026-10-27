@@ -4,6 +4,7 @@ mod auth;
 mod chat;
 mod config;
 mod db;
+mod docs;
 mod images;
 mod lang;
 mod models;
@@ -99,6 +100,12 @@ async fn main() -> anyhow::Result<()> {
         .with_model(config.model.clone())
         .with_files(files)
         .with_painter(painter, config.daily_images);
+    let engine = if let Some(docgen) = config.docgen.as_deref().and_then(docs::DocGen::parse) {
+        engine.with_docgen(docgen)
+    } else {
+        tracing::warn!("DANCHO_WEB_DOCGEN is not set: documents and slides are off");
+        engine
+    };
     let app = api::router(engine)
         .layer(tower::util::option_layer(cors))
         .layer(TraceLayer::new_for_http());

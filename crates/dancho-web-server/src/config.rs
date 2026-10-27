@@ -27,6 +27,8 @@ pub struct Config {
     /// Where the API is reached from the browser, for absolute file links.
     /// Absent means links are relative, as in development behind the rewrite.
     pub public_url: Option<String>,
+    /// The command that builds documents, e.g. `python3 deploy/docgen.py`.
+    pub docgen: Option<String>,
 }
 
 impl Config {
@@ -111,6 +113,7 @@ impl Config {
                 })
                 .unwrap_or_default(),
             daily_images,
+            docgen: non_empty("DANCHO_WEB_DOCGEN"),
             public_url: non_empty("DANCHO_WEB_PUBLIC_URL")
                 .map(|u| u.trim_end_matches('/').to_owned()),
         })

@@ -66,6 +66,7 @@ pub struct Message {
     pub feedback: Option<Feedback>,
     pub model: Option<String>,
     pub images: Vec<crate::images::ImageRef>,
+    pub files: Vec<crate::images::FileRef>,
 }
 
 #[derive(FromRow)]
@@ -94,6 +95,7 @@ impl From<MessageRow> for Message {
             }),
             model: row.model,
             images: Vec::new(),
+            files: Vec::new(),
         }
     }
 }
@@ -167,20 +169,28 @@ pub async fn messages(pool: &SqlitePool, chat: &str, files_base: &str) -> Result
     .bind(chat)
     .fetch_all(pool)
     .await?;
-    let links: Vec<(String, String)> = sqlx::query_as(
-        "SELECT mi.message_id, mi.file_id FROM message_images mi \
-         JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ? \
-         ORDER BY mi.position",
+    let links: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT mi.message_id, mi.file_id, f.media_type, f.prompt FROM message_images mi \
+         JOIN messages m ON m.id = mi.message_id JOIN files f ON f.id = mi.file_id \
+         WHERE m.chat_id = ? ORDER BY mi.position",
     )
     .bind(chat)
     .fetch_all(pool)
     .await?;
     let mut messages: Vec<Message> = rows.into_iter().map(Message::from).collect();
-    for (message, file) in links {
-        if let Some(found) = messages.iter_mut().find(|m| m.id == message) {
-            found.images.push(crate::images::ImageRef {
-                url: format!("{files_base}/api/files/{file}"),
+    for (message, file, media_type, title) in links {
+        let Some(found) = messages.iter_mut().find(|m| m.id == message) else {
+            continue;
+        };
+        let url = format!("{files_base}/api/files/{file}");
+        if media_type.starts_with("image/") {
+            found.images.push(crate::images::ImageRef { url, id: file });
+        } else {
+            found.files.push(crate::images::FileRef {
+                name: crate::docs::filename(title.as_deref().unwrap_or_default(), &media_type),
                 id: file,
+                url,
+                media_type,
             });
         }
     }

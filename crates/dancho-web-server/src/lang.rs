@@ -57,4 +57,11 @@ impl Lang {
             (Self::Bg, true) => "редактирано".into(),
         }
     }
+
+    pub fn made(self, name: &str) -> String {
+        match self {
+            Self::En => format!("made {name}"),
+            Self::Bg => format!("готово: {name}"),
+        }
+    }
 }

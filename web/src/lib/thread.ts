@@ -1,4 +1,4 @@
-import type { Feedback, ImageRef, Message, Source, StreamEvent, ToolInput } from "./types";
+import type { Feedback, FileRef, ImageRef, Message, Source, StreamEvent, ToolInput } from "./types";
 
 export type ToolStatus = "running" | "ok" | "failed";
 
@@ -6,7 +6,8 @@ export type Part =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string }
   | { kind: "tool"; id: string; name: string; input: ToolInput; status: ToolStatus; summary?: string }
-  | { kind: "image"; id: string; url: string; prompt?: string };
+  | { kind: "image"; id: string; url: string; prompt?: string }
+  | ({ kind: "file" } & FileRef);
 
 export type Turn = {
   key: string;
@@ -25,6 +26,7 @@ export type Turn = {
 };
 
 const imageParts = (images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));
+const fileParts = (files: FileRef[]): Part[] => files.map((f) => ({ kind: "file", ...f }));
 
 export function fromMessage(m: Message): Turn {
   const images = m.images ?? [];
@@ -32,7 +34,7 @@ export function fromMessage(m: Message): Turn {
   return {
     key: m.id,
     role: m.role,
-    parts: [...(user ? [] : imageParts(images)), { kind: "text", text: m.content }],
+    parts: [...(user ? [] : imageParts(images)), { kind: "text", text: m.content }, ...fileParts(m.files ?? [])],
     sources: m.sources,
     images: user ? images : undefined,
     model: m.model ?? null,
@@ -77,6 +79,8 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
       return { ...turn, sources: mergeSources(turn.sources, ev.data.sources) };
     case "image":
       return { ...turn, parts: [...turn.parts, { kind: "image", ...ev.data }] };
+    case "file":
+      return { ...turn, parts: [...turn.parts, { kind: "file", ...ev.data }] };
     case "done": {
       const final = ev.data;
       // The stored message is authoritative; keep the tool rows unless the text disagrees.
@@ -84,8 +88,12 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
         textOf(turn) === final.content
           ? turn.parts
           : [...turn.parts.filter((p) => p.kind !== "text"), { kind: "text" as const, text: final.content }];
-      const shown = new Set(kept.flatMap((p) => (p.kind === "image" ? [p.id] : [])));
-      const parts = [...imageParts((final.images ?? []).filter((i) => !shown.has(i.id))), ...kept];
+      const shown = new Set(kept.flatMap((p) => (p.kind === "image" || p.kind === "file" ? [p.id] : [])));
+      const parts = [
+        ...imageParts((final.images ?? []).filter((i) => !shown.has(i.id))),
+        ...kept,
+        ...fileParts((final.files ?? []).filter((f) => !shown.has(f.id))),
+      ];
       return {
         ...turn,
         parts,

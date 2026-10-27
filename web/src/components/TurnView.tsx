@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
 import { Feedback } from "./Feedback";
-import { GeneratedImage, Photos } from "./Images";
+import { FileCard, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { SaveAsPdf } from "./SaveAsPdf";
 import { Sources } from "./Sources";
@@ -43,6 +43,7 @@ function AssistantTurn({ turn, names }: Props) {
         if (p.kind === "text") return <Markdown key={i} text={p.text} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;
         if (p.kind === "image") return <GeneratedImage key={p.id} url={p.url} prompt={p.prompt} />;
+        if (p.kind === "file") return <FileCard key={p.id} file={p} />;
         return <ToolRow key={p.id} tool={p} />;
       })}
       {waiting && !turn.parts.some((p) => p.kind === "tool" && p.status === "running") && (

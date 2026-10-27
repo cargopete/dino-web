@@ -25,10 +25,20 @@ pub struct ImageRef {
     pub url: String,
 }
 
+/// A document a reply made, offered as a download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileRef {
+    pub id: String,
+    pub url: String,
+    pub name: String,
+    pub media_type: String,
+}
+
 pub struct StoredFile {
     pub user_id: String,
     pub kind: String,
     pub media_type: String,
+    pub prompt: Option<String>,
     pub bytes: Vec<u8>,
 }
 
@@ -51,6 +61,11 @@ impl Store {
 
     pub fn base(&self) -> &str {
         self.public_url.as_deref().unwrap_or("")
+    }
+
+    /// Where a file sits on disk, for the document generator to read.
+    pub fn path(&self, id: &str) -> PathBuf {
+        self.dir.join(id)
     }
 
     pub fn url(&self, id: &str) -> String {
@@ -88,12 +103,12 @@ impl Store {
     }
 
     pub async fn load(&self, id: &str) -> anyhow::Result<Option<StoredFile>> {
-        let row: Option<(String, String, String)> =
-            sqlx::query_as("SELECT user_id, kind, media_type FROM files WHERE id = ?")
+        let row: Option<(String, String, String, Option<String>)> =
+            sqlx::query_as("SELECT user_id, kind, media_type, prompt FROM files WHERE id = ?")
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?;
-        let Some((user_id, kind, media_type)) = row else {
+        let Some((user_id, kind, media_type, prompt)) = row else {
             return Ok(None);
         };
         // Ids are UUIDs from the database, never a path a caller chose.
@@ -102,6 +117,7 @@ impl Store {
             user_id,
             kind,
             media_type,
+            prompt,
             bytes,
         }))
     }

@@ -13,13 +13,16 @@ export type Message = {
   feedback: Feedback | null;
   model: string | null;
   images: ImageRef[];
+  files?: FileRef[];
 };
+
+export type FileRef = { id: string; url: string; name: string; media_type: string };
 
 export type Model = { key: string; name: string; vision: boolean; default: boolean };
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { query?: string; url?: string; prompt?: string; image?: string };
+export type ToolInput = { query?: string; url?: string; prompt?: string; image?: string; title?: string };
 
 export type Rating = 1 | -1;
 
@@ -37,6 +40,7 @@ export type StreamEvent =
   | { event: "tool_done"; data: { id: string; ok: boolean; summary: string } }
   | { event: "sources"; data: { sources: Source[] } }
   | { event: "image"; data: ImageRef & { prompt: string } }
+  | { event: "file"; data: FileRef }
   | { event: "title"; data: { title: string } }
   | { event: "done"; data: Message }
   | { event: "error"; data: { message: string } };

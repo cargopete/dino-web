@@ -23,7 +23,18 @@ What the plan offers, checked 2026-10-27 against
 - Full traces of every reply, thumbs up or down with comments, an admin view
   with a JSONL export.
 
-## Now (RFC-0003)
+## Done since (RFC-0003 and after)
+
+- Model picker, photos in, image drawing and editing, installable on the phone
+  with voice input, plan usage in the admin view.
+- Save any answer as PDF (the browser's own print to PDF).
+- Documents (`.docx`) and slides (`.pptx`) from an outline the model writes,
+  built by `deploy/docgen.py` with python-docx and python-pptx; pictures from
+  the chat can go in either.
+- Nightly backups of the database and images to the Helsinki box, with a
+  write-only key, 14 days of database snapshots.
+
+## Was "Now" (RFC-0003), all done
 
 1. **Model picker.** Choose the model per message from the plan's chat models.
    A chat keeps its history when the model changes.

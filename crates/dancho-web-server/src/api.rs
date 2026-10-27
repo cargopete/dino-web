@@ -436,9 +436,26 @@ async fn file(
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
     };
     // A `download` attribute is ignored across origins, so the server says it.
-    let disposition = if query.download.is_some() {
-        let extension = file.media_type.rsplit('/').next().unwrap_or("png");
-        format!("attachment; filename=\"dancho-{id}.{extension}\"")
+    // Documents always download; images only when asked.
+    let document = !file.media_type.starts_with("image/");
+    let disposition = if query.download.is_some() || document {
+        let name =
+            crate::docs::filename(file.prompt.as_deref().unwrap_or("dancho"), &file.media_type);
+        let ascii: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_graphic() || c == ' ' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        // RFC 6266: a plain fallback, and the real name percent-encoded for browsers that read it.
+        format!(
+            "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
+            percent(&name)
+        )
     } else {
         "inline".to_owned()
     };
@@ -454,4 +471,16 @@ async fn file(
         file.bytes,
     )
         .into_response())
+}
+
+fn percent(text: &str) -> String {
+    use std::fmt::Write as _;
+    text.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
 }

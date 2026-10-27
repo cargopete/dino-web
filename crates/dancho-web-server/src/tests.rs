@@ -1371,3 +1371,193 @@ async fn models_photos_and_drawing() {
     );
     assert_eq!(usage["quota_exhausted"], Value::Null);
 }
+
+/// A stand-in for docgen.py: keeps the outline it was given, writes a placeholder.
+fn fake_docgen() -> (crate::docs::DocGen, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("dancho-docgen-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let seen = dir.join("specs.jsonl");
+    let script = dir.join("docgen.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "cat >> {seen}; echo >> {seen}; printf 'PK-fake-office-file' > \"$1\"\n",
+            seen = seen.display()
+        ),
+    )
+    .unwrap();
+    (
+        crate::docs::DocGen::parse(&format!("sh {}", script.display())).unwrap(),
+        seen,
+    )
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn documents_and_slides() {
+    let (docgen, seen) = fake_docgen();
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "m1",
+                "make_document",
+                json!({ "title": "Писмо до общината", "blocks": [
+                    { "type": "heading", "text": "Относно ремонта" },
+                    { "type": "image", "image": "PHOTO", "caption": "улицата" }
+                ]}),
+            ),
+            calling(
+                "m2",
+                "make_slides",
+                json!({ "title": "Cats", "slides": [{ "title": "Why", "bullets": ["calm"], "image": "PHOTO" }] }),
+            ),
+            calling(
+                "m3",
+                "make_slides",
+                json!({ "title": "Bad", "slides": [{ "title": "x", "image": "nope" }] }),
+            ),
+            calling(
+                "m4",
+                "make_document",
+                json!({ "title": " ", "blocks": [{ "type": "paragraph", "text": "x" }] }),
+            ),
+            saying("Both are ready."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir.clone(), pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_docgen(docgen),
+    );
+    let (_, photo) = upload_bytes(&app, None, b"\x89PNG\r\n\x1a\nphoto").await;
+    let photo_id = photo["id"].as_str().unwrap().to_owned();
+    {
+        let mut scripts = factory.scripts.lock().unwrap();
+        for turn in &mut scripts[0] {
+            if let ModelEvent::ToolCallCompleted { call } = &mut turn[0] {
+                let text = call.arguments.to_string().replace("PHOTO", &photo_id);
+                call.arguments = serde_json::from_str(&text).unwrap();
+            }
+        }
+    }
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "a letter and some slides", "images": [photo_id] })),
+    )
+    .await;
+    let events = sse_events(&body);
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "make_slides")
+    );
+
+    let files: Vec<&Value> = events
+        .iter()
+        .filter(|(n, _)| n == "file")
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(files.len(), 2, "{events:?}");
+    assert_eq!(files[0]["name"], "Писмо до общината.docx");
+    assert_eq!(files[1]["name"], "Cats.pptx");
+    assert!(
+        files[1]["media_type"]
+            .as_str()
+            .unwrap()
+            .ends_with("presentationml.presentation")
+    );
+    let summaries: Vec<&str> = events
+        .iter()
+        .filter(|(n, _)| n == "tool_done")
+        .map(|(_, d)| d["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(summaries[0], "made Писмо до общината.docx");
+    assert!(summaries[2].contains("no image nope"), "{summaries:?}");
+    assert!(summaries[3].contains("title is needed"), "{summaries:?}");
+
+    // The generator got the outline, the kind, and the photo as a path on disk.
+    let specs: Vec<Value> = std::fs::read_to_string(&seen)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(specs.len(), 2, "refused outlines never reach the generator");
+    assert_eq!(specs[0]["kind"], "docx");
+    assert_eq!(
+        specs[0]["blocks"][1]["path"],
+        dir.join(&photo_id).to_string_lossy().as_ref()
+    );
+    assert_eq!(specs[1]["kind"], "pptx");
+    assert_eq!(
+        specs[1]["slides"][0]["image_path"],
+        dir.join(&photo_id).to_string_lossy().as_ref()
+    );
+
+    // Stored with the reply, and downloaded under its title.
+    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    let reply = &stored["messages"][1];
+    assert_eq!(reply["files"].as_array().unwrap().len(), 2);
+    assert!(
+        reply["images"].as_array().unwrap().is_empty(),
+        "documents are not pictures"
+    );
+    let doc_id = reply["files"][0]["id"].as_str().unwrap().to_owned();
+    let (status, headers, body) =
+        call(&app, "GET", &format!("/api/files/{doc_id}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "PK-fake-office-file");
+    let disposition = headers["content-disposition"].to_str().unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\""),
+        "{disposition}"
+    );
+    assert!(
+        disposition.contains("filename*=UTF-8''%D0%9F"),
+        "{disposition}"
+    );
+
+    // A document is not a picture to put in another document.
+    factory.scripts.lock().unwrap().push_back(vec![
+        calling(
+            "m5",
+            "make_slides",
+            json!({ "title": "Again", "slides": [{ "title": "x", "image": doc_id }] }),
+        ),
+        saying("No."),
+    ]);
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "again" })),
+    )
+    .await;
+    let refused = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "tool_done")
+        .unwrap()
+        .1;
+    assert_eq!(refused["ok"], false);
+}
