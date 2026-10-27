@@ -14,8 +14,9 @@ export type Turn = {
   role: "user" | "assistant";
   parts: Part[];
   sources: Source[];
-  // Photos a person sent; generated images are parts of the reply.
+  // Photos and documents a person sent; generated ones are parts of the reply.
   images?: ImageRef[];
+  files?: FileRef[];
   model?: string | null;
   streaming?: boolean;
   stopped?: boolean;
@@ -34,9 +35,10 @@ export function fromMessage(m: Message): Turn {
   return {
     key: m.id,
     role: m.role,
-    parts: [...(user ? [] : imageParts(images)), { kind: "text", text: m.content }, ...fileParts(m.files ?? [])],
+    parts: user ? [{ kind: "text", text: m.content }] : [...imageParts(images), { kind: "text", text: m.content }, ...fileParts(m.files ?? [])],
     sources: m.sources,
     images: user ? images : undefined,
+    files: user ? (m.files ?? []) : undefined,
     model: m.model ?? null,
     messageId: m.id,
     feedback: m.feedback ?? null,

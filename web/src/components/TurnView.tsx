@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
 import { Feedback } from "./Feedback";
-import { FileCard, GeneratedImage, Photos } from "./Images";
+import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { SaveAsPdf } from "./SaveAsPdf";
 import { Sources } from "./Sources";
@@ -17,6 +17,7 @@ export function TurnView({ turn, names }: Props) {
     return (
       <div className="flex flex-col items-end gap-2">
         {!!turn.images?.length && <Photos images={turn.images} />}
+        {!!turn.files?.length && <FileChips files={turn.files} />}
         {text && (
           <div className="max-w-[85%] rounded-[10px] border border-line bg-inset px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">
             {text}

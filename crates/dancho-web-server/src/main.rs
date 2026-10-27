@@ -100,6 +100,13 @@ async fn main() -> anyhow::Result<()> {
         .with_model(config.model.clone())
         .with_files(files)
         .with_painter(painter, config.daily_images);
+    let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
+    {
+        engine.with_extractor(extractor)
+    } else {
+        tracing::warn!("DANCHO_WEB_EXTRACT is not set: documents cannot be sent in");
+        engine
+    };
     let engine = if let Some(docgen) = config.docgen.as_deref().and_then(docs::DocGen::parse) {
         engine.with_docgen(docgen)
     } else {

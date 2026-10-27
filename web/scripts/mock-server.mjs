@@ -1,5 +1,6 @@
-// A stand-in for dancho-web-server that speaks RFC-0001, RFC-0002 and RFC-0003's /api, in memory.
-// Prompts containing "fail" end in an error event; "slow" doubles the delays; "draw" generates an image.
+// A stand-in for dancho-web-server that speaks RFC-0001 to RFC-0004's /api, in memory.
+// Prompts containing "fail" end in an error event; "slow" doubles the delays; "draw" generates an image;
+// "remember" or "запомни" updates the memory note.
 // One session for the whole process: it starts signed in as an admin with no consent.
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -17,7 +18,18 @@ const MODELS = [
   { key: "glm-5.3", name: "GLM 5.3", vision: false, default: false },
 ];
 const IMAGE_LIMIT = 10;
+const MEMORY_LIMIT = 2000;
+const DOC_TYPES = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+const memories = new Map();
 const fileRef = (id) => ({ id, url: `${ORIGIN}/api/files/${id}` });
+const docRef = (id) => ({ ...fileRef(id), name: files.get(id).name, media_type: files.get(id).type });
+
+// By the bytes, as the server does: a .docx is a zip, so PK is as far as the mock looks.
+function sniff(buf) {
+  if (buf.subarray(0, 4).toString("latin1") === "%PDF") return DOC_TYPES.pdf;
+  if (buf.subarray(0, 2).toString("latin1") === "PK") return DOC_TYPES.docx;
+  return null;
+}
 
 function drawn(prompt) {
   const id = randomUUID();
@@ -166,12 +178,15 @@ async function stream(req, res, chat) {
   const body = await readJson(req);
   const content = String(body.content ?? "").trim();
   const ids = Array.isArray(body.images) ? body.images : [];
+  const docIds = Array.isArray(body.files) ? body.files : [];
   const model = MODELS.find((m) => m.key === (body.model ?? "qwen3.7-plus"));
   if (!model) return json(res, 400, { error: "unknown model", code: "unknown_model" });
   if (ids.length > 4) return json(res, 400, { error: "at most 4 images", code: "too_many_images" });
   if (ids.some((id) => !files.has(id))) return json(res, 400, { error: "unknown image", code: "unknown_image" });
   if (ids.length && !model.vision) return json(res, 400, { error: `${model.key} cannot see images`, code: "model_cannot_see" });
-  if (!content && !ids.length) return json(res, 400, { error: "content is empty" });
+  if (docIds.length > 3) return json(res, 400, { error: "at most 3 files", code: "too_many_files" });
+  if (docIds.some((id) => !files.get(id)?.name)) return json(res, 400, { error: "unknown file", code: "unknown_file" });
+  if (!content && !ids.length && !docIds.length) return json(res, 400, { error: "content is empty" });
 
   res.writeHead(200, {
     "content-type": "text/event-stream",
@@ -187,7 +202,7 @@ async function stream(req, res, chat) {
   const slow = /slow/i.test(content) ? 2 : 1;
   const wait = (ms) => sleep(ms * slow);
 
-  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, model: null, images: ids.map(fileRef), trace: null };
+  const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, model: null, images: ids.map(fileRef), files: docIds.map(docRef), trace: null };
   chat.messages.push(user);
   send("user", bare(user));
 
@@ -207,6 +222,18 @@ async function stream(req, res, chat) {
     images.push(fileRef(id));
     send("image", { ...fileRef(id), prompt });
     send("tool_done", { id: toolId, ok: true, summary: edit ? "edited the image" : "drew a 1024×1024 picture" });
+  }
+
+  if (/remember|запомни/i.test(content)) {
+    const toolId = randomUUID();
+    const owner = chat.user_id;
+    send("tool", { id: toolId, name: "update_memory", input: { memory: "(full note)" } });
+    await wait(900);
+    const prev = memories.get(owner) ?? "";
+    const next = `${prev}${prev ? "\n" : ""}- ${content.slice(0, 160)}`.slice(-MEMORY_LIMIT);
+    memories.set(owner, next);
+    send("memory", { memory: next });
+    send("tool_done", { id: toolId, ok: true, summary: "updated the note" });
   }
 
   const searchId = randomUUID();
@@ -291,6 +318,26 @@ const server = http.createServer(async (req, res) => {
 
     if (path === "me" && req.method === "GET") return json(res, 200, me(u));
     if (path === "models" && req.method === "GET") return json(res, 200, MODELS);
+    if (path === "me/memory") {
+      if (req.method === "GET") return json(res, 200, { memory: memories.get(u.id) ?? "" });
+      if (req.method === "PUT") {
+        const { memory } = await readJson(req);
+        if (typeof memory !== "string") return json(res, 400, { error: "memory must be a string" });
+        if ([...memory].length > MEMORY_LIMIT) return json(res, 400, { error: "memory is longer than 2000 characters", code: "too_long" });
+        memories.set(u.id, memory);
+        return json(res, 200, { memory });
+      }
+    }
+    if (path === "uploads" && req.method === "POST" && req.headers["x-filename"] !== undefined) {
+      const buf = await readBody(req);
+      const type = sniff(buf);
+      if (!type) return json(res, 415, { error: "only PDF and Word (.docx) files", code: "not_supported" });
+      if (buf.length > 10 * 1024 * 1024) return json(res, 413, { error: "file is larger than 10 MB", code: "too_large" });
+      const id = randomUUID();
+      const name = decodeURIComponent(String(req.headers["x-filename"])) || "file";
+      files.set(id, { type, body: buf, generated: false, at: now(), name });
+      return json(res, 200, docRef(id));
+    }
     if (path === "uploads" && req.method === "POST") {
       const type = String(req.headers["content-type"] ?? "").split(";")[0];
       if (!["image/jpeg", "image/png", "image/webp"].includes(type)) return json(res, 415, { error: "unsupported image type", code: "unsupported_media_type" });
@@ -303,7 +350,8 @@ const server = http.createServer(async (req, res) => {
     if (parts[1] === "files" && req.method === "GET") {
       const f = files.get(parts[2]);
       if (!f) return json(res, 404, { error: "file not found" });
-      res.writeHead(200, { "content-type": f.type, "cache-control": "private, max-age=31536000, immutable" });
+      const disposition = f.name ? { "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(f.name)}` } : {};
+      res.writeHead(200, { "content-type": f.type, "cache-control": "private, max-age=31536000, immutable", ...disposition });
       return res.end(f.body);
     }
     if (path === "me" && req.method === "DELETE") {

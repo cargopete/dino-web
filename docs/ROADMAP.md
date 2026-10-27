@@ -33,6 +33,10 @@ What the plan offers, checked 2026-10-27 against
   the chat can go in either.
 - Nightly backups of the database and images to the Helsinki box, with a
   write-only key, 14 days of database snapshots.
+- Files in (RFC-0004): PDFs and Word files sent with a message, their text read
+  by `deploy/extract.py` (pypdf, python-docx) and given to the model.
+- Memory (RFC-0004): a short note per person in every chat's instructions,
+  kept by the model through `update_memory` and editable in the Memory panel.
 
 ## Was "Now" (RFC-0003), all done
 

@@ -1,4 +1,4 @@
-// Wire types from RFC-0001, RFC-0002 and RFC-0003.
+// Wire types from RFC-0001 to RFC-0004.
 
 export type Source = { title: string; url: string; snippet: string };
 
@@ -41,6 +41,7 @@ export type StreamEvent =
   | { event: "sources"; data: { sources: Source[] } }
   | { event: "image"; data: ImageRef & { prompt: string } }
   | { event: "file"; data: FileRef }
+  | { event: "memory"; data: { memory: string } }
   | { event: "title"; data: { title: string } }
   | { event: "done"; data: Message }
   | { event: "error"; data: { message: string } };

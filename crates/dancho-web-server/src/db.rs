@@ -277,3 +277,20 @@ pub async fn save_trace(
     .await?;
     Ok(())
 }
+
+pub async fn memory(pool: &SqlitePool, user: &str) -> Result<String> {
+    Ok(sqlx::query_scalar("SELECT memory FROM users WHERE id = ?")
+        .bind(user)
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or_default())
+}
+
+pub async fn set_memory(pool: &SqlitePool, user: &str, memory: &str) -> Result<()> {
+    sqlx::query("UPDATE users SET memory = ? WHERE id = ?")
+        .bind(memory)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

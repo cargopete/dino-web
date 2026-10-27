@@ -44,10 +44,11 @@ pub fn router(engine: Engine) -> Router {
         .route(
             "/api/uploads",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(
-                crate::images::MAX_UPLOAD_BYTES + 1024,
+                crate::images::MAX_DOCUMENT_BYTES + 1024,
             )),
         )
         .route("/api/files/{id}", get(file))
+        .route("/api/me/memory", get(get_memory).put(put_memory))
         .merge(auth::routes())
         .merge(crate::admin::routes())
         .with_state(engine)
@@ -185,7 +186,11 @@ struct NewMessage {
     model: Option<String>,
     #[serde(default)]
     images: Vec<String>,
+    #[serde(default)]
+    files: Vec<String>,
 }
+
+const MAX_DOCUMENTS: usize = 3;
 
 const MAX_IMAGES: usize = 4;
 
@@ -196,7 +201,7 @@ async fn send_message(
     Json(body): Json<NewMessage>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>> {
     let content = body.content.trim().to_owned();
-    if content.is_empty() && body.images.is_empty() {
+    if content.is_empty() && body.images.is_empty() && body.files.is_empty() {
         return Err(ApiError::bad_request("the message is empty"));
     }
     let model = body.model.unwrap_or_else(|| engine.default_model.clone());
@@ -219,7 +224,13 @@ async fn send_message(
             format!("{model} cannot read photos"),
         ));
     }
+    if body.files.len() > MAX_DOCUMENTS {
+        return Err(ApiError::bad_request(format!(
+            "at most {MAX_DOCUMENTS} files per message"
+        )));
+    }
     let images = attachments(&engine, &user, &body.images).await?;
+    let documents = documents(&engine, &user, &body.files).await?;
     if body.images.is_empty() && !crate::models::can_see(&model) {
         // Earlier photos are in the history the model is sent; one that cannot
         // see would fail partway into the reply instead of here.
@@ -276,6 +287,7 @@ async fn send_message(
         lang: body.lang,
         model,
         images,
+        documents,
     };
     tokio::spawn(engine.reply(ask, tx, busy));
     let stream = ReceiverStream::new(rx).map(|event| {
@@ -384,11 +396,51 @@ async fn attachments(engine: &Engine, user: &str, ids: &[String]) -> ApiResult<V
 async fn upload(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     let Some(files) = &engine.files else {
         return Err(ApiError::bad_request("photos are not available"));
     };
+    if let Some(media_type) = crate::images::sniff_document(&body) {
+        if engine.extractor.is_none() {
+            return Err(ApiError::coded(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "not_supported",
+                "documents are not available",
+            ));
+        }
+        if body.len() > crate::images::MAX_DOCUMENT_BYTES {
+            return Err(ApiError::coded(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "a document is at most 10 MB",
+            ));
+        }
+        let name = headers
+            .get("x-filename")
+            .and_then(|v| v.to_str().ok())
+            .map(unpercent)
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| format!("document.{}", crate::docs::extension(media_type)));
+        // The stored title is the name without its extension; downloads add it back.
+        let title = name
+            .rsplit_once('.')
+            .map_or(name.as_str(), |(stem, _)| stem)
+            .to_owned();
+        let saved = files
+            .save(&user, "upload", media_type, &body, Some(&title))
+            .await?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "id": saved.id,
+                "url": saved.url,
+                "media_type": media_type,
+                "name": crate::docs::filename(&title, media_type),
+            })),
+        ));
+    }
     if body.len() > crate::images::MAX_UPLOAD_BYTES {
         return Err(ApiError::coded(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -400,8 +452,8 @@ async fn upload(
     let media_type = crate::images::sniff(&body).ok_or_else(|| {
         ApiError::coded(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "not_an_image",
-            "send a JPEG, PNG or WebP photo",
+            "not_supported",
+            "send a photo (JPEG, PNG, WebP), a PDF or a Word file",
         )
     })?;
     let image = files.save(&user, "upload", media_type, &body, None).await?;
@@ -483,4 +535,101 @@ fn percent(text: &str) -> String {
         }
         out
     })
+}
+
+/// Documents the sender uploaded, with their text read out, in the order given.
+async fn documents(
+    engine: &Engine,
+    user: &str,
+    ids: &[String],
+) -> ApiResult<Vec<crate::chat::DocumentIn>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (Some(files), Some(extractor)) = (&engine.files, &engine.extractor) else {
+        return Err(ApiError::bad_request("documents are not available"));
+    };
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let file = files
+            .load(id)
+            .await?
+            .filter(|f| {
+                f.user_id == user && f.kind == "upload" && !f.media_type.starts_with("image/")
+            })
+            .ok_or_else(|| {
+                ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file")
+            })?;
+        let title = file.prompt.clone().unwrap_or_default();
+        let read = extractor.text(&files.path(id), &file.media_type).await;
+        let (text, cut) = match read {
+            Ok((text, cut)) => (Ok(text), cut),
+            Err(error) => (Err(error.to_string()), false),
+        };
+        out.push(crate::chat::DocumentIn {
+            file: crate::images::FileRef {
+                id: id.clone(),
+                url: files.url(id),
+                name: crate::docs::filename(&title, &file.media_type),
+                media_type: file.media_type,
+            },
+            text,
+            cut,
+        });
+    }
+    Ok(out)
+}
+
+/// `encodeURIComponent` undone; anything malformed is kept as it came.
+fn unpercent(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(byte) = u8::from_str_radix(&raw[i + 1..i + 3], 16)
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Memory {
+    memory: String,
+}
+
+async fn get_memory(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+) -> ApiResult<Json<Memory>> {
+    Ok(Json(Memory {
+        memory: db::memory(&engine.pool, &user).await?,
+    }))
+}
+
+async fn put_memory(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Json(body): Json<Memory>,
+) -> ApiResult<Json<Memory>> {
+    let memory = body.memory.trim().to_owned();
+    if memory.chars().count() > crate::chat::MAX_MEMORY_CHARS {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "too_long",
+            format!(
+                "the note is at most {} characters",
+                crate::chat::MAX_MEMORY_CHARS
+            ),
+        ));
+    }
+    db::set_memory(&engine.pool, &user, &memory).await?;
+    Ok(Json(Memory { memory }))
 }

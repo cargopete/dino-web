@@ -65,6 +65,56 @@ impl DocGen {
     }
 }
 
+/// Reads the text out of a document with `deploy/extract.py`.
+pub struct Extractor {
+    program: String,
+    args: Vec<String>,
+}
+
+/// About 15,000 tokens of text per file: enough for a contract or a CV, not a book.
+pub const MAX_TEXT_CHARS: usize = 50_000;
+
+impl Extractor {
+    pub fn parse(command: &str) -> Option<Self> {
+        let mut parts = command.split_whitespace().map(str::to_owned);
+        Some(Self {
+            program: parts.next()?,
+            args: parts.collect(),
+        })
+    }
+
+    /// The file's text, cut to [`MAX_TEXT_CHARS`], and whether it was cut.
+    pub async fn text(
+        &self,
+        path: &std::path::Path,
+        media_type: &str,
+    ) -> anyhow::Result<(String, bool)> {
+        let child = tokio::process::Command::new(&self.program)
+            .args(&self.args)
+            .arg(path)
+            .arg(media_type)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("the file reader could not be started")?;
+        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+            .await
+            .context("reading the file took too long")??;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "{}",
+                said.lines().last().unwrap_or("the file could not be read")
+            );
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let cut = text.chars().count() > MAX_TEXT_CHARS;
+        Ok((text.chars().take(MAX_TEXT_CHARS).collect(), cut))
+    }
+}
+
 /// What a download is called: the title, made safe for a filename.
 pub fn filename(title: &str, media_type: &str) -> String {
     let stem: String = title
@@ -95,6 +145,7 @@ pub fn extension(media_type: &str) -> &'static str {
         PPTX => "pptx",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
+        "application/pdf" => "pdf",
         _ => "png",
     }
 }

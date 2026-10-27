@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, Me, Model, PlanUsage, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -53,6 +53,14 @@ export const api = {
     call<Feedback>(`/messages/${messageId}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment: comment || undefined }) }),
   models: () => call<Model[]>("/models"),
   upload: (jpeg: Blob) => call<Upload>("/uploads", { method: "POST", body: jpeg, headers: { "content-type": "image/jpeg" } }),
+  uploadFile: (file: File) =>
+    call<FileRef>("/uploads", {
+      method: "POST",
+      body: file,
+      headers: { "content-type": file.type || "application/octet-stream", "x-filename": encodeURIComponent(file.name) },
+    }),
+  memory: () => call<{ memory: string }>("/me/memory"),
+  setMemory: (memory: string) => call<{ memory: string }>("/me/memory", { method: "PUT", body: JSON.stringify({ memory }) }),
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
     users: () => call<AdminUser[]>("/admin/users"),
@@ -62,18 +70,18 @@ export const api = {
   },
 };
 
-export type Outgoing = { content: string; model?: string; images?: string[] };
+export type Outgoing = { content: string; model?: string; images?: string[]; files?: string[] };
 
 export async function* sendMessage(
   id: string,
-  { content, model, images }: Outgoing,
+  { content, model, images, files }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const res = await fetch(`${BASE}/api/chats/${id}/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify({ content, lang, model, images: images?.length ? images : undefined }),
+    body: JSON.stringify({ content, lang, model, images: images?.length ? images : undefined, files: files?.length ? files : undefined }),
     credentials: "include",
     signal,
   });

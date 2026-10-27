@@ -65,6 +65,7 @@ pub struct Engine {
     pub files: Option<Arc<Store>>,
     pub painter: Option<Arc<Painter>>,
     pub docgen: Option<Arc<crate::docs::DocGen>>,
+    pub extractor: Option<Arc<crate::docs::Extractor>>,
     pub daily_images: u32,
     busy: Arc<Mutex<HashSet<String>>>,
 }
@@ -99,6 +100,13 @@ pub struct Attachment {
     pub bytes: Vec<u8>,
 }
 
+/// A document sent with a message, with the text read out of it.
+pub struct DocumentIn {
+    pub file: FileRef,
+    pub text: Result<String, String>,
+    pub cut: bool,
+}
+
 /// One message to answer, and who asked it.
 pub struct Ask {
     pub user: String,
@@ -107,12 +115,15 @@ pub struct Ask {
     pub lang: Lang,
     pub model: String,
     pub images: Vec<Attachment>,
+    pub documents: Vec<DocumentIn>,
 }
 
 const GENERATE_IMAGE: &str = "generate_image";
 const EDIT_IMAGE: &str = "edit_image";
 const MAX_IMAGE_PROMPT: usize = 2_000;
 const MAKE_DOCUMENT: &str = "make_document";
+const UPDATE_MEMORY: &str = "update_memory";
+pub const MAX_MEMORY_CHARS: usize = 2_000;
 const MAKE_SLIDES: &str = "make_slides";
 const MAX_OUTLINE_BYTES: usize = 200_000;
 const MAX_BLOCKS: usize = 300;
@@ -150,6 +161,9 @@ pub enum Event {
         prompt: String,
     },
     File(FileRef),
+    Memory {
+        memory: String,
+    },
     Done(Message),
     Error {
         message: String,
@@ -168,6 +182,7 @@ impl Event {
             Self::Title { .. } => "title",
             Self::Image { .. } => "image",
             Self::File(_) => "file",
+            Self::Memory { .. } => "memory",
             Self::Done(_) => "done",
             Self::Error { .. } => "error",
         }
@@ -202,6 +217,7 @@ impl Engine {
             files: None,
             painter: None,
             docgen: None,
+            extractor: None,
             daily_images: u32::MAX,
             busy: Arc::default(),
         }
@@ -216,6 +232,12 @@ impl Engine {
     #[must_use]
     pub fn with_files(mut self, store: Store) -> Self {
         self.files = Some(Arc::new(store));
+        self
+    }
+
+    #[must_use]
+    pub fn with_extractor(mut self, extractor: crate::docs::Extractor) -> Self {
+        self.extractor = Some(Arc::new(extractor));
         self
     }
 
@@ -270,6 +292,17 @@ impl Engine {
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
         }
+        tools.push(ToolDefinition {
+            name: UPDATE_MEMORY.into(),
+            description: "Replace the note you keep about this person with a new full \
+                          version. Short, factual, in their language, at most 2000 characters."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "memory": { "type": "string" } },
+                "required": ["memory"]
+            }),
+        });
         tools
     }
 
@@ -313,19 +346,20 @@ impl Engine {
             lang,
             model,
             images,
+            documents,
         } = ask;
         let lang = *lang;
-        let mut asked = db::add_message(&self.pool, &chat.id, "user", content, &[], None).await?;
-        let attached: Vec<ImageRef> = images.iter().map(|a| a.image.clone()).collect();
-        db::link_images(&self.pool, &asked.id, &attached).await?;
-        asked.images.clone_from(&attached);
+        let asked = self
+            .store_question(&chat.id, content, images, documents)
+            .await?;
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
 
-        let mut session = match self
-            .sessions
-            .create(model, system_prompt(lang), self.definitions())
-        {
+        let mut session = match self.sessions.create(
+            model,
+            system_prompt(lang, &db::memory(&self.pool, user).await?),
+            self.definitions(),
+        ) {
             Ok(session) => session,
             Err(error) => {
                 let trace =
@@ -351,7 +385,7 @@ impl Engine {
             files: Vec::new(),
             recorder: Recorder::start(&session.profile().key),
         };
-        let input = model_input(content, images);
+        let input = model_input(content, images, documents);
         let ending = self
             .run_turns(session.as_mut(), input, lang, tx, &mut draft)
             .await;
@@ -421,6 +455,27 @@ impl Engine {
             tracing::warn!(chat = %chat, "starting the model history afresh: {error}");
         }
         Ok(())
+    }
+
+    /// The question as a message, with its photos and documents linked to it.
+    async fn store_question(
+        &self,
+        chat: &str,
+        content: &str,
+        images: &[Attachment],
+        documents: &[DocumentIn],
+    ) -> anyhow::Result<Message> {
+        let mut asked = db::add_message(&self.pool, chat, "user", content, &[], None).await?;
+        let attached: Vec<ImageRef> = images.iter().map(|a| a.image.clone()).collect();
+        let mut linked = attached.clone();
+        linked.extend(documents.iter().map(|d| ImageRef {
+            id: d.file.id.clone(),
+            url: d.file.url.clone(),
+        }));
+        db::link_images(&self.pool, &asked.id, &linked).await?;
+        asked.images = attached;
+        asked.files = documents.iter().map(|d| d.file.clone()).collect();
+        Ok(asked)
     }
 
     /// The reply as a message, with what it drew and made linked to it.
@@ -549,6 +604,8 @@ impl Engine {
                 let started = Instant::now();
                 let outcome = if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
                     Outcome::Image(self.image_tool(call, user, chat, drawn).await)
+                } else if call.name == UPDATE_MEMORY {
+                    Outcome::Memory(self.memory_tool(call, user).await)
                 } else if matches!(call.name.as_str(), MAKE_DOCUMENT | MAKE_SLIDES) {
                     Outcome::File(self.document_tool(call, user, chat, drawn).await)
                 } else {
@@ -561,9 +618,15 @@ impl Engine {
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
             let mut made = None;
+            let mut remembered = None;
             let (mut done, image) = match outcome {
                 Outcome::Tool(raw) => (tools::finish(raw, &mut draft.sources, lang), None),
                 Outcome::Image(result) => image_done(call, result, lang),
+                Outcome::Memory(result) => {
+                    let (done, note) = memory_done(result, lang);
+                    remembered = note;
+                    (done, None)
+                }
                 Outcome::File(result) => {
                     let (done, file) = file_done(result, lang);
                     made = file;
@@ -586,6 +649,9 @@ impl Engine {
                 output: done.output.content.clone(),
                 duration_ms: crate::trace::millis(took),
             });
+            if let Some(memory) = remembered {
+                tx.send(Event::Memory { memory }).await.ok()?;
+            }
             if let Some(file) = made {
                 draft.files.push(file.clone());
                 tx.send(Event::File(file)).await.ok()?;
@@ -711,6 +777,23 @@ impl Engine {
         Ok(file)
     }
 
+    async fn memory_tool(&self, call: &ToolCall, user: &str) -> Result<String, String> {
+        let note = call.arguments["memory"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if note.chars().count() > MAX_MEMORY_CHARS {
+            return Err(format!(
+                "the note is over {MAX_MEMORY_CHARS} characters; keep only what matters"
+            ));
+        }
+        db::set_memory(&self.pool, user, &note)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(note)
+    }
+
     /// Builds a document or a deck from the model's outline, with any pictures
     /// it names checked and handed over by path.
     async fn document_tool(
@@ -771,7 +854,40 @@ impl Engine {
 
 /// What the model is sent for this message: the text, and any photos with
 /// their ids, so it can name one to `edit_image`.
-fn model_input(content: &str, images: &[Attachment]) -> TurnInput {
+fn model_input(content: &str, images: &[Attachment], documents: &[DocumentIn]) -> TurnInput {
+    use std::fmt::Write as _;
+
+    let mut content = content.to_owned();
+    for doc in documents {
+        let name = &doc.file.name;
+        match &doc.text {
+            Ok(text) if !text.trim().is_empty() => {
+                let cut = if doc.cut {
+                    " The file is longer; this is its beginning."
+                } else {
+                    ""
+                };
+                let _ = write!(
+                    content,
+                    "\n\n[File attached: {name}.{cut}]\n{text}\n[End of {name}]"
+                );
+            }
+            Ok(_) => {
+                let _ = write!(
+                    content,
+                    "\n\n[File attached: {name}. It has no text to read, so it is probably a scan. \
+                 Ask the person to send photos of the pages instead.]"
+                );
+            }
+            Err(error) => {
+                let _ = write!(
+                    content,
+                    "\n\n[File attached: {name}. It could not be read: {error}]"
+                );
+            }
+        }
+    }
+    let content = content.as_str();
     if images.is_empty() {
         return TurnInput::User {
             content: content.to_owned(),
@@ -797,6 +913,28 @@ enum Outcome {
     Tool(tools::Raw),
     Image(Result<(ImageRef, String), String>),
     File(Result<FileRef, String>),
+    Memory(Result<String, String>),
+}
+
+fn memory_done(result: Result<String, String>, lang: Lang) -> (tools::Done, Option<String>) {
+    match result {
+        Ok(note) => (
+            tools::Done {
+                output: dancho_protocol::ToolOutput::success("The note is saved."),
+                summary: lang.remembered(),
+                new_sources: Vec::new(),
+            },
+            Some(note),
+        ),
+        Err(message) => (
+            tools::Done {
+                summary: message.clone(),
+                output: dancho_protocol::ToolOutput::error(message),
+                new_sources: Vec::new(),
+            },
+            None,
+        ),
+    }
 }
 
 fn file_done(result: Result<FileRef, String>, lang: Lang) -> (tools::Done, Option<FileRef>) {
@@ -918,8 +1056,13 @@ fn image_done(
     }
 }
 
-fn system_prompt(lang: Lang) -> String {
+fn system_prompt(lang: Lang, memory: &str) -> String {
     let today = time::OffsetDateTime::now_utc().date();
+    let known = if memory.trim().is_empty() {
+        "nothing yet".to_owned()
+    } else {
+        format!("\n<memory>\n{}\n</memory>", memory.trim())
+    };
     format!(
         "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions. \
          Today's date is {today} (UTC).\n\n\
@@ -935,7 +1078,14 @@ fn system_prompt(lang: Lang) -> String {
          {}\n\n\
          Use Markdown where it helps: short \
          paragraphs, lists for steps or options, tables for comparisons. Be concise unless \
-         the user asks for depth.",
+         the user asks for depth.\n\n\
+         What you remember about this person, a note they can see and edit: {known}\n\
+         When they tell you something lasting about themselves that would help later (where \
+         they live, family, diet, interests, how they like answers), call update_memory with \
+         the whole note rewritten to include it, short and factual, and say in a few words \
+         that you will remember. If they ask you to forget something, rewrite the note \
+         without it. Do not store passwords, card or ID numbers, health or other sensitive \
+         details unless they ask you to.",
         lang.reply_rule()
     )
 }

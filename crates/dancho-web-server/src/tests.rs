@@ -276,7 +276,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
     );
     assert_eq!(
         *factory.tools_offered.lock().unwrap(),
-        ["web_search", "web_fetch"]
+        ["web_search", "web_fetch", "update_memory"]
     );
 
     // The model saw the numbered result, not the raw Serper JSON.
@@ -1208,7 +1208,7 @@ async fn models_photos_and_drawing() {
     let (status, body) = upload_bytes(&app, None, b"<svg onload=alert(1)>").await;
     assert_eq!(
         (status, body["code"].as_str()),
-        (StatusCode::UNSUPPORTED_MEDIA_TYPE, Some("not_an_image"))
+        (StatusCode::UNSUPPORTED_MEDIA_TYPE, Some("not_supported"))
     );
     let (status, photo) = upload_bytes(&app, None, b"\x89PNG\r\n\x1a\nphoto-bytes").await;
     assert_eq!(status, StatusCode::CREATED);
@@ -1560,4 +1560,228 @@ async fn documents_and_slides() {
         .unwrap()
         .1;
     assert_eq!(refused["ok"], false);
+}
+
+/// A stand-in for extract.py: a PDF whose body says "scan" has no text.
+fn fake_extractor() -> crate::docs::Extractor {
+    let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("extract.sh");
+    std::fs::write(
+        &script,
+        "if grep -q scan \"$1\"; then exit 0; fi; printf 'Договор за наем. Наем: 500 лв.'\n",
+    )
+    .unwrap();
+    crate::docs::Extractor::parse(&format!("sh {}", script.display())).unwrap()
+}
+
+async fn upload_named(app: &Router, name: &str, bytes: &'static [u8]) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/uploads")
+        .header("content-type", "application/octet-stream")
+        .header("x-filename", name)
+        .body(Body::from(bytes))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn documents_in() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("The rent is 500 leva.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(fake_extractor()),
+    );
+
+    let (status, pdf) = upload_named(
+        &app,
+        "%D0%94%D0%BE%D0%B3%D0%BE%D0%B2%D0%BE%D1%80.pdf",
+        b"%PDF-1.7 contract",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{pdf}");
+    assert_eq!(pdf["name"], "Договор.pdf");
+    assert_eq!(pdf["media_type"], "application/pdf");
+    let (_, scan) = upload_named(&app, "scan.pdf", b"%PDF-1.4 scan").await;
+    let (status, body) = upload_named(&app, "sheet.xlsx", b"PK\x03\x04....xl/workbook.xml").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::UNSUPPORTED_MEDIA_TYPE, Some("not_supported"))
+    );
+
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A model that cannot see may still read documents; a message may be only files.
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "", "model": "glm-5.3", "files": [pdf["id"], scan["id"]] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let events = sse_events(&body);
+    assert_eq!(events[0].1["files"][0]["name"], "Договор.pdf");
+    let content = match &factory.inputs.lock().unwrap()[0] {
+        TurnInput::User { content } => content.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        content.contains(
+            "[File attached: Договор.pdf.]\nДоговор за наем. Наем: 500 лв.\n[End of Договор.pdf]"
+        ),
+        "{content}"
+    );
+    assert!(
+        content.contains("scan.pdf. It has no text to read"),
+        "{content}"
+    );
+
+    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(stored["messages"][0]["files"].as_array().unwrap().len(), 2);
+    assert!(
+        stored["messages"][0]["images"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let (status, headers, _) = call(
+        &app,
+        "GET",
+        &format!("/api/files/{}", pdf["id"].as_str().unwrap()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .contains(".pdf")
+    );
+}
+
+#[tokio::test]
+async fn memory_is_kept_edited_and_read() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([
+            vec![
+                calling(
+                    "r1",
+                    "update_memory",
+                    json!({ "memory": "Lives in Plovdiv. Vegetarian." }),
+                ),
+                saying("Noted, I'll remember that."),
+            ],
+            vec![saying("Try the vegetarian place near the old town.")],
+        ])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+
+    let (_, _, body) = call(&app, "GET", "/api/me/memory", None, None).await;
+    assert_eq!(body, r#"{"memory":""}"#);
+    let (status, _, body) = call(
+        &app,
+        "PUT",
+        "/api/me/memory",
+        None,
+        Some(json!({ "memory": "x".repeat(2001) })),
+    )
+    .await;
+    assert_eq!(
+        (status, body.contains("too_long")),
+        (StatusCode::BAD_REQUEST, true)
+    );
+
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uri = format!("/api/chats/{chat}/messages");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &uri,
+        None,
+        Some(json!({ "content": "I live in Plovdiv and I'm vegetarian" })),
+    )
+    .await;
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("remember about this person, a note they can see and edit: nothing yet")
+    );
+    let events = sse_events(&body);
+    let memory = events.iter().find(|(n, _)| n == "memory").unwrap();
+    assert_eq!(memory.1["memory"], "Lives in Plovdiv. Vegetarian.");
+    let done = events.iter().find(|(n, _)| n == "tool_done").unwrap();
+    assert_eq!(done.1["summary"], "remembered");
+
+    let (_, _, body) = call(&app, "GET", "/api/me/memory", None, None).await;
+    assert!(body.contains("Lives in Plovdiv"));
+    call(
+        &app,
+        "POST",
+        &uri,
+        None,
+        Some(json!({ "content": "Where should I eat tonight?" })),
+    )
+    .await;
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("<memory>\nLives in Plovdiv. Vegetarian.\n</memory>")
+    );
+
+    // The person edits it themselves, and clears it.
+    let (_, _, body) = call(
+        &app,
+        "PUT",
+        "/api/me/memory",
+        None,
+        Some(json!({ "memory": "  Lives in Sofia.  " })),
+    )
+    .await;
+    assert_eq!(body, r#"{"memory":"Lives in Sofia."}"#);
+    let (_, _, body) = call(
+        &app,
+        "PUT",
+        "/api/me/memory",
+        None,
+        Some(json!({ "memory": "" })),
+    )
+    .await;
+    assert_eq!(body, r#"{"memory":""}"#);
 }

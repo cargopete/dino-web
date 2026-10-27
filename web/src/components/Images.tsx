@@ -1,4 +1,5 @@
 /* eslint-disable @next/next/no-img-element -- files are served by the API with the session cookie, which next/image would not send */
+import { kindOf, type FileKind } from "@/lib/files";
 import { useI18n } from "@/lib/i18n";
 import type { FileRef, ImageRef } from "@/lib/types";
 import { IconDownload } from "./Icons";
@@ -47,31 +48,62 @@ export function GeneratedImage({ url, prompt }: { url: string; prompt?: string }
   );
 }
 
-const SLIDES = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+const TONE: Record<FileKind, string> = {
+  PDF: "bg-wash-green text-ok",
+  DOCX: "bg-wash-blue text-accent",
+  PPTX: "bg-wash-rust text-rust",
+};
+
+export function Badge({ kind, small }: { kind: FileKind; small?: boolean }) {
+  return (
+    <span
+      className={`grid shrink-0 place-items-center font-mono font-medium tracking-[0.04em] ${
+        small ? "h-7 w-10 rounded-[6px] text-[0.62rem]" : "size-10 rounded-[8px] text-[0.68rem]"
+      } ${TONE[kind]}`}
+      aria-hidden="true"
+    >
+      {kind}
+    </span>
+  );
+}
 
 // A document or deck a reply made: one tap downloads it under its title.
 export function FileCard({ file }: { file: FileRef }) {
   const { t } = useI18n();
-  const slides = file.media_type === SLIDES;
+  const kind = kindOf(file.media_type, file.name) ?? "DOCX";
   return (
     <a
       href={file.url}
       download={file.name}
       className="my-3 flex w-full max-w-sm items-center gap-3 rounded-[10px] border border-line bg-elev px-3.5 py-3 transition-colors hover:border-line-hi"
     >
-      <span
-        className={`grid size-10 shrink-0 place-items-center rounded-[8px] font-mono text-[0.68rem] font-medium tracking-[0.04em] ${
-          slides ? "bg-wash-rust text-rust" : "bg-wash-blue text-accent"
-        }`}
-        aria-hidden="true"
-      >
-        {slides ? "PPTX" : "DOCX"}
-      </span>
+      <Badge kind={kind} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm text-ink">{file.name}</span>
-        <span className="label text-faint">{slides ? t.presentation : t.wordDocument}</span>
+        <span className="label text-faint">{kind === "PPTX" ? t.presentation : kind === "PDF" ? t.pdfDocument : t.wordDocument}</span>
       </span>
       <IconDownload width={16} height={16} className="shrink-0 text-muted" />
     </a>
+  );
+}
+
+// The documents a person sent, compact and on their side of the thread.
+export function FileChips({ files }: { files: FileRef[] }) {
+  return (
+    <ul className="flex max-w-[85%] flex-wrap justify-end gap-2">
+      {files.map((f) => (
+        <li key={f.id} className="min-w-0">
+          <a
+            href={f.url}
+            download={f.name}
+            title={f.name}
+            className="flex max-w-[16rem] items-center gap-2 rounded-[8px] border border-line bg-elev py-1.5 pr-3 pl-1.5 text-sm text-ink transition-colors hover:border-line-hi"
+          >
+            <Badge kind={kindOf(f.media_type, f.name) ?? "DOCX"} small />
+            <span className="min-w-0 truncate">{f.name}</span>
+          </a>
+        </li>
+      ))}
+    </ul>
   );
 }

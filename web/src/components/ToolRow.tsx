@@ -25,6 +25,9 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "make_slides") {
     return { verb: running ? t.makingSlides : t.madeSlides, object: tool.input.title ?? "" };
   }
+  if (tool.name === "update_memory") {
+    return { verb: running ? t.remembering : t.remembered, object: "" };
+  }
   return { verb: running ? t.running(tool.name) : t.ran(tool.name), object: "" };
 }
 
@@ -37,7 +40,8 @@ export function ToolRow({ tool }: { tool: Tool }) {
     <div className="flex min-w-0 items-center gap-2.5 py-1 text-sm text-muted" title={tool.input.url ?? tool.input.query ?? tool.input.prompt}>
       <Glyph width={15} height={15} className="shrink-0 text-faint" />
       <span className="min-w-0 truncate">
-        {verb} {object && <span className="text-ink">{quoted ? `"${object}"` : object}</span>}
+        {verb}
+        {object && <> <span className="text-ink">{quoted ? `"${object}"` : object}</span></>}
         {tool.status === "running" && <span aria-hidden="true">...</span>}
       </span>
       <Status tool={tool} />

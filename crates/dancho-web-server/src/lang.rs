@@ -64,4 +64,11 @@ impl Lang {
             Self::Bg => format!("готово: {name}"),
         }
     }
+
+    pub fn remembered(self) -> String {
+        match self {
+            Self::En => "remembered".into(),
+            Self::Bg => "запомнено".into(),
+        }
+    }
 }

@@ -18,9 +18,10 @@ type Props = {
   me: Me;
   onSignOut: () => void;
   onDeleteAccount: () => void;
+  onMemory: () => void;
 };
 
-export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRename, onDelete, me, onSignOut, onDeleteAccount }: Props) {
+export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRename, onDelete, me, onSignOut, onDeleteAccount, onMemory }: Props) {
   const { t } = useI18n();
   return (
     <>
@@ -79,13 +80,15 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
             </ul>
           )}
         </nav>
-        <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} />
+        <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} onMemory={onMemory} />
       </aside>
     </>
   );
 }
 
-function Account({ me, onSignOut, onDeleteAccount }: { me: Me; onSignOut: () => void; onDeleteAccount: () => void }) {
+type AccountProps = { me: Me; onSignOut: () => void; onDeleteAccount: () => void; onMemory: () => void };
+
+function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
   const { t } = useI18n();
   const { used, limit, images_used, images_limit } = me.usage;
   return (
@@ -111,7 +114,10 @@ function Account({ me, onSignOut, onDeleteAccount }: { me: Me; onSignOut: () => 
           {t.imageUsage(images_used, images_limit)}
         </p>
       )}
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <button type="button" onClick={onMemory} aria-haspopup="dialog" className="label text-faint hover:text-ink">
+          {t.memory}
+        </button>
         {me.admin && (
           <Link href="/admin" className="label text-faint hover:text-ink">
             {t.admin}

@@ -16,6 +16,8 @@ use sqlx::SqlitePool;
 use crate::db;
 
 pub const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
+pub const MAX_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
+pub const PDF: &str = "application/pdf";
 const MAX_GENERATED_BYTES: usize = 20 * 1024 * 1024;
 const IMAGE_MODEL: &str = "qwen-image-3.0-pro";
 
@@ -166,6 +168,17 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// A PDF or a Word file, from the bytes. A `.docx` is a zip holding
+/// `word/document.xml`; other zips (`.xlsx`, `.pptx`) are not documents here.
+pub fn sniff_document(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"%PDF-") {
+        return Some(PDF);
+    }
+    let zip = bytes.starts_with(b"PK\x03\x04");
+    let word = bytes.windows(17).any(|w| w == b"word/document.xml");
+    (zip && word).then_some(crate::docs::DOCX)
+}
+
 pub fn data_url(media_type: &str, bytes: &[u8]) -> String {
     format!("data:{media_type};base64,{}", STANDARD.encode(bytes))
 }
@@ -264,5 +277,16 @@ mod tests {
         assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
         assert_eq!(sniff(b"<svg"), None);
         assert_eq!(sniff(b"GIF89a"), None);
+    }
+
+    #[test]
+    fn documents_are_pdfs_and_word_files_only() {
+        assert_eq!(sniff_document(b"%PDF-1.7 ..."), Some(PDF));
+        assert_eq!(
+            sniff_document(b"PK\x03\x04....word/document.xml...."),
+            Some(crate::docs::DOCX)
+        );
+        assert_eq!(sniff_document(b"PK\x03\x04....xl/workbook.xml...."), None);
+        assert_eq!(sniff_document(b"\xD0\xCF\x11\xE0 old .doc"), None);
     }
 }

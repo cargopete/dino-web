@@ -29,6 +29,8 @@ pub struct Config {
     pub public_url: Option<String>,
     /// The command that builds documents, e.g. `python3 deploy/docgen.py`.
     pub docgen: Option<String>,
+    /// The command that reads text out of PDFs and Word files.
+    pub extract: Option<String>,
 }
 
 impl Config {
@@ -114,6 +116,7 @@ impl Config {
                 .unwrap_or_default(),
             daily_images,
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
+            extract: non_empty("DANCHO_WEB_EXTRACT"),
             public_url: non_empty("DANCHO_WEB_PUBLIC_URL")
                 .map(|u| u.trim_end_matches('/').to_owned()),
         })

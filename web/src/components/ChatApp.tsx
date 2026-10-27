@@ -4,21 +4,26 @@ import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useModels } from "@/lib/models";
 import { useChats } from "@/lib/useChats";
-import type { ImageRef, Me } from "@/lib/types";
+import type { FileRef, ImageRef, Me } from "@/lib/types";
 import { Composer } from "./Composer";
 import { EmptyState } from "./EmptyState";
 import { IconMenu, IconPlus } from "./Icons";
 import { LangToggle } from "./LangToggle";
+import { MemoryPanel } from "./MemoryPanel";
 import { Sidebar } from "./Sidebar";
 import { Thread } from "./Thread";
 
 type Props = { me: Me; onUsage: () => void; onSignOut: () => void; onDeleteAccount: () => void };
 
 export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
-  const c = useChats(onUsage, me.usage.limit);
+  // Unknown until the panel first loads it; kept fresh by the stream's memory events.
+  const [memory, setMemory] = useState<string | null>(null);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const c = useChats(onUsage, me.usage.limit, setMemory);
   const models = useModels();
   const names = Object.fromEntries(models.list.map((m) => [m.key, m.name]));
-  const send = (text: string, images: ImageRef[] = []) => c.send(text, { model: models.current?.key, images });
+  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = []) =>
+    c.send(text, { model: models.current?.key, images, files });
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
   const found = c.chats.find((x) => x.id === c.activeId);
@@ -43,7 +48,9 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         me={me}
         onSignOut={onSignOut}
         onDeleteAccount={onDeleteAccount}
+        onMemory={close(() => setMemoryOpen(true))}
       />
+      {memoryOpen && <MemoryPanel memory={memory} onChange={setMemory} onClose={() => setMemoryOpen(false)} />}
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
           <button

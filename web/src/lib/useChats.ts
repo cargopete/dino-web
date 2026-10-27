@@ -4,11 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, sendMessage } from "./api";
 import { useI18n } from "./i18n";
 import { applyEvent, fromMessage, settle, type Turn } from "./thread";
-import type { ChatSummary, ImageRef } from "./types";
+import type { ChatSummary, FileRef, ImageRef } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
 export type ListError = { kind: "load" | "start" | "rename" | "delete"; detail: string };
-export type SendExtras = { model?: string; images?: ImageRef[] };
+export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[] };
 
 const readHash = () => (typeof window === "undefined" ? null : window.location.hash.slice(1) || null);
 
@@ -23,7 +23,7 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-export function useChats(onSettled?: () => void, limit = 0) {
+export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: string) => void) {
   const { lang, t } = useI18n();
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [listError, setListError] = useState<ListError | null>(null);
@@ -77,7 +77,7 @@ export function useChats(onSettled?: () => void, limit = 0) {
   }, [select]);
 
   const send = useCallback(
-    async (content: string, { model, images = [] }: SendExtras = {}) => {
+    async (content: string, { model, images = [], files = [] }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
         try {
@@ -102,7 +102,7 @@ export function useChats(onSettled?: () => void, limit = 0) {
         [chatId]: {
           turns: [
             ...(all[chatId]?.turns ?? []),
-            { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [], images },
+            { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [], images, files },
             { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true },
           ],
         },
@@ -112,8 +112,14 @@ export function useChats(onSettled?: () => void, limit = 0) {
       controllers.current.set(chatId, ctl);
       setStreaming((s) => ({ ...s, [chatId]: true }));
       try {
-        for await (const ev of sendMessage(chatId, { content, model, images: images.map((i) => i.id) }, lang, ctl.signal)) {
-          if (ev.event === "user") continue;
+        const outgoing = { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id) };
+        for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
+          if (ev.event === "user") {
+            const sent = ev.data;
+            patchTurn(chatId, userKey, (t) => ({ ...t, images: sent.images ?? t.images, files: sent.files ?? t.files }));
+            continue;
+          }
+          if (ev.event === "memory") onMemory?.(ev.data.memory);
           if (ev.event === "title") touch(chatId, { title: ev.data.title });
           else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
           patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
@@ -143,7 +149,7 @@ export function useChats(onSettled?: () => void, limit = 0) {
         onSettled?.();
       }
     },
-    [activeId, patchTurn, touch, lang, t, onSettled, limit],
+    [activeId, patchTurn, touch, lang, t, onSettled, limit, onMemory],
   );
 
   const stop = useCallback(() => {
