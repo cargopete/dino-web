@@ -6,7 +6,8 @@ import { useI18n } from "@/lib/i18n";
 import type { Feedback as Stored, Rating } from "@/lib/types";
 import { IconThumbDown, IconThumbUp } from "./Icons";
 
-export function Feedback({ messageId, initial }: { messageId: string; initial: Stored | null }) {
+// `ask` puts the question in words on the latest answer, where a rating is most likely.
+export function Feedback({ messageId, initial, ask }: { messageId: string; initial: Stored | null; ask?: boolean }) {
   const { t } = useI18n();
   const [rating, setRating] = useState<Rating | null>(initial?.rating ?? null);
   const [asking, setAsking] = useState(false);
@@ -42,16 +43,17 @@ export function Feedback({ messageId, initial }: { messageId: string; initial: S
           // Posting replaces, so a repeat click would drop a saved comment.
           if (!on) void save(value);
         }}
-        className={`grid size-7 place-items-center rounded-[6px] transition-colors ${on ? "text-accent" : "text-faint hover:text-muted"}`}
+        className={`grid size-10 place-items-center rounded-[6px] transition-colors ${on ? "text-accent" : "text-muted hover:text-ink"}`}
       >
-        <Glyph width={15} height={15} fill={on ? "currentColor" : "none"} fillOpacity={0.25} />
+        <Glyph width={19} height={19} fill={on ? "currentColor" : "none"} fillOpacity={0.25} />
       </button>
     );
   };
 
   return (
     <div className="mt-3 flex flex-col gap-2">
-      <div className="-ml-1.5 flex items-center gap-0.5">
+      <div className="-ml-2.5 flex items-center gap-0.5">
+        {ask && rating === null && <span className="label mr-1 ml-2.5 text-muted">{t.wasHelpful}</span>}
         {button(1)}
         {button(-1)}
         {note && <span className="label ml-2 text-faint">{note}</span>}

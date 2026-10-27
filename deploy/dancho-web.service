@@ -1,0 +1,15 @@
+[Unit]
+Description=dancho web API (tailnet :8795, fronted by Helsinki Caddy as api.dancho.online)
+After=network-online.target
+
+[Service]
+EnvironmentFile=/home/pepe/dancho-web/ops/secrets.env
+WorkingDirectory=/home/pepe/dancho-web
+ExecStart=/home/pepe/dancho-web/target/release/dancho-web-server
+Restart=on-failure
+RestartSec=5
+# The server waits up to 120 s for running replies to finish before it exits.
+TimeoutStopSec=150
+
+[Install]
+WantedBy=default.target

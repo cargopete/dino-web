@@ -14,6 +14,7 @@ export type Message = {
   model: string | null;
   images: ImageRef[];
   files?: FileRef[];
+  suggestions?: string[];
 };
 
 export type FileRef = { id: string; url: string; name: string; media_type: string };
@@ -30,7 +31,8 @@ export type Feedback = { rating: Rating; comment: string | null };
 
 export type ChatSummary = { id: string; title: string; updated_at: string };
 
-export type Chat = ChatSummary & { messages: Message[] };
+// `answering` is true while a reply is being written, perhaps from another tab.
+export type Chat = ChatSummary & { messages: Message[]; answering?: boolean };
 
 export type StreamEvent =
   | { event: "user"; data: Message }

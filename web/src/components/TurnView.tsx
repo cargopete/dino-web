@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { useI18n } from "@/lib/i18n";
-import type { Turn } from "@/lib/thread";
+import { type Turn, withoutSuggestions } from "@/lib/thread";
 import { Feedback } from "./Feedback";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
@@ -9,9 +9,15 @@ import { Sources } from "./Sources";
 import { Thinking } from "./Thinking";
 import { ToolRow } from "./ToolRow";
 
-type Props = { turn: Turn; names: Record<string, string> };
+type Props = {
+  turn: Turn;
+  names: Record<string, string>;
+  latest?: boolean;
+  // Absent while a reply is being written, so nothing can be sent twice.
+  onSend?: (text: string) => void;
+};
 
-export function TurnView({ turn, names }: Props) {
+export function TurnView({ turn, names, latest, onSend }: Props) {
   if (turn.role === "user") {
     const text = turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
     return (
@@ -26,10 +32,10 @@ export function TurnView({ turn, names }: Props) {
       </div>
     );
   }
-  return <AssistantTurn turn={turn} names={names} />;
+  return <AssistantTurn turn={turn} names={names} latest={latest} onSend={onSend} />;
 }
 
-function AssistantTurn({ turn, names }: Props) {
+function AssistantTurn({ turn, names, latest, onSend }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -41,7 +47,7 @@ function AssistantTurn({ turn, names }: Props) {
         {turn.model && <span className="label text-faint">{names[turn.model] ?? turn.model}</span>}
       </p>
       {turn.parts.map((p, i) => {
-        if (p.kind === "text") return <Markdown key={i} text={p.text} />;
+        if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? withoutSuggestions(p.text) : p.text} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;
         if (p.kind === "image") return <GeneratedImage key={p.id} url={p.url} prompt={p.prompt} />;
         if (p.kind === "file") return <FileCard key={p.id} file={p} />;
@@ -57,15 +63,43 @@ function AssistantTurn({ turn, names }: Props) {
         </div>
       )}
       {turn.stopped && <p className="label mt-3 text-muted">{t.stopped}</p>}
+      {turn.interrupted && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm">
+          <span className="text-ink">{t.interrupted}</span>
+          {onSend && turn.interrupted.retry && (
+            <button
+              type="button"
+              onClick={() => onSend(turn.interrupted!.retry)}
+              className="rounded-[6px] border border-line-hi px-3 py-1 text-ink transition hover:border-accent hover:text-accent"
+            >
+              {t.askAgain}
+            </button>
+          )}
+        </div>
+      )}
       <Sources sources={turn.sources} />
       {turn.messageId && !turn.streaming && (
         <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
-          <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} />
+          <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />
           {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
             <div className="mt-3">
               <SaveAsPdf turn={turn} article={article} />
             </div>
           )}
+        </div>
+      )}
+      {latest && onSend && !turn.streaming && !!turn.suggestions?.length && (
+        <div role="group" aria-label={t.suggested} className="mt-4 flex flex-wrap gap-2">
+          {turn.suggestions.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => onSend(s)}
+              className="rounded-full border border-line-hi px-3.5 py-1.5 text-sm text-ink transition hover:border-accent hover:text-accent"
+            >
+              {s}
+            </button>
+          ))}
         </div>
       )}
     </article>

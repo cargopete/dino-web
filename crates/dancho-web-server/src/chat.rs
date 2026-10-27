@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -30,6 +32,7 @@ use crate::images::ImageRef;
 use crate::images::Painter;
 use crate::images::Store;
 use crate::lang::Lang;
+use crate::reply_text;
 use crate::tools;
 use crate::tools::Tools;
 use crate::trace::Ending as TraceEnding;
@@ -37,10 +40,19 @@ use crate::trace::Recorder;
 use crate::trace::ToolTrace;
 
 const MAX_TOOL_ROUNDS: usize = 8;
-/// Older tool results are hollowed out before the history is saved, so a long
-/// chat does not carry every page it ever read.
-const KEEP_RECENT_RESULTS: usize = 4;
+/// Tool results are hollowed out before the history is saved: the answer that
+/// cited them stays, and a follow-up searches again. Keeping even four pages
+/// made a one-word "thanks" cost 34k input tokens.
+const KEEP_RECENT_RESULTS: usize = 0;
+const MAX_SEARCHES: usize = 6;
+const MAX_FETCHES: usize = 4;
 const DEFAULT_TITLE: &str = "New chat";
+const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const REPAIR_PROMPT: &str = "You correct lines of a Bulgarian answer that contain a word written in \
+     Latin or Chinese letters by mistake, such as \"Изbral\" for \"Избрал\" or \"锁定\" for \
+     \"запазиш\". Replace each such word with the correct Bulgarian word and change nothing else: \
+     keep names, brands, URLs, numbers and Markdown exactly. Reply with the corrected lines only, \
+     one per line, in the same order, with no commentary.";
 
 pub trait SessionFactory: Send + Sync {
     fn create(
@@ -68,6 +80,7 @@ pub struct Engine {
     pub extractor: Option<Arc<crate::docs::Extractor>>,
     pub daily_images: u32,
     busy: Arc<Mutex<HashSet<String>>>,
+    draining: Arc<AtomicBool>,
 }
 
 /// Held for the length of a reply, so one chat never runs two at once.
@@ -90,6 +103,8 @@ struct Draft {
     sources: Vec<Source>,
     images: Vec<ImageRef>,
     files: Vec<FileRef>,
+    searches: usize,
+    fetches: usize,
     recorder: Recorder,
 }
 
@@ -220,6 +235,7 @@ impl Engine {
             extractor: None,
             daily_images: u32::MAX,
             busy: Arc::default(),
+            draining: Arc::default(),
         }
     }
 
@@ -319,6 +335,26 @@ impl Engine {
         self
     }
 
+    /// From here on no reply starts; the ones running are left to finish.
+    pub fn drain(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    pub fn is_answering(&self, chat: &str) -> bool {
+        self.busy.lock().expect("busy set").contains(chat)
+    }
+
+    /// Resolves once no reply is running.
+    pub async fn idle(&self) {
+        while !self.busy.lock().expect("busy set").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
     pub fn claim(&self, chat: &str) -> Option<Busy> {
         let mut set = self.busy.lock().expect("busy set");
         set.insert(chat.to_owned()).then(|| Busy {
@@ -357,7 +393,7 @@ impl Engine {
 
         let mut session = match self.sessions.create(
             model,
-            system_prompt(lang, &db::memory(&self.pool, user).await?),
+            system_prompt(lang, model, &db::memory(&self.pool, user).await?),
             self.definitions(),
         ) {
             Ok(session) => session,
@@ -383,6 +419,8 @@ impl Engine {
             sources: Vec::new(),
             images: Vec::new(),
             files: Vec::new(),
+            searches: 0,
+            fetches: 0,
             recorder: Recorder::start(&session.profile().key),
         };
         let input = model_input(content, images, documents);
@@ -394,9 +432,13 @@ impl Engine {
             sources,
             images: drawn,
             files: made,
-            recorder,
+            mut recorder,
             ..
         } = draft;
+        let finished = matches!(ending, Ending::Finished);
+        let (text, suggestions) = self
+            .finish_text(&text, &sources, lang, model, finished, &mut recorder)
+            .await;
         let trace = match &ending {
             Ending::Finished => recorder.finish(TraceEnding::Finished, None),
             Ending::Cancelled => recorder.finish(TraceEnding::Stopped, None),
@@ -412,7 +454,7 @@ impl Engine {
             || matches!(ending, Ending::Finished)
         {
             let reply = self
-                .store_reply(&chat.id, &text, &sources, model, drawn, made)
+                .store_reply(&chat.id, (&text, &sources, suggestions), model, drawn, made)
                 .await?;
             db::save_trace(&self.pool, &asked_id, Some(&reply.id), &trace).await?;
             if chat.title == DEFAULT_TITLE {
@@ -435,6 +477,95 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// The stored text: suggestions taken off, stray scripts fixed, citations linked.
+    async fn finish_text(
+        &self,
+        text: &str,
+        sources: &[Source],
+        lang: Lang,
+        model: &str,
+        finished: bool,
+        recorder: &mut Recorder,
+    ) -> (String, Vec<String>) {
+        let (text, suggestions) = reply_text::split_suggestions(text);
+        let text = if lang == Lang::Bg && finished {
+            self.repair_script(model, text, recorder).await
+        } else {
+            text
+        };
+        (reply_text::link_citations(&text, sources), suggestions)
+    }
+
+    /// Rewrites the lines of a Bulgarian reply that hold words in another
+    /// script. Anything short of a clean, line-for-line answer leaves it as it was.
+    async fn repair_script(&self, model: &str, text: String, recorder: &mut Recorder) -> String {
+        let words = reply_text::foreign_words(&text);
+        if words.is_empty() {
+            return text;
+        }
+        let lines = reply_text::lines_with(&text, &words);
+        let ask = format!(
+            "Words to fix: {}\n\nLines:\n{}",
+            words.join(", "),
+            lines.join("\n")
+        );
+        let fixed =
+            match tokio::time::timeout(REPAIR_TIMEOUT, self.rewrite(model, ask, recorder)).await {
+                Ok(Ok(fixed)) => fixed,
+                Ok(Err(error)) => {
+                    recorder.note(format!("script repair failed: {error}"));
+                    return text;
+                }
+                Err(_) => {
+                    recorder.note("script repair timed out");
+                    return text;
+                }
+            };
+        let fixed: Vec<&str> = fixed.lines().filter(|l| !l.trim().is_empty()).collect();
+        if fixed.len() != lines.len()
+            || fixed
+                .iter()
+                .any(|l| !reply_text::foreign_words(l).is_empty())
+        {
+            recorder.note(format!("script repair rejected for: {}", words.join(", ")));
+            return text;
+        }
+        let mut repaired = text.clone();
+        for (old, new) in lines.iter().zip(fixed) {
+            repaired = repaired.replace(old, new);
+        }
+        recorder.note(format!(
+            "rewrote words in another script: {}",
+            words.join(", ")
+        ));
+        repaired
+    }
+
+    async fn rewrite(
+        &self,
+        model: &str,
+        ask: String,
+        recorder: &mut Recorder,
+    ) -> Result<String, String> {
+        let mut session = self
+            .sessions
+            .create(model, REPAIR_PROMPT.into(), Vec::new())
+            .map_err(|e| e.to_string())?;
+        let mut stream = session
+            .next(TurnInput::User { content: ask })
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut out = String::new();
+        while let Some(event) = stream.next().await {
+            match event.map_err(|e| e.to_string())? {
+                ModelEvent::TextDelta { text } => out.push_str(&text),
+                ModelEvent::Usage { usage } => recorder.usage(&usage),
+                _ => {}
+            }
+        }
+        Ok(out)
     }
 
     /// Puts the chat's saved history into a new session. Every offered model
@@ -482,14 +613,15 @@ impl Engine {
     async fn store_reply(
         &self,
         chat: &str,
-        text: &str,
-        sources: &[Source],
+        (text, sources, suggestions): (&str, &[Source], Vec<String>),
         model: &str,
         drawn: Vec<ImageRef>,
         made: Vec<FileRef>,
     ) -> anyhow::Result<Message> {
         let mut reply =
             db::add_message(&self.pool, chat, "assistant", text, sources, Some(model)).await?;
+        db::set_suggestions(&self.pool, &reply.id, &suggestions).await?;
+        reply.suggestions = suggestions;
         let mut linked = drawn.clone();
         linked.extend(made.iter().map(|f| ImageRef {
             id: f.id.clone(),
@@ -527,13 +659,26 @@ impl Engine {
             };
             let mut calls: Vec<ToolCall> = Vec::new();
             let mut stop = None;
+            // Text from before a tool call and the answer after it are separate paragraphs.
+            let mut needs_break = !draft.text.is_empty();
             while let Some(event) = stream.next().await {
                 let event = match event {
                     Ok(event) => event,
                     Err(error) => return Ending::Failed(error.to_string()),
                 };
                 let sent = match event {
-                    ModelEvent::TextDelta { text: delta } => {
+                    ModelEvent::TextDelta { text: mut delta } => {
+                        if needs_break && !delta.trim().is_empty() {
+                            needs_break = false;
+                            let gap = if draft.text.ends_with("\n\n") {
+                                ""
+                            } else if draft.text.ends_with('\n') {
+                                "\n"
+                            } else {
+                                "\n\n"
+                            };
+                            delta.insert_str(0, gap);
+                        }
                         draft.text.push_str(&delta);
                         tx.send(Event::Text { text: delta }).await
                     }
@@ -596,20 +741,19 @@ impl Engine {
             };
             tx.send(started).await.ok()?;
         }
+        let refused = over_allowance(calls, draft);
         let (user, chat) = (draft.user.as_str(), draft.chat.as_str());
         let drawn: Vec<String> = draft.images.iter().map(|i| i.id.clone()).collect();
-        let outcomes = join_all(calls.iter().map(|call| {
+        let outcomes = join_all(calls.iter().zip(&refused).map(|(call, &refused)| {
             let drawn = &drawn;
             async move {
                 let started = Instant::now();
-                let outcome = if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
-                    Outcome::Image(self.image_tool(call, user, chat, drawn).await)
-                } else if call.name == UPDATE_MEMORY {
-                    Outcome::Memory(self.memory_tool(call, user).await)
-                } else if matches!(call.name.as_str(), MAKE_DOCUMENT | MAKE_SLIDES) {
-                    Outcome::File(self.document_tool(call, user, chat, drawn).await)
+                let outcome = if refused {
+                    Outcome::Tool(tools::Raw::Failed(
+                        "no more of these for this reply; answer with what you have".into(),
+                    ))
                 } else {
-                    Outcome::Tool(self.tools.run(call, lang).await)
+                    self.run_one(call, user, chat, drawn, lang).await
                 };
                 (outcome, started.elapsed())
             }
@@ -686,6 +830,25 @@ impl Engine {
             });
         }
         Some(results)
+    }
+
+    async fn run_one(
+        &self,
+        call: &ToolCall,
+        user: &str,
+        chat: &str,
+        drawn: &[String],
+        lang: Lang,
+    ) -> Outcome {
+        if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
+            Outcome::Image(self.image_tool(call, user, chat, drawn).await)
+        } else if call.name == UPDATE_MEMORY {
+            Outcome::Memory(self.memory_tool(call, user).await)
+        } else if matches!(call.name.as_str(), MAKE_DOCUMENT | MAKE_SLIDES) {
+            Outcome::File(self.document_tool(call, user, chat, drawn).await)
+        } else {
+            Outcome::Tool(self.tools.run(call, lang).await)
+        }
     }
 
     /// Draws or edits one picture, stores it, and spends one from the allowance.
@@ -909,6 +1072,24 @@ fn model_input(content: &str, images: &[Attachment], documents: &[DocumentIn]) -
     }
 }
 
+/// Which calls go past the reply's searches and page reads, counting them.
+fn over_allowance(calls: &[ToolCall], draft: &mut Draft) -> Vec<bool> {
+    calls
+        .iter()
+        .map(|call| match call.name.as_str() {
+            tools::SEARCH => {
+                draft.searches += 1;
+                draft.searches > MAX_SEARCHES
+            }
+            tools::FETCH => {
+                draft.fetches += 1;
+                draft.fetches > MAX_FETCHES
+            }
+            _ => false,
+        })
+        .collect()
+}
+
 enum Outcome {
     Tool(tools::Raw),
     Image(Result<(ImageRef, String), String>),
@@ -1056,7 +1237,7 @@ fn image_done(
     }
 }
 
-fn system_prompt(lang: Lang, memory: &str) -> String {
+fn system_prompt(lang: Lang, model: &str, memory: &str) -> String {
     let today = time::OffsetDateTime::now_utc().date();
     let known = if memory.trim().is_empty() {
         "nothing yet".to_owned()
@@ -1064,21 +1245,36 @@ fn system_prompt(lang: Lang, memory: &str) -> String {
         format!("\n<memory>\n{}\n</memory>", memory.trim())
     };
     format!(
-        "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions. \
+        "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions, \
+         made by Petko for his family. This reply is written by the model {model}. If asked how \
+         you compare with other assistants, say plainly what you are and do not praise yourself \
+         or make claims about other products that you have not checked. \
          Today's date is {today} (UTC).\n\n\
          Use web_search whenever the answer could depend on current or checkable information: \
          news, prices, opening hours, schedules, people, products, laws, sports, weather, or \
          anything after your training. Search again with a better query if the first results \
          are weak. Use web_fetch to read a page when the snippets are not enough or the user \
-         gives a link. Do not search for things you can answer reliably from general knowledge.\n\n\
+         gives a link. Do not search for things you can answer reliably from general knowledge. \
+         Make independent searches together in one step rather than one after another; a reply \
+         may search at most six times.\n\n\
+         Prices, dates, timetables and availability are always searched for, in follow-up \
+         questions too: never carry them over from memory or from an earlier answer as if \
+         checked. When a plan or budget rests on figures you could not check, say which. A \
+         table described as ranked or sorted must be in that order, totals must agree with \
+         their parts and with each other, and a cell that would say only \"low price\" gets \
+         the price or is left out.\n\n\
          When you use search results or a page you read, cite them inline as Markdown links \
          with their numbers, like [1](https://example.com), right after the claim they \
          support. A page you read has a number too: it is at the start of the page's text. \
          Never invent a source or a number.\n\n\
          {}\n\n\
-         Use Markdown where it helps: short \
-         paragraphs, lists for steps or options, tables for comparisons. Be concise unless \
-         the user asks for depth.\n\n\
+         People read this on a phone. Answer the question first, in a few short paragraphs \
+         or a list; use at most one table unless asked for more, and few emoji or none. \
+         Be concise unless the user asks for depth.\n\n\
+         When you need something from the person to go further, or there are obvious next \
+         steps, end the reply with one line listing two to four short replies they could tap, \
+         in their language, like <suggestions>Only there | Return trip | Any airport</suggestions>. \
+         Each is what the person would say, at most a few words. Leave it out otherwise.\n\n\
          What you remember about this person, a note they can see and edit: {known}\n\
          When they tell you something lasting about themselves that would help later (where \
          they live, family, diet, interests, how they like answers), call update_memory with \

@@ -87,7 +87,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} names={names} />
+          <Thread turns={turns} names={names} busy={c.busy} onSend={(text) => void send(text)} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : (

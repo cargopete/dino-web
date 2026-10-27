@@ -24,7 +24,22 @@ export type Turn = {
   // The stored message, once there is one: feedback needs it.
   messageId?: string;
   feedback?: Feedback | null;
+  suggestions?: string[];
+  // Stands in for a reply that never arrived; `retry` is the question to send again.
+  interrupted?: { retry: string };
 };
+
+const TAG = "<suggestions>";
+
+// The suggestions block streams in as text; it is shown as buttons once the reply is done.
+export function withoutSuggestions(text: string): string {
+  const at = text.lastIndexOf("<");
+  if (at < 0) return text;
+  const tail = text.slice(at);
+  const full = text.indexOf(TAG);
+  if (full >= 0) return text.slice(0, full).trimEnd();
+  return TAG.startsWith(tail) ? text.slice(0, at).trimEnd() : text;
+}
 
 const imageParts = (images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));
 const fileParts = (files: FileRef[]): Part[] => files.map((f) => ({ kind: "file", ...f }));
@@ -42,7 +57,16 @@ export function fromMessage(m: Message): Turn {
     model: m.model ?? null,
     messageId: m.id,
     feedback: m.feedback ?? null,
+    suggestions: m.suggestions ?? [],
   };
+}
+
+// A question at the end of a chat with no reply and none being written was cut off.
+export function withInterruption(turns: Turn[], answering: boolean, key: string): Turn[] {
+  const last = turns.at(-1);
+  if (!last || last.role !== "user" || answering) return turns;
+  const interrupted = { retry: textOf(last) };
+  return [...turns, { key, role: "assistant", parts: [], sources: [], interrupted }];
 }
 
 export function textOf(turn: Turn): string {
@@ -104,6 +128,7 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
         streaming: false,
         messageId: final.id,
         feedback: final.feedback ?? null,
+        suggestions: final.suggestions ?? [],
       };
     }
     case "error":

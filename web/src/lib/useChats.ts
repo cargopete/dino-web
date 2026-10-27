@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, sendMessage } from "./api";
 import { useI18n } from "./i18n";
-import { applyEvent, fromMessage, settle, type Turn } from "./thread";
+import { applyEvent, fromMessage, settle, withInterruption, type Turn } from "./thread";
 import type { ChatSummary, FileRef, ImageRef } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
@@ -52,7 +52,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const load = useCallback(async (id: string) => {
     try {
       const chat = await api.getChat(id);
-      setThreads((all) => ({ ...all, [id]: { turns: chat.messages.map(fromMessage) } }));
+      const turns = withInterruption(chat.messages.map(fromMessage), !!chat.answering, `x-${id}`);
+      setThreads((all) => ({ ...all, [id]: { turns } }));
     } catch (e) {
       setThreads((all) => ({ ...all, [id]: { turns: [], error: (e as Error).message } }));
     }
@@ -101,7 +102,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         ...all,
         [chatId]: {
           turns: [
-            ...(all[chatId]?.turns ?? []),
+            ...(all[chatId]?.turns ?? []).filter((t) => !t.interrupted),
             { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [], images, files },
             { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true },
           ],

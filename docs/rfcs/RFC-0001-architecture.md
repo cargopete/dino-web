@@ -42,7 +42,7 @@ All bodies are JSON. Times are RFC 3339 strings. IDs are UUIDv7 strings.
 |---|---|---|---|
 | GET | `/api/chats` | | `[{ id, title, updated_at }]`, newest first |
 | POST | `/api/chats` | `{}` | `{ id, title, updated_at }` |
-| GET | `/api/chats/{id}` | | `{ id, title, updated_at, messages: [Message] }` |
+| GET | `/api/chats/{id}` | | `{ id, title, updated_at, messages: [Message], answering }` |
 | PATCH | `/api/chats/{id}` | `{ title }` | `{ id, title, updated_at }` |
 | DELETE | `/api/chats/{id}` | | 204 |
 | POST | `/api/chats/{id}/messages` | `{ content, lang? }` | `text/event-stream`, below |
@@ -50,7 +50,14 @@ All bodies are JSON. Times are RFC 3339 strings. IDs are UUIDv7 strings.
 
 `Message`: `{ id, role: "user" | "assistant", content, sources: [Source], created_at }`.
 `Source`: `{ title, url, snippet }`. `content` is Markdown; citations appear as
-`[n](url)` links.
+`[n](url)` links, and a bare `[n]` from the model is linked before it is stored.
+An assistant `Message` also has `suggestions: [string]`, up to four short replies
+the person can tap, taken off a trailing `<suggestions>a | b</suggestions>` line.
+
+`answering` is true while a reply in that chat is being written. A chat that
+ends in a question, with `answering` false, lost its reply (the server stopped
+mid-answer); the browser offers to ask again. While the server is stopping,
+`POST .../messages` answers 503 with code `restarting`.
 
 Errors are `{ error: string }` with a 4xx or 5xx status.
 
