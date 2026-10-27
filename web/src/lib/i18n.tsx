@@ -116,6 +116,7 @@ const en = {
   editedImage: "Edited the image",
   generatedImage: "Generated image",
   download: "Download",
+  saveAsPdf: "Save as PDF",
   imageUsage: (used: number, limit: number) => `${used} of ${limit} images today`,
 };
 
@@ -233,6 +234,7 @@ const bg: Strings = {
   editedImage: "Редактирах изображението",
   generatedImage: "Генерирано изображение",
   download: "Изтегли",
+  saveAsPdf: "Запази като PDF",
   imageUsage: (used: number, limit: number) => `${used} от ${limit} изображения днес`,
 };
 

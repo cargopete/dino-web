@@ -1,0 +1,7 @@
+[Unit]
+Description=dancho web: nightly copy of the database and images to Helsinki
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/pepe/dancho-web/deploy/backup.sh

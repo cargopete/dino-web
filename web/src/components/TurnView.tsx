@@ -1,8 +1,10 @@
+import { useRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
 import { Feedback } from "./Feedback";
 import { GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
+import { SaveAsPdf } from "./SaveAsPdf";
 import { Sources } from "./Sources";
 import { Thinking } from "./Thinking";
 import { ToolRow } from "./ToolRow";
@@ -28,10 +30,11 @@ export function TurnView({ turn, names }: Props) {
 
 function AssistantTurn({ turn, names }: Props) {
   const { t } = useI18n();
+  const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
   const waiting = turn.streaming && (!last || last.kind !== "text");
   return (
-    <article className="turn min-w-0">
+    <article ref={article} className="turn min-w-0">
       <p className="mb-2 flex items-baseline gap-3">
         <span className="kicker">dancho</span>
         {turn.model && <span className="label text-faint">{names[turn.model] ?? turn.model}</span>}
@@ -53,7 +56,16 @@ function AssistantTurn({ turn, names }: Props) {
       )}
       {turn.stopped && <p className="label mt-3 text-muted">{t.stopped}</p>}
       <Sources sources={turn.sources} />
-      {turn.messageId && !turn.streaming && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} />}
+      {turn.messageId && !turn.streaming && (
+        <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
+          <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} />
+          {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
+            <div className="mt-3">
+              <SaveAsPdf turn={turn} article={article} />
+            </div>
+          )}
+        </div>
+      )}
     </article>
   );
 }
