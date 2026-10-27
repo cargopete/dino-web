@@ -5,11 +5,10 @@ import { useI18n } from "@/lib/i18n";
 import type { Model } from "@/lib/types";
 import { IconCheck, IconChevron } from "./Icons";
 
-type Props = { models: Model[]; current: Model; needsVision: boolean; onPick: (key: string) => void; label?: string; alignEnd?: boolean };
+type Props = { models: Model[]; current: Model; needsVision: boolean; onPick: (key: string) => void };
 
-export function ModelPicker({ models, current, needsVision, onPick, label, alignEnd }: Props) {
+export function ModelPicker({ models, current, needsVision, onPick }: Props) {
   const { t } = useI18n();
-  const name = label ?? t.model;
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
@@ -34,7 +33,7 @@ export function ModelPicker({ models, current, needsVision, onPick, label, align
         onClick={() => setOpen(!open)}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`${name}: ${current.name}`}
+        aria-label={`${t.model}: ${current.name}`}
         className="flex h-8 max-w-full min-w-0 items-center gap-1 rounded-[6px] px-2 text-muted transition-colors hover:bg-inset hover:text-ink"
       >
         <span className="label min-w-0 truncate">{current.name}</span>
@@ -43,8 +42,8 @@ export function ModelPicker({ models, current, needsVision, onPick, label, align
       {open && (
         <div
           role="menu"
-          aria-label={name}
-          className={`absolute bottom-full ${alignEnd ? "right-0" : "left-0"} z-20 mb-2 w-60 max-w-[calc(100vw-2rem)] rounded-[10px] border border-line-hi bg-elev p-1 shadow-lg shadow-black/20`}
+          aria-label={t.model}
+          className="absolute bottom-full left-0 z-20 mb-2 w-60 max-w-[calc(100vw-2rem)] rounded-[10px] border border-line-hi bg-elev p-1 shadow-lg shadow-black/20"
         >
           {models.map((m) => {
             const blocked = needsVision && !m.vision;

@@ -41,7 +41,6 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/messages/{id}/feedback", post(feedback))
         .route("/api/models", get(models))
-        .route("/api/compare", post(compare))
         .route(
             "/api/uploads",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(
@@ -291,111 +290,12 @@ async fn send_message(
         documents,
     };
     tokio::spawn(engine.reply(ask, tx, busy));
-    Ok(events(rx))
-}
-
-fn events(
-    rx: mpsc::Receiver<crate::chat::Event>,
-) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
     let stream = ReceiverStream::new(rx).map(|event| {
         Ok(sse::Event::default()
             .event(event.name())
             .data(event.data().to_string()))
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
-}
-
-#[derive(Deserialize)]
-struct CompareBody {
-    #[serde(default)]
-    content: String,
-    models: Vec<String>,
-    #[serde(default)]
-    lang: Lang,
-    #[serde(default)]
-    images: Vec<String>,
-    #[serde(default)]
-    files: Vec<String>,
-}
-
-async fn compare(
-    State(engine): State<Engine>,
-    CurrentUser(user): CurrentUser,
-    Json(body): Json<CompareBody>,
-) -> ApiResult<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>> {
-    let content = body.content.trim().to_owned();
-    if content.is_empty() && body.images.is_empty() && body.files.is_empty() {
-        return Err(ApiError::bad_request("the message is empty"));
-    }
-    if content.chars().count() > MAX_MESSAGE_CHARS {
-        return Err(ApiError::bad_request(format!(
-            "a message is at most {MAX_MESSAGE_CHARS} characters"
-        )));
-    }
-    let [first, second] = <[String; 2]>::try_from(body.models)
-        .map_err(|_| ApiError::bad_request("compare exactly two models"))?;
-    for model in [&first, &second] {
-        if !crate::models::is_offered(model) {
-            return Err(ApiError::coded(
-                StatusCode::BAD_REQUEST,
-                "unknown_model",
-                format!("{model} is not offered"),
-            ));
-        }
-        if !body.images.is_empty() && !crate::models::can_see(model) {
-            return Err(ApiError::coded(
-                StatusCode::BAD_REQUEST,
-                "model_cannot_see",
-                format!("{model} cannot read photos"),
-            ));
-        }
-    }
-    if first == second {
-        return Err(ApiError::coded(
-            StatusCode::BAD_REQUEST,
-            "same_model",
-            "pick two different models",
-        ));
-    }
-    if body.images.len() > MAX_IMAGES || body.files.len() > MAX_DOCUMENTS {
-        return Err(ApiError::bad_request("too many attachments"));
-    }
-    let images = attachments(&engine, &user, &body.images).await?;
-    let documents = documents(&engine, &user, &body.files).await?;
-    if !auth::consented(&engine, &user).await? {
-        return Err(ApiError::coded(
-            StatusCode::FORBIDDEN,
-            "consent_required",
-            "accept the privacy notice first",
-        ));
-    }
-    // Both answers are paid for before anything is made, so a refusal leaves no chat.
-    if !auth::take_messages(&engine.pool, &user, engine.daily_limit, 2).await? {
-        return Err(ApiError::coded(
-            StatusCode::TOO_MANY_REQUESTS,
-            "daily_limit",
-            format!(
-                "a comparison needs two of today's {} messages",
-                engine.daily_limit
-            ),
-        ));
-    }
-    let chat = db::create_chat(&engine.pool, &user).await?;
-    let busy = engine
-        .claim(&chat.id)
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "this chat is already answering"))?;
-    let (tx, rx) = mpsc::channel(128);
-    let ask = Ask {
-        user,
-        chat,
-        content,
-        lang: body.lang,
-        model: first,
-        images,
-        documents,
-    };
-    tokio::spawn(engine.compare(ask, second, tx, busy));
-    Ok(events(rx))
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 #[derive(Deserialize)]

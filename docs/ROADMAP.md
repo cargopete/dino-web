@@ -39,8 +39,8 @@ What the plan offers, checked 2026-10-27 against
   kept by the model through `update_memory` and editable in the Memory panel.
 - Read aloud with the device's own voices (no server speech: the plan's TTS
   model refused every documented request shape on 2026-10-27).
-- Compare (RFC-0005): one question to two models at once, side by side, in its
-  own chat; traces are now keyed per answer (migration 0006).
+- Compare two models side by side was built and then removed (2026-10-27);
+  migration 0006, which keys traces per answer, stays.
 
 ## Was "Now" (RFC-0003), all done
 
@@ -77,7 +77,6 @@ What the plan offers, checked 2026-10-27 against
 
 11. **Eval replay.** Take every thumbs-down question from the export and run it
     against each model; compare answers side by side in the admin view.
-12. **Model comparison mode.** Send one question to two models and show both.
 13. **Files in.** PDFs and documents attached to a message, read by the model.
 14. **Memory.** A short note per person that dancho keeps and they can see and
     edit (their city, their language, what they cook).

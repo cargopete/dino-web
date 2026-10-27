@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, CompareEvent, Feedback, FileRef, Me, Model, PlanUsage, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -72,21 +72,16 @@ export const api = {
 
 export type Outgoing = { content: string; model?: string; images?: string[]; files?: string[] };
 
-export function sendMessage(id: string, { content, model, images, files }: Outgoing, lang: Lang, signal: AbortSignal) {
-  const body = { content, lang, model, images: images?.length ? images : undefined, files: files?.length ? files : undefined };
-  return events<StreamEvent>(`/chats/${id}/messages`, body, signal);
-}
-
-export function compare(models: [string, string], { content, images, files }: Outgoing, lang: Lang, signal: AbortSignal) {
-  const body = { content, lang, models, images: images?.length ? images : undefined, files: files?.length ? files : undefined };
-  return events<CompareEvent>("/compare", body, signal);
-}
-
-async function* events<E>(path: string, body: unknown, signal: AbortSignal): AsyncGenerator<E> {
-  const res = await fetch(`${BASE}/api${path}`, {
+export async function* sendMessage(
+  id: string,
+  { content, model, images, files }: Outgoing,
+  lang: Lang,
+  signal: AbortSignal,
+): AsyncGenerator<StreamEvent> {
+  const res = await fetch(`${BASE}/api/chats/${id}/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ content, lang, model, images: images?.length ? images : undefined, files: files?.length ? files : undefined }),
     credentials: "include",
     signal,
   });
@@ -98,6 +93,7 @@ async function* events<E>(path: string, body: unknown, signal: AbortSignal): Asy
     } catch {
       continue;
     }
-    yield { event: raw.event, data } as E;
+    yield { event: raw.event, data } as StreamEvent;
   }
 }
+

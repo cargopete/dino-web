@@ -93,53 +93,6 @@ struct Draft {
     recorder: Recorder,
 }
 
-/// Where an answer's events go: to the browser as they are, or tagged with
-/// the lane of a comparison.
-#[derive(Clone)]
-pub struct Out {
-    tx: mpsc::Sender<Event>,
-    lane: Option<u8>,
-}
-
-impl Out {
-    pub fn new(tx: mpsc::Sender<Event>) -> Self {
-        Self { tx, lane: None }
-    }
-
-    fn lane(&self, lane: u8) -> Self {
-        Self {
-            tx: self.tx.clone(),
-            lane: Some(lane),
-        }
-    }
-
-    /// `Err` when the browser has gone; nothing else is worth carrying back.
-    async fn send(&self, event: Event) -> Result<(), Gone> {
-        let event = match self.lane {
-            Some(lane) => Event::Lane {
-                lane,
-                event: Box::new(event),
-            },
-            None => event,
-        };
-        self.tx.send(event).await.map_err(|_| Gone)
-    }
-}
-
-#[derive(Debug)]
-pub struct Gone;
-
-/// Who asked what, of which model, for one answer.
-struct Answer<'a> {
-    user: &'a str,
-    chat: &'a str,
-    question: &'a str,
-    model: &'a str,
-    lang: Lang,
-    /// A comparison answers fresh, and keeps no history for later.
-    history: bool,
-}
-
 /// A photo sent with a message, already checked and read from disk.
 pub struct Attachment {
     pub image: ImageRef,
@@ -215,14 +168,6 @@ pub enum Event {
     Error {
         message: String,
     },
-    /// An event from one of a comparison's two answers.
-    Lane {
-        lane: u8,
-        event: Box<Event>,
-    },
-    Compared {
-        chat_id: String,
-    },
 }
 
 impl Event {
@@ -240,19 +185,10 @@ impl Event {
             Self::Memory { .. } => "memory",
             Self::Done(_) => "done",
             Self::Error { .. } => "error",
-            Self::Lane { event, .. } => event.name(),
-            Self::Compared { .. } => "compared",
         }
     }
 
     pub fn data(&self) -> Value {
-        if let Self::Lane { lane, event } = self {
-            let mut data = event.data();
-            if let Value::Object(fields) = &mut data {
-                fields.insert("lane".into(), json!(lane));
-            }
-            return data;
-        }
         serde_json::to_value(self)
             .ok()
             .and_then(|mut value| value.get_mut("data").map(Value::take))
@@ -403,118 +339,55 @@ impl Engine {
     }
 
     async fn reply_inner(&self, ask: &Ask, tx: &mpsc::Sender<Event>) -> anyhow::Result<()> {
-        let out = Out::new(tx.clone());
-        let asked = self
-            .store_question(&ask.chat.id, &ask.content, &ask.images, &ask.documents)
-            .await?;
-        let question = asked.id.clone();
-        let _ = out.send(Event::User(asked)).await;
-        if ask.chat.title == DEFAULT_TITLE {
-            let title = title_from(&ask.content);
-            db::rename_chat(&self.pool, &ask.user, &ask.chat.id, &title).await?;
-            let _ = out.send(Event::Title { title }).await;
-        }
-        let input = model_input(&ask.content, &ask.images, &ask.documents);
-        let answer = Answer {
-            user: &ask.user,
-            chat: &ask.chat.id,
-            question: &question,
-            model: &ask.model,
-            lang: ask.lang,
-            history: true,
-        };
-        self.answer(&answer, input, &out).await?;
-        Ok(())
-    }
-
-    /// One question to two models at once, in its own chat, without history.
-    pub async fn compare(self, ask: Ask, second: String, tx: mpsc::Sender<Event>, _busy: Busy) {
-        if let Err(error) = self.compare_inner(&ask, &second, &tx).await {
-            tracing::error!(chat = %ask.chat.id, "comparison failed: {error:#}");
-            let _ = tx
-                .send(Event::Error {
-                    message: "the comparison could not be saved".into(),
-                })
-                .await;
-        }
-    }
-
-    async fn compare_inner(
-        &self,
-        ask: &Ask,
-        second: &str,
-        tx: &mpsc::Sender<Event>,
-    ) -> anyhow::Result<()> {
-        let out = Out::new(tx.clone());
-        let asked = self
-            .store_question(&ask.chat.id, &ask.content, &ask.images, &ask.documents)
-            .await?;
-        let question = asked.id.clone();
-        let _ = out.send(Event::User(asked)).await;
-        let title = title_from(&ask.content);
-        db::rename_chat(&self.pool, &ask.user, &ask.chat.id, &title).await?;
-        let _ = out.send(Event::Title { title }).await;
-
-        let input = model_input(&ask.content, &ask.images, &ask.documents);
-        let models = [ask.model.as_str(), second];
-        let answers = models.map(|model| Answer {
-            user: &ask.user,
-            chat: &ask.chat.id,
-            question: &question,
+        let Ask {
+            user,
+            chat,
+            content,
+            lang,
             model,
-            lang: ask.lang,
-            history: false,
-        });
-        let lanes = [out.lane(0), out.lane(1)];
-        let (first, other) = tokio::join!(
-            self.answer(&answers[0], input.clone(), &lanes[0]),
-            self.answer(&answers[1], input, &lanes[1]),
-        );
-        first?;
-        other?;
-        let _ = out
-            .send(Event::Compared {
-                chat_id: ask.chat.id.clone(),
-            })
-            .await;
-        Ok(())
-    }
+            images,
+            documents,
+        } = ask;
+        let lang = *lang;
+        let asked = self
+            .store_question(&chat.id, content, images, documents)
+            .await?;
+        let asked_id = asked.id.clone();
+        let _ = tx.send(Event::User(asked)).await;
 
-    /// Everything one reply needs: a session, the turns, the stored message and
-    /// its trace. Whether anything was stored as a message.
-    async fn answer(&self, a: &Answer<'_>, input: TurnInput, out: &Out) -> anyhow::Result<bool> {
         let mut session = match self.sessions.create(
-            a.model,
-            system_prompt(a.lang, &db::memory(&self.pool, a.user).await?),
+            model,
+            system_prompt(lang, &db::memory(&self.pool, user).await?),
             self.definitions(),
         ) {
             Ok(session) => session,
             Err(error) => {
                 let trace =
-                    Recorder::start(a.model).finish(TraceEnding::Failed, Some(error.to_string()));
-                db::save_trace(&self.pool, a.question, None, &trace).await?;
-                let _ = out
+                    Recorder::start("").finish(TraceEnding::Failed, Some(error.to_string()));
+                db::save_trace(&self.pool, &asked_id, None, &trace).await?;
+                let _ = tx
                     .send(Event::Error {
                         message: error.to_string(),
                     })
                     .await;
-                return Ok(false);
+                return Ok(());
             }
         };
-        if a.history {
-            self.restore(session.as_mut(), a.chat).await?;
-        }
+
+        self.restore(session.as_mut(), &chat.id).await?;
+
         let mut draft = Draft {
-            user: a.user.to_owned(),
-            chat: a.chat.to_owned(),
+            user: user.clone(),
+            chat: chat.id.clone(),
             text: String::new(),
             sources: Vec::new(),
             images: Vec::new(),
             files: Vec::new(),
             recorder: Recorder::start(&session.profile().key),
         };
+        let input = model_input(content, images, documents);
         let ending = self
-            .run_turns(session.as_mut(), input, a.lang, out, &mut draft)
+            .run_turns(session.as_mut(), input, lang, tx, &mut draft)
             .await;
         let Draft {
             text,
@@ -529,30 +402,39 @@ impl Engine {
             Ending::Cancelled => recorder.finish(TraceEnding::Stopped, None),
             Ending::Failed(message) => recorder.finish(TraceEnding::Failed, Some(message.clone())),
         };
-        if a.history && matches!(ending, Ending::Finished) {
-            self.save_history(session.as_mut(), a.chat).await?;
+
+        if matches!(ending, Ending::Finished) {
+            self.save_history(session.as_mut(), &chat.id).await?;
         }
-        let keep = !text.is_empty() || !drawn.is_empty() || !made.is_empty();
-        if !keep && !matches!(ending, Ending::Finished) {
-            db::save_trace(&self.pool, a.question, None, &trace).await?;
-            if let Ending::Failed(message) = ending {
-                let _ = out.send(Event::Error { message }).await;
+        if !text.is_empty()
+            || !drawn.is_empty()
+            || !made.is_empty()
+            || matches!(ending, Ending::Finished)
+        {
+            let reply = self
+                .store_reply(&chat.id, &text, &sources, model, drawn, made)
+                .await?;
+            db::save_trace(&self.pool, &asked_id, Some(&reply.id), &trace).await?;
+            if chat.title == DEFAULT_TITLE {
+                let title = title_from(content);
+                db::rename_chat(&self.pool, user, &chat.id, &title).await?;
+                let _ = tx.send(Event::Title { title }).await;
             }
-            return Ok(false);
+            if let Ending::Failed(message) = &ending {
+                let _ = tx
+                    .send(Event::Error {
+                        message: message.clone(),
+                    })
+                    .await;
+            }
+            let _ = tx.send(Event::Done(reply)).await;
+        } else {
+            db::save_trace(&self.pool, &asked_id, None, &trace).await?;
+            if let Ending::Failed(message) = ending {
+                let _ = tx.send(Event::Error { message }).await;
+            }
         }
-        let reply = self
-            .store_reply(a.chat, &text, &sources, a.model, drawn, made)
-            .await?;
-        db::save_trace(&self.pool, a.question, Some(&reply.id), &trace).await?;
-        if let Ending::Failed(message) = &ending {
-            let _ = out
-                .send(Event::Error {
-                    message: message.clone(),
-                })
-                .await;
-        }
-        let _ = out.send(Event::Done(reply)).await;
-        Ok(true)
+        Ok(())
     }
 
     /// Puts the chat's saved history into a new session. Every offered model
@@ -635,7 +517,7 @@ impl Engine {
         session: &mut dyn ModelSession,
         mut input: TurnInput,
         lang: Lang,
-        tx: &Out,
+        tx: &mpsc::Sender<Event>,
         draft: &mut Draft,
     ) -> Ending {
         for round in 0..=MAX_TOOL_ROUNDS {
@@ -702,7 +584,7 @@ impl Engine {
         &self,
         calls: &[ToolCall],
         lang: Lang,
-        tx: &Out,
+        tx: &mpsc::Sender<Event>,
         draft: &mut Draft,
         last_round: bool,
     ) -> Option<Vec<ToolResult>> {

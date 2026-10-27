@@ -120,21 +120,3 @@ export function settle(turn: Turn): Turn {
     parts: turn.parts.map((p) => (p.kind === "tool" && p.status === "running" ? { ...p, status: "failed", summary: "interrupted" } : p)),
   };
 }
-
-export type Row = { kind: "turn"; turn: Turn } | { kind: "pair"; turns: [Turn, Turn] };
-
-// A question followed by exactly two answers from different models is a comparison
-// (RFC-0005), whether it is streaming or was loaded from a stored chat. A stored one comes
-// in the order the answers finished, so both are put in `order` (the offered models) to look alike.
-export function rows(turns: Turn[], order: string[] = []): Row[] {
-  const rank = (t: Turn) => order.indexOf(t.model ?? "");
-  const out: Row[] = [];
-  for (let i = 0; i < turns.length; i++) {
-    const [prev, a, b, next] = [turns[i - 1], turns[i], turns[i + 1], turns[i + 2]];
-    if (prev?.role === "user" && a.role === "assistant" && b?.role === "assistant" && next?.role !== "assistant" && a.model !== b.model) {
-      out.push({ kind: "pair", turns: rank(b) >= 0 && rank(b) < rank(a) ? [b, a] : [a, b] });
-      i++;
-    } else out.push({ kind: "turn", turn: a });
-  }
-  return out;
-}
