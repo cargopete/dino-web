@@ -24,3 +24,10 @@ export type StreamEvent =
   | { event: "title"; data: { title: string } }
   | { event: "done"; data: Message }
   | { event: "error"; data: { message: string } };
+
+export type Me = {
+  id: string;
+  name: string;
+  username: string | null;
+  usage: { used: number; limit: number };
+};

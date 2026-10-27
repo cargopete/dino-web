@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
 import { Markdown } from "./Markdown";
 import { Sources } from "./Sources";
@@ -18,6 +19,7 @@ export function TurnView({ turn }: { turn: Turn }) {
 }
 
 function AssistantTurn({ turn }: { turn: Turn }) {
+  const { t } = useI18n();
   const last = turn.parts.at(-1);
   const waiting = turn.streaming && (!last || last.kind !== "text");
   return (
@@ -29,15 +31,15 @@ function AssistantTurn({ turn }: { turn: Turn }) {
         return <ToolRow key={p.id} tool={p} />;
       })}
       {waiting && !turn.parts.some((p) => p.kind === "tool" && p.status === "running") && (
-        <span className="pulse mt-2 inline-block size-2 rounded-full bg-rust" aria-label="Working" />
+        <span className="pulse mt-2 inline-block size-2 rounded-full bg-rust" aria-label={t.working} />
       )}
       {turn.error && (
         <div role="alert" className="mt-3 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm">
-          <span className="label mr-2 text-rust">Reply failed</span>
+          <span className="label mr-2 text-rust">{t.replyFailed}</span>
           <span className="text-ink">{turn.error}</span>
         </div>
       )}
-      {turn.stopped && <p className="label mt-3 text-muted">Stopped</p>}
+      {turn.stopped && <p className="label mt-3 text-muted">{t.stopped}</p>}
       <Sources sources={turn.sources} />
     </article>
   );

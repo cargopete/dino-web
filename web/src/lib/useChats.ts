@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, sendMessage } from "./api";
+import { ApiError, api, sendMessage } from "./api";
+import { useI18n } from "./i18n";
 import { applyEvent, fromMessage, settle, type Turn } from "./thread";
 import type { ChatSummary } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
+export type ListError = { kind: "load" | "start" | "rename" | "delete"; detail: string };
 
 const readHash = () => (typeof window === "undefined" ? null : window.location.hash.slice(1) || null);
 
@@ -20,9 +22,10 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-export function useChats() {
+export function useChats(onSettled?: () => void, limit = 0) {
+  const { lang, t } = useI18n();
   const [chats, setChats] = useState<ChatSummary[]>([]);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState<ListError | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [streaming, setStreaming] = useState<Record<string, true>>({});
@@ -64,7 +67,7 @@ export function useChats() {
   );
 
   useEffect(() => {
-    api.listChats().then(setChats, (e: Error) => setListError(`Could not load chats: ${e.message}`));
+    api.listChats().then(setChats, (e: Error) => setListError({ kind: "load", detail: e.message }));
     const initial = readHash();
     if (initial) queueMicrotask(() => select(initial, false));
     const onPop = () => select(readHash(), false);
@@ -84,10 +87,11 @@ export function useChats() {
           setActiveId(chat.id);
           setHash(chat.id);
         } catch (e) {
-          setListError(`Could not start a chat: ${(e as Error).message}`);
+          setListError({ kind: "start", detail: (e as Error).message });
           return;
         }
       }
+      const strings = t;
       const chatId = id;
       const stamp = Date.now().toString(36);
       const userKey = `u-${stamp}`;
@@ -107,24 +111,28 @@ export function useChats() {
       controllers.current.set(chatId, ctl);
       setStreaming((s) => ({ ...s, [chatId]: true }));
       try {
-        for await (const ev of sendMessage(chatId, content, ctl.signal)) {
+        for await (const ev of sendMessage(chatId, content, lang, ctl.signal)) {
           if (ev.event === "user") continue;
           if (ev.event === "title") touch(chatId, { title: ev.data.title });
           else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
           patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
         }
-        patchTurn(chatId, replyKey, (t) => (t.streaming ? { ...settle(t), error: t.error ?? "The connection closed before the reply finished." } : t));
+        patchTurn(chatId, replyKey, (t) => (t.streaming ? { ...settle(t), error: t.error ?? strings.connectionClosed } : t));
       } catch (e) {
         const aborted = ctl.signal.aborted;
+        const limited = e instanceof ApiError && e.status === 429;
         patchTurn(chatId, replyKey, (t) =>
-          aborted ? { ...settle(t), stopped: true } : { ...settle(t), error: (e as Error).message || "Network error" },
+          aborted
+            ? { ...settle(t), stopped: true }
+            : { ...settle(t), error: limited ? strings.dailyLimit(limit) : (e as Error).message || strings.networkError },
         );
       } finally {
         controllers.current.delete(chatId);
         setStreaming((s) => without(s, chatId));
+        onSettled?.();
       }
     },
-    [activeId, patchTurn, touch],
+    [activeId, patchTurn, touch, lang, t, onSettled, limit],
   );
 
   const stop = useCallback(() => {
@@ -140,7 +148,7 @@ export function useChats() {
         touch(id, { title: updated.title });
       } catch (e) {
         if (prev !== undefined) touch(id, { title: prev });
-        setListError(`Rename failed: ${(e as Error).message}`);
+        setListError({ kind: "rename", detail: (e as Error).message });
       }
     },
     [chats, touch],
@@ -155,7 +163,7 @@ export function useChats() {
         setThreads((all) => without(all, id));
         if (id === activeId) select(null);
       } catch (e) {
-        setListError(`Delete failed: ${(e as Error).message}`);
+        setListError({ kind: "delete", detail: (e as Error).message });
       }
     },
     [activeId, select],

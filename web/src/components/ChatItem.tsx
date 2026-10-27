@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import type { ChatSummary } from "@/lib/types";
 import { IconPencil, IconTrash } from "./Icons";
 
@@ -14,6 +15,8 @@ type Props = {
 
 export function ChatItem({ chat, active, onSelect, onRename, onDelete }: Props) {
   const [editing, setEditing] = useState(false);
+  const { t, chatTitle } = useI18n();
+  const title = chatTitle(chat.title);
 
   if (editing) {
     const commit = (value: string) => {
@@ -25,8 +28,8 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete }: Props) 
       <li>
         <input
           autoFocus
-          defaultValue={chat.title}
-          aria-label="Chat title"
+          defaultValue={title}
+          aria-label={t.chatTitle}
           onFocus={(e) => e.currentTarget.select()}
           onBlur={(e) => commit(e.currentTarget.value)}
           onKeyDown={(e) => {
@@ -50,20 +53,20 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete }: Props) 
         }`}
       >
         {active && <span className="mr-2 inline-block size-1.5 rounded-full bg-rust align-middle" aria-hidden="true" />}
-        {chat.title || "Untitled"}
+        {title}
       </button>
       <div
         className={`absolute top-1/2 right-1 flex -translate-y-1/2 gap-0.5 ${
           active ? "flex" : "flex sm:hidden sm:group-focus-within:flex sm:group-hover:flex"
         }`}
       >
-        <IconButton label={`Rename ${chat.title}`} onClick={() => setEditing(true)}>
+        <IconButton label={`${t.rename}: ${title}`} onClick={() => setEditing(true)}>
           <IconPencil width={15} height={15} />
         </IconButton>
         <IconButton
-          label={`Delete ${chat.title}`}
+          label={`${t.delete}: ${title}`}
           onClick={() => {
-            if (window.confirm(`Delete "${chat.title}"? This cannot be undone.`)) onDelete();
+            if (window.confirm(t.confirmDelete(title))) onDelete();
           }}
           danger
         >
@@ -89,7 +92,7 @@ function IconButton({
     <button
       type="button"
       aria-label={label}
-      title={label.split(" ")[0]}
+      title={label.split(":")[0]}
       onClick={onClick}
       className={`grid size-7 place-items-center rounded-[6px] text-muted transition-colors hover:bg-inset ${
         danger ? "hover:text-rust" : "hover:text-ink"

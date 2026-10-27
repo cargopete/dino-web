@@ -1,0 +1,51 @@
+use serde::Deserialize;
+
+/// The language the person chose in the interface. It decides the reply's
+/// default language and where Google searches from, not what they may write in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    #[default]
+    En,
+    Bg,
+}
+
+impl Lang {
+    /// Serper's `gl` and `hl`: the country searched from and the interface
+    /// language, as google.bg would use them. English leaves Google's defaults.
+    pub fn search_locale(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::En => None,
+            Self::Bg => Some(("bg", "bg")),
+        }
+    }
+
+    pub fn reply_rule(self) -> &'static str {
+        match self {
+            Self::En => "Answer in the language the user writes in.",
+            Self::Bg => {
+                "The user has chosen Bulgarian. Reply in Bulgarian, in natural, correct Bulgarian \
+                 (Cyrillic, not transliterated), unless the user clearly writes in another language. \
+                 Search in Bulgarian when the question is about Bulgaria or local matters, and in \
+                 English when that would find better sources; either way, answer in Bulgarian."
+            }
+        }
+    }
+
+    pub fn results(self, count: usize) -> String {
+        match self {
+            Self::En => format!("{count} new result{}", if count == 1 { "" } else { "s" }),
+            Self::Bg => match count {
+                1 => "1 нов резултат".into(),
+                n => format!("{n} нови резултата"),
+            },
+        }
+    }
+
+    pub fn read(self, host: &str) -> String {
+        match self {
+            Self::En => format!("read {host}"),
+            Self::Bg => format!("прочетено: {host}"),
+        }
+    }
+}

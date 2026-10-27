@@ -1,6 +1,7 @@
 "use client";
 
-import type { ChatSummary } from "@/lib/types";
+import { useI18n } from "@/lib/i18n";
+import type { ChatSummary, Me } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
 import { IconClose, IconPlus } from "./Icons";
 
@@ -13,9 +14,12 @@ type Props = {
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
+  me: Me;
+  onSignOut: () => void;
 };
 
-export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRename, onDelete }: Props) {
+export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRename, onDelete, me, onSignOut }: Props) {
+  const { t } = useI18n();
   return (
     <>
       <div
@@ -29,7 +33,7 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
         className={`fixed inset-y-0 left-0 z-40 flex w-[17rem] flex-col border-r border-line bg-bg transition-transform duration-200 ease-house md:static md:translate-x-0 ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
-        aria-label="Chats"
+        aria-label={t.chats}
       >
         <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-4">
           <span className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
@@ -38,7 +42,7 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close chat list"
+            aria-label={t.closeList}
             className="grid size-8 place-items-center rounded-[6px] text-muted hover:text-ink md:hidden"
           >
             <IconClose />
@@ -51,13 +55,13 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
             className="flex w-full items-center gap-2 rounded-[6px] border border-line-hi px-3 py-2 text-sm text-ink transition hover:border-accent hover:text-accent active:scale-[0.98]"
           >
             <IconPlus width={16} height={16} />
-            New chat
+            {t.newChat}
           </button>
         </div>
-        <p className="kicker px-4 pt-2 pb-2">Chats</p>
+        <p className="kicker px-4 pt-2 pb-2">{t.chats}</p>
         <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
           {chats.length === 0 ? (
-            <p className="px-2.5 text-sm text-muted">Nothing yet.</p>
+            <p className="px-2.5 text-sm text-muted">{t.nothingYet}</p>
           ) : (
             <ul className="flex flex-col gap-0.5">
               {chats.map((c) => (
@@ -73,8 +77,33 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
             </ul>
           )}
         </nav>
-        <p className="label border-t border-line px-4 py-3 text-faint">Searches Google · reads pages</p>
+        <Account me={me} onSignOut={onSignOut} />
       </aside>
     </>
+  );
+}
+
+function Account({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
+  const { t } = useI18n();
+  const { used, limit } = me.usage;
+  return (
+    <div className="flex flex-col gap-2 border-t border-line px-4 py-3" aria-label={t.account}>
+      {me.username && (
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="grid size-6 shrink-0 place-items-center rounded-full bg-inset font-mono text-[0.7rem] text-ink">
+            {me.name.slice(0, 1).toUpperCase()}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-sm text-ink">
+            {me.name}
+          </span>
+          <button type="button" onClick={onSignOut} className="label shrink-0 text-muted hover:text-ink">
+            {t.signOut}
+          </button>
+        </div>
+      )}
+      <p className={`label ${used >= limit ? "text-rust" : "text-faint"}`}>
+        {limit < 4_000_000_000 ? t.usage(used, limit) : t.footer}
+      </p>
+    </div>
   );
 }

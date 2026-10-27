@@ -2,11 +2,9 @@ use std::convert::Infallible;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::FromRequestParts;
 use axum::extract::Path;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::http::request::Parts;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::response::sse;
@@ -21,8 +19,12 @@ use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::auth;
+use crate::auth::CurrentUser;
+use crate::chat::Ask;
 use crate::chat::Engine;
 use crate::db;
+use crate::lang::Lang;
 
 const MAX_MESSAGE_CHARS: usize = 32_000;
 const MAX_TITLE_CHARS: usize = 120;
@@ -36,45 +38,54 @@ pub fn router(engine: Engine) -> Router {
             get(get_chat).patch(rename_chat).delete(delete_chat),
         )
         .route("/api/chats/{id}/messages", post(send_message))
+        .merge(auth::routes())
         .with_state(engine)
 }
 
-/// Who is asking. Phase 1 has one user; phase 2 reads a session here.
-pub struct CurrentUser(pub String);
-
-impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
-    type Rejection = ApiError;
-
-    fn from_request_parts(
-        _parts: &mut Parts,
-        _state: &S,
-    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        std::future::ready(Ok(Self(db::LOCAL_USER.into())))
-    }
-}
-
-pub struct ApiError(StatusCode, String);
+#[derive(Debug)]
+pub struct ApiError(StatusCode, String, Option<&'static str>);
 
 impl ApiError {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self(status, message.into(), None)
+    }
+
+    /// With a stable `code` the frontend translates, as the message is English.
+    pub fn coded(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self(status, message.into(), Some(code))
+    }
+
+    pub fn rate_limited() -> Self {
+        Self::coded(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "too many attempts; wait a few minutes",
+        )
+    }
+
+    pub fn unauthorized() -> Self {
+        Self::coded(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first")
+    }
+
     fn not_found() -> Self {
-        Self(StatusCode::NOT_FOUND, "no such chat".into())
+        Self::new(StatusCode::NOT_FOUND, "no such chat")
     }
 
     fn bad_request(message: impl Into<String>) -> Self {
-        Self(StatusCode::BAD_REQUEST, message.into())
+        Self::new(StatusCode::BAD_REQUEST, message)
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({ "error": self.1 }))).into_response()
+        (self.0, Json(json!({ "error": self.1, "code": self.2 }))).into_response()
     }
 }
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
         tracing::error!("request failed: {error:#}");
-        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
     }
 }
 
@@ -156,6 +167,8 @@ async fn delete_chat(
 #[derive(Deserialize)]
 struct NewMessage {
     content: String,
+    #[serde(default)]
+    lang: Lang,
 }
 
 async fn send_message(
@@ -176,15 +189,28 @@ async fn send_message(
     let chat = db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    let busy = engine.claim(&chat.id).ok_or_else(|| {
-        ApiError(
-            StatusCode::CONFLICT,
-            "this chat is already answering".into(),
-        )
-    })?;
+    let busy = engine
+        .claim(&chat.id)
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "this chat is already answering"))?;
+    if !auth::take_message(&engine.pool, &user, engine.daily_limit).await? {
+        return Err(ApiError::coded(
+            StatusCode::TOO_MANY_REQUESTS,
+            "daily_limit",
+            format!(
+                "the daily limit of {} messages is reached",
+                engine.daily_limit
+            ),
+        ));
+    }
 
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(engine.reply(user, chat, content, tx, busy));
+    let ask = Ask {
+        user,
+        chat,
+        content,
+        lang: body.lang,
+    };
+    tokio::spawn(engine.reply(ask, tx, busy));
     let stream = ReceiverStream::new(rx).map(|event| {
         Ok(sse::Event::default()
             .event(event.name())

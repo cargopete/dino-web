@@ -1,0 +1,423 @@
+//! Username and password accounts, sessions, and the daily message allowance.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+use std::time::Instant;
+
+use argon2::Argon2;
+use argon2::PasswordHash;
+use argon2::PasswordHasher;
+use argon2::PasswordVerifier;
+use argon2::password_hash::SaltString;
+use axum::Json;
+use axum::Router;
+use axum::extract::FromRequestParts;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::http::HeaderValue;
+use axum::http::StatusCode;
+use axum::http::header;
+use axum::http::request::Parts;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::routing::get;
+use axum::routing::post;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::Deserialize;
+use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
+use sqlx::SqlitePool;
+
+use crate::api::ApiError;
+use crate::chat::Engine;
+use crate::config::Auth;
+use crate::config::Password;
+use crate::db;
+
+const SESSION_COOKIE: &str = "dancho_session";
+const SESSION_SECONDS: u32 = 30 * 24 * 60 * 60;
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+const MIN_PASSWORD: usize = 8;
+const MAX_PASSWORD: usize = 256;
+
+pub fn routes() -> Router<Engine> {
+    Router::new()
+        .route("/api/auth/register", post(register))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/me", get(me))
+}
+
+/// Who is asking: the signed-in user, or the local user in development.
+pub struct CurrentUser(pub String);
+
+impl FromRequestParts<Engine> for CurrentUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, engine: &Engine) -> Result<Self, ApiError> {
+        if matches!(*engine.auth, Auth::Dev) {
+            return Ok(Self(db::LOCAL_USER.into()));
+        }
+        let token = cookie(&parts.headers, SESSION_COOKIE).ok_or_else(ApiError::unauthorized)?;
+        let user: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > {NOW}"
+        ))
+        .bind(hash(&token))
+        .fetch_optional(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+        user.map(Self).ok_or_else(ApiError::unauthorized)
+    }
+}
+
+/// (action, client address) to (window start, attempts in it).
+type Attempts = HashMap<(&'static str, String), (Instant, u32)>;
+
+/// Attempts per client address in a window, for sign-in and sign-up.
+#[derive(Default)]
+pub struct Limiter {
+    seen: Mutex<Attempts>,
+}
+
+impl Limiter {
+    fn allow(&self, action: &'static str, client: &str, max: u32, window: Duration) -> bool {
+        let now = Instant::now();
+        let mut seen = self.seen.lock().expect("limiter");
+        if seen.len() > 10_000 {
+            seen.retain(|_, (start, _)| now.duration_since(*start) < Duration::from_hours(1));
+        }
+        let entry = seen.entry((action, client.to_owned())).or_insert((now, 0));
+        if now.duration_since(entry.0) >= window {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+        entry.1 <= max
+    }
+}
+
+/// The address the front proxy saw. Caddy sets this itself and does not pass
+/// on a value the client sent, so it cannot be chosen by the caller.
+fn client(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map_or_else(|| "direct".into(), |ip| ip.trim().to_owned())
+}
+
+/// Counts one message against today's allowance. `false` once it is spent.
+pub async fn take_message(pool: &SqlitePool, user: &str, limit: u32) -> anyhow::Result<bool> {
+    sqlx::query("INSERT INTO usage (user_id, day) VALUES (?, date('now')) ON CONFLICT DO NOTHING")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let taken: Option<i64> = sqlx::query_scalar(
+        "UPDATE usage SET messages = messages + 1 \
+         WHERE user_id = ? AND day = date('now') AND messages < ? RETURNING messages",
+    )
+    .bind(user)
+    .bind(limit)
+    .fetch_optional(pool)
+    .await?;
+    Ok(taken.is_some())
+}
+
+async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiError> {
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT name, username FROM users WHERE id = ?")
+            .bind(user)
+            .fetch_optional(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    let (name, username) = row.ok_or_else(ApiError::unauthorized)?;
+    let today: i64 =
+        sqlx::query_scalar("SELECT messages FROM usage WHERE user_id = ? AND day = date('now')")
+            .bind(user)
+            .fetch_optional(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?
+            .unwrap_or(0);
+    Ok(json!({
+        "id": user,
+        "name": name,
+        "username": username,
+        "usage": { "used": today, "limit": engine.daily_limit },
+    }))
+}
+
+async fn me(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+) -> Result<Response, ApiError> {
+    Ok(Json(me_json(&engine, &user).await?).into_response())
+}
+
+fn password_auth(engine: &Engine) -> Result<&Password, ApiError> {
+    match &*engine.auth {
+        Auth::Password(password) => Ok(password),
+        Auth::Dev => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "sign-in is off in development",
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    username: String,
+    password: String,
+    #[serde(default)]
+    code: Option<String>,
+}
+
+fn normalise_username(raw: &str) -> Result<String, ApiError> {
+    let username = raw.trim().to_lowercase();
+    let valid = (3..=32).contains(&username.chars().count())
+        && username
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-'));
+    if valid {
+        Ok(username)
+    } else {
+        Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "invalid_username",
+            "a username is 3 to 32 letters, digits, dots, dashes or underscores",
+        ))
+    }
+}
+
+async fn register(
+    State(engine): State<Engine>,
+    headers: HeaderMap,
+    Json(body): Json<Credentials>,
+) -> Result<Response, ApiError> {
+    let settings = password_auth(&engine)?;
+    if !engine
+        .limiter
+        .allow("register", &client(&headers), 5, Duration::from_hours(1))
+    {
+        return Err(ApiError::rate_limited());
+    }
+    if let Some(expected) = &settings.signup_code
+        && body.code.as_deref().map(str::trim) != Some(expected.as_str())
+    {
+        return Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "bad_code",
+            "the sign-up code is wrong",
+        ));
+    }
+    let username = normalise_username(&body.username)?;
+    let length = body.password.chars().count();
+    if !(MIN_PASSWORD..=MAX_PASSWORD).contains(&length) {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "weak_password",
+            format!("a password is {MIN_PASSWORD} to {MAX_PASSWORD} characters"),
+        ));
+    }
+    let password_hash = hash_password(body.password).await?;
+    let created = sqlx::query(
+        "INSERT INTO users (id, name, username, password_hash) VALUES (?, ?, ?, ?) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(db::new_id())
+    .bind(&username)
+    .bind(&username)
+    .bind(password_hash)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if created.rows_affected() == 0 {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "username_taken",
+            "that username is taken",
+        ));
+    }
+    let user: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(&username)
+        .fetch_one(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    tracing::info!(user = %user, "account created");
+    signed_in(&engine, settings, &user).await
+}
+
+async fn login(
+    State(engine): State<Engine>,
+    headers: HeaderMap,
+    Json(body): Json<Credentials>,
+) -> Result<Response, ApiError> {
+    let settings = password_auth(&engine)?;
+    if !engine
+        .limiter
+        .allow("login", &client(&headers), 10, Duration::from_mins(15))
+    {
+        return Err(ApiError::rate_limited());
+    }
+    let username = body.username.trim().to_lowercase();
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ?")
+            .bind(&username)
+            .fetch_optional(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    // An unknown name still costs a hash, so timing does not say which names exist.
+    let (user, stored) = row.unwrap_or_else(|| (String::new(), DUMMY_HASH.into()));
+    let ok = verify_password(body.password, stored).await?;
+    if !ok || user.is_empty() {
+        return Err(ApiError::coded(
+            StatusCode::UNAUTHORIZED,
+            "bad_credentials",
+            "wrong username or password",
+        ));
+    }
+    signed_in(&engine, settings, &user).await
+}
+
+async fn signed_in(engine: &Engine, settings: &Password, user: &str) -> Result<Response, ApiError> {
+    let token = random_token();
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, expires_at) \
+         VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+30 days'))",
+    )
+    .bind(hash(&token))
+    .bind(user)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let cookie = set_cookie(settings, &token, SESSION_SECONDS);
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Json(me_json(engine, user).await?),
+    )
+        .into_response())
+}
+
+async fn logout(State(engine): State<Engine>, headers: HeaderMap) -> Result<Response, ApiError> {
+    let settings = password_auth(&engine)?;
+    if let Some(token) = cookie(&headers, SESSION_COOKIE) {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+            .bind(hash(&token))
+            .execute(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
+    let cleared = set_cookie(settings, "", 0);
+    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cleared)]).into_response())
+}
+
+/// A real Argon2id hash of nothing anyone knows, verified against when the
+/// username does not exist.
+const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$ZGFuY2hvLWR1bW15LXNhbHQ$Ky3s0cQe6wuL2ZfLW0mG1mAXqO0GZp2Tjv0b0dQ0b3A";
+
+async fn hash_password(password: String) -> anyhow::Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let mut salt = [0_u8; 16];
+        getrandom::fill(&mut salt).expect("the OS provides randomness");
+        let salt = SaltString::encode_b64(&salt).map_err(|e| anyhow::anyhow!("salt: {e}"))?;
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
+            .map_err(|e| anyhow::anyhow!("hashing: {e}"))
+    })
+    .await?
+}
+
+async fn verify_password(password: String, stored: String) -> anyhow::Result<bool> {
+    Ok(tokio::task::spawn_blocking(move || {
+        PasswordHash::new(&stored).is_ok_and(|parsed| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &parsed)
+                .is_ok()
+        })
+    })
+    .await?)
+}
+
+fn set_cookie(settings: &Password, value: &str, max_age: u32) -> HeaderValue {
+    let mut cookie =
+        format!("{SESSION_COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax");
+    if settings.secure_cookies() {
+        cookie.push_str("; Secure");
+    }
+    if let Some(domain) = &settings.cookie_domain {
+        cookie.push_str("; Domain=");
+        cookie.push_str(domain);
+    }
+    HeaderValue::from_str(&cookie).expect("cookie values are base64url")
+}
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn random_token() -> String {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).expect("the OS provides randomness");
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn hash(token: &str) -> String {
+    use std::fmt::Write as _;
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames_are_lowercased_and_restricted() {
+        assert_eq!(normalise_username("  Pete.P ").unwrap(), "pete.p");
+        assert!(normalise_username("ab").is_err());
+        assert!(normalise_username("has space").is_err());
+        assert!(normalise_username("дончо").is_err());
+    }
+
+    #[test]
+    fn the_dummy_hash_parses() {
+        assert!(PasswordHash::new(DUMMY_HASH).is_ok());
+    }
+
+    #[test]
+    fn the_limiter_counts_per_client_and_resets() {
+        let limiter = Limiter::default();
+        let window = Duration::from_millis(50);
+        assert!(limiter.allow("login", "a", 2, window));
+        assert!(limiter.allow("login", "a", 2, window));
+        assert!(!limiter.allow("login", "a", 2, window));
+        assert!(limiter.allow("login", "b", 2, window));
+        std::thread::sleep(window);
+        assert!(limiter.allow("login", "a", 2, window));
+    }
+
+    #[test]
+    fn reads_one_cookie_among_several() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("a=1; dancho_session=tok; b=2"),
+        );
+        assert_eq!(cookie(&headers, SESSION_COOKIE).as_deref(), Some("tok"));
+        assert_eq!(cookie(&headers, "missing"), None);
+    }
+}

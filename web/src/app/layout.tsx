@@ -1,10 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import { JetBrains_Mono, Space_Grotesk } from "next/font/google";
+import { JetBrains_Mono, Onest, Space_Grotesk } from "next/font/google";
 import "./globals.css";
 
 // next/font downloads at build time and serves the files from this origin.
 const sans = Space_Grotesk({ variable: "--font-space-grotesk", subsets: ["latin"] });
-const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["latin"] });
+// Space Grotesk has no Cyrillic; Onest is a grotesk drawn for it.
+const cyrillic = Onest({ variable: "--font-onest", subsets: ["latin", "cyrillic"] });
+const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["latin", "cyrillic"] });
 
 export const metadata: Metadata = {
   title: "dancho",
@@ -20,7 +22,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
+    <html lang="en" className={`${sans.variable} ${cyrillic.variable} ${mono.variable}`}>
       <body>{children}</body>
     </html>
   );

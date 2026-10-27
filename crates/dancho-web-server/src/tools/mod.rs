@@ -9,6 +9,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::db::Source;
+use crate::lang::Lang;
 use search::SearchResults;
 use search::Serper;
 
@@ -92,7 +93,7 @@ impl Tools {
         }
     }
 
-    pub async fn run(&self, call: &ToolCall) -> Raw {
+    pub async fn run(&self, call: &ToolCall, lang: Lang) -> Raw {
         match call.name.as_str() {
             SEARCH => {
                 let Some(serper) = &self.serper else {
@@ -102,7 +103,7 @@ impl Tools {
                     Ok(args) => {
                         let num = args.num.unwrap_or(6).clamp(1, 10);
                         serper
-                            .search(&args.query, num)
+                            .search(&args.query, num, lang.search_locale())
                             .await
                             .map_or_else(Raw::Failed, Raw::Search)
                     }
@@ -122,7 +123,7 @@ impl Tools {
 
 /// Numbers results against `sources`, adding the new ones. A URL already
 /// cited keeps its number.
-pub fn finish(raw: Raw, sources: &mut Vec<Source>) -> Done {
+pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
     match raw {
         Raw::Search(mut results) => {
             let first = sources.len() + 1;
@@ -137,7 +138,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>) -> Done {
             let count = new_sources.len();
             Done {
                 output: ToolOutput::success(search::render(&results, first)),
-                summary: format!("{count} new result{}", if count == 1 { "" } else { "s" }),
+                summary: lang.results(count),
                 new_sources,
             }
         }
@@ -161,7 +162,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>) -> Done {
                     page.url,
                     page.text
                 )),
-                summary: format!("read {}", host(&page.url)),
+                summary: lang.read(&host(&page.url)),
                 new_sources,
             }
         }
@@ -201,6 +202,7 @@ mod tests {
                 ..SearchResults::default()
             }),
             &mut sources,
+            Lang::En,
         );
         assert_eq!(sources.len(), 2);
         assert_eq!(done.new_sources, vec![source("https://b.example/")]);
@@ -218,6 +220,7 @@ mod tests {
                 text: "body".into(),
             }),
             &mut sources,
+            Lang::En,
         );
         assert!(done.output.content.starts_with("[2] B"));
         assert!(done.new_sources.is_empty());

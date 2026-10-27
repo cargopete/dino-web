@@ -18,9 +18,11 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
+use crate::config::Auth;
 use crate::db;
 use crate::db::Message;
 use crate::db::Source;
+use crate::lang::Lang;
 use crate::tools;
 use crate::tools::Tools;
 
@@ -43,6 +45,9 @@ pub struct Engine {
     pub pool: SqlitePool,
     pub tools: Arc<Tools>,
     pub sessions: Arc<dyn SessionFactory>,
+    pub auth: Arc<Auth>,
+    pub daily_limit: u32,
+    pub limiter: Arc<crate::auth::Limiter>,
     busy: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -56,6 +61,14 @@ impl Drop for Busy {
     fn drop(&mut self) {
         self.set.lock().expect("busy set").remove(&self.chat);
     }
+}
+
+/// One message to answer, and who asked it.
+pub struct Ask {
+    pub user: String,
+    pub chat: db::Chat,
+    pub content: String,
+    pub lang: Lang,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,8 +139,18 @@ impl Engine {
             pool,
             tools: Arc::new(tools),
             sessions,
+            auth: Arc::new(Auth::Dev),
+            daily_limit: u32::MAX,
+            limiter: Arc::default(),
             busy: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_auth(mut self, auth: Auth, daily_limit: u32) -> Self {
+        self.auth = Arc::new(auth);
+        self.daily_limit = daily_limit;
+        self
     }
 
     pub fn claim(&self, chat: &str) -> Option<Busy> {
@@ -138,16 +161,9 @@ impl Engine {
         })
     }
 
-    pub async fn reply(
-        self,
-        user: String,
-        chat: db::Chat,
-        content: String,
-        tx: mpsc::Sender<Event>,
-        _busy: Busy,
-    ) {
-        if let Err(error) = self.reply_inner(&user, &chat, &content, &tx).await {
-            tracing::error!(chat = %chat.id, "reply failed: {error:#}");
+    pub async fn reply(self, ask: Ask, tx: mpsc::Sender<Event>, _busy: Busy) {
+        if let Err(error) = self.reply_inner(&ask, &tx).await {
+            tracing::error!(chat = %ask.chat.id, "reply failed: {error:#}");
             let _ = tx
                 .send(Event::Error {
                     message: "the reply could not be saved".into(),
@@ -156,19 +172,20 @@ impl Engine {
         }
     }
 
-    async fn reply_inner(
-        &self,
-        user: &str,
-        chat: &db::Chat,
-        content: &str,
-        tx: &mpsc::Sender<Event>,
-    ) -> anyhow::Result<()> {
+    async fn reply_inner(&self, ask: &Ask, tx: &mpsc::Sender<Event>) -> anyhow::Result<()> {
+        let Ask {
+            user,
+            chat,
+            content,
+            lang,
+        } = ask;
+        let lang = *lang;
         let asked = db::add_message(&self.pool, &chat.id, "user", content, &[]).await?;
         let _ = tx.send(Event::User(asked)).await;
 
         let mut session = match self
             .sessions
-            .create(system_prompt(), self.tools.definitions())
+            .create(system_prompt(lang), self.tools.definitions())
         {
             Ok(session) => session,
             Err(error) => {
@@ -192,7 +209,7 @@ impl Engine {
         let mut text = String::new();
         let mut sources = Vec::new();
         let ending = self
-            .run_turns(session.as_mut(), content, tx, &mut text, &mut sources)
+            .run_turns(session.as_mut(), content, lang, tx, &mut text, &mut sources)
             .await;
 
         if matches!(ending, Ending::Finished) {
@@ -229,6 +246,7 @@ impl Engine {
         &self,
         session: &mut dyn ModelSession,
         content: &str,
+        lang: Lang,
         tx: &mpsc::Sender<Event>,
         text: &mut String,
         sources: &mut Vec<Source>,
@@ -278,7 +296,7 @@ impl Engine {
                 return Ending::Failed(format!("stopped after {MAX_TOOL_ROUNDS} rounds of tools"));
             }
             match self
-                .run_tools(&calls, tx, sources, round + 1 == MAX_TOOL_ROUNDS)
+                .run_tools(&calls, lang, tx, sources, round + 1 == MAX_TOOL_ROUNDS)
                 .await
             {
                 Some(results) => input = TurnInput::ToolResults { results },
@@ -292,6 +310,7 @@ impl Engine {
     async fn run_tools(
         &self,
         calls: &[ToolCall],
+        lang: Lang,
         tx: &mpsc::Sender<Event>,
         sources: &mut Vec<Source>,
         last_round: bool,
@@ -304,10 +323,10 @@ impl Engine {
             };
             tx.send(started).await.ok()?;
         }
-        let raws = join_all(calls.iter().map(|call| self.tools.run(call))).await;
+        let raws = join_all(calls.iter().map(|call| self.tools.run(call, lang))).await;
         let mut results = Vec::with_capacity(calls.len());
         for (call, raw) in calls.iter().zip(raws) {
-            let mut done = tools::finish(raw, sources);
+            let mut done = tools::finish(raw, sources, lang);
             if last_round {
                 done.output.content.push_str(
                     "\n\n[No more tool calls are available for this reply. Answer now with what you have.]",
@@ -336,7 +355,7 @@ impl Engine {
     }
 }
 
-fn system_prompt() -> String {
+fn system_prompt(lang: Lang) -> String {
     let today = time::OffsetDateTime::now_utc().date();
     format!(
         "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions. \
@@ -349,9 +368,11 @@ fn system_prompt() -> String {
          When you use search results, cite them inline as Markdown links with their numbers, \
          like [1](https://example.com), right after the claim they support. Never invent a \
          source or a number.\n\n\
-         Answer in the language the user writes in. Use Markdown where it helps: short \
+         {}\n\n\
+         Use Markdown where it helps: short \
          paragraphs, lists for steps or options, tables for comparisons. Be concise unless \
-         the user asks for depth."
+         the user asks for depth.",
+        lang.reply_rule()
     )
 }
 

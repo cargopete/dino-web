@@ -37,12 +37,22 @@ impl Serper {
         }
     }
 
-    pub async fn search(&self, query: &str, num: u8) -> Result<SearchResults, String> {
+    pub async fn search(
+        &self,
+        query: &str,
+        num: u8,
+        locale: Option<(&str, &str)>,
+    ) -> Result<SearchResults, String> {
+        let mut body = json!({ "q": query, "num": num });
+        if let Some((country, language)) = locale {
+            body["gl"] = country.into();
+            body["hl"] = language.into();
+        }
         let response = self
             .client
             .post(&self.endpoint)
             .header("X-API-KEY", &self.key)
-            .json(&json!({ "q": query, "num": num }))
+            .json(&body)
             .send()
             .await
             .map_err(|error| format!("search request failed: {error}"))?;

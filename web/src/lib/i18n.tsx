@@ -1,0 +1,207 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+
+export type Lang = "en" | "bg";
+
+const en = {
+  newChat: "New chat",
+  chats: "Chats",
+  nothingYet: "Nothing yet.",
+  untitled: "Untitled",
+  openList: "Open chat list",
+  closeList: "Close chat list",
+  footer: "Searches Google · reads pages",
+  error: "Error",
+  dismiss: "Dismiss",
+  chatUnavailable: "Chat unavailable",
+  chatTitle: "Chat title",
+  rename: "Rename",
+  delete: "Delete",
+  confirmDelete: (title: string) => `Delete "${title}"? This cannot be undone.`,
+  heroTitle: "Ask anything. It reads the web first.",
+  heroBody: "Answers come with the pages they were drawn from, numbered, so you can check them.",
+  examples: [
+    { kicker: "News", prompt: "What happened in the news today? Give me the five biggest stories." },
+    { kicker: "Travel", prompt: "Plan three relaxed days in Lisbon in November, with food stops." },
+    { kicker: "Recipes", prompt: "A weeknight shakshuka for two, with what to swap if I have no peppers." },
+    { kicker: "Explain", prompt: "How do noise-cancelling headphones actually work?" },
+  ],
+  message: "Message",
+  placeholder: "Ask anything",
+  send: "Send",
+  stop: "Stop",
+  hint: "Enter to send · Shift+Enter for a new line",
+  searching: "Searching Google for",
+  searched: "Searched Google for",
+  reading: "Reading",
+  read: "Read",
+  running: (name: string) => `Running ${name}`,
+  ran: (name: string) => `Ran ${name}`,
+  done: "done",
+  failed: "failed",
+  working: "Working",
+  thinking: "Thinking",
+  replyFailed: "Reply failed",
+  stopped: "Stopped",
+  sources: "Sources",
+  connectionClosed: "The connection closed before the reply finished.",
+  networkError: "Network error",
+  loadFailed: "Could not load chats",
+  startFailed: "Could not start a chat",
+  renameFailed: "Rename failed",
+  deleteFailed: "Delete failed",
+  signInTitle: "Sign in to start chatting.",
+  signInBody: "dancho answers everyday questions and reads the web to check itself. Your chats are kept under your account.",
+  signIn: "Sign in",
+  createAccount: "Create account",
+  username: "Username",
+  password: "Password",
+  signupCode: "Sign-up code",
+  toCreate: "New here? Create an account",
+  toSignIn: "Already have an account? Sign in",
+  signOut: "Sign out",
+  account: "Account",
+  authErrors: {
+    invalid_username: "A username is 3 to 32 letters, digits, dots, dashes or underscores.",
+    weak_password: "A password needs at least 8 characters.",
+    username_taken: "That username is taken.",
+    bad_credentials: "Wrong username or password.",
+    rate_limited: "Too many attempts. Wait a few minutes and try again.",
+    bad_code: "That sign-up code is not right.",
+  } as Record<string, string>,
+  serverDown: "dancho's server cannot be reached right now. Please try again in a little while.",
+  dailyLimit: (limit: number) => `You have used today's ${limit} messages. The allowance resets at midnight UTC.`,
+  usage: (used: number, limit: number) => `${used} of ${limit} messages today`,
+  language: "Language",
+};
+
+export type Strings = typeof en;
+
+const bg: Strings = {
+  newChat: "Нов чат",
+  chats: "Чатове",
+  nothingYet: "Все още нищо.",
+  untitled: "Без заглавие",
+  openList: "Отвори списъка с чатове",
+  closeList: "Затвори списъка с чатове",
+  footer: "Търси в Google · чете страници",
+  error: "Грешка",
+  dismiss: "Затвори",
+  chatUnavailable: "Чатът не е достъпен",
+  chatTitle: "Заглавие на чата",
+  rename: "Преименувай",
+  delete: "Изтрий",
+  confirmDelete: (title: string) => `Да изтрия ли „${title}“? Това не може да се отмени.`,
+  heroTitle: "Питай каквото и да е. Първо чете в мрежата.",
+  heroBody: "Отговорите идват с номерираните страници, от които са взети, за да можеш да ги провериш.",
+  examples: [
+    { kicker: "Новини", prompt: "Какво се случи днес в новините? Дай ми петте най-важни истории." },
+    { kicker: "Пътуване", prompt: "Планирай три спокойни дни в Пловдив през ноември, с места за хапване." },
+    { kicker: "Рецепти", prompt: "Баница за неделна закуска: рецепта и с какво да заменя сиренето, ако нямам." },
+    { kicker: "Обясни", prompt: "Как всъщност работят слушалките с шумопотискане?" },
+  ],
+  message: "Съобщение",
+  placeholder: "Питай каквото и да е",
+  send: "Изпрати",
+  stop: "Спри",
+  hint: "Enter за изпращане · Shift+Enter за нов ред",
+  searching: "Търся в Google за",
+  searched: "Потърсих в Google за",
+  reading: "Чета",
+  read: "Прочетох",
+  running: (name: string) => `Изпълнявам ${name}`,
+  ran: (name: string) => `Изпълних ${name}`,
+  done: "готово",
+  failed: "неуспешно",
+  working: "Работя",
+  thinking: "Размишлява",
+  replyFailed: "Отговорът не успя",
+  stopped: "Спряно",
+  sources: "Източници",
+  connectionClosed: "Връзката прекъсна, преди отговорът да завърши.",
+  networkError: "Мрежова грешка",
+  loadFailed: "Чатовете не се заредиха",
+  startFailed: "Чатът не можа да започне",
+  renameFailed: "Преименуването не успя",
+  deleteFailed: "Изтриването не успя",
+  signInTitle: "Влез, за да започнеш.",
+  signInBody: "dancho отговаря на всекидневни въпроси и проверява в мрежата. Чатовете ти се пазят в профила ти.",
+  signIn: "Вход",
+  createAccount: "Създай профил",
+  username: "Потребителско име",
+  password: "Парола",
+  signupCode: "Код за регистрация",
+  toCreate: "Нов си? Създай профил",
+  toSignIn: "Вече имаш профил? Влез",
+  signOut: "Изход",
+  account: "Профил",
+  authErrors: {
+    invalid_username: "Потребителското име е от 3 до 32 латински букви, цифри, точки, тирета или долни черти.",
+    weak_password: "Паролата трябва да е поне 8 знака.",
+    username_taken: "Това потребителско име е заето.",
+    bad_credentials: "Грешно потребителско име или парола.",
+    rate_limited: "Твърде много опити. Изчакай няколко минути и опитай пак.",
+    bad_code: "Кодът за регистрация не е верен.",
+  },
+  serverDown: "Сървърът на dancho не отговаря в момента. Опитай отново след малко.",
+  dailyLimit: (limit: number) => `Използва днешните си ${limit} съобщения. Лимитът се подновява в полунощ UTC.`,
+  usage: (used: number, limit: number) => `${used} от ${limit} съобщения днес`,
+  language: "Език",
+};
+
+const STRINGS: Record<Lang, Strings> = { en, bg };
+const KEY = "dancho.lang";
+// The server names a fresh chat this until its first reply retitles it.
+const SERVER_DEFAULT_TITLE = "New chat";
+
+type I18n = { lang: Lang; setLang: (lang: Lang) => void; t: Strings; chatTitle: (title: string) => string };
+
+const I18nContext = createContext<I18n | null>(null);
+
+function initialLang(): Lang {
+  try {
+    const stored = localStorage.getItem(KEY);
+    if (stored === "en" || stored === "bg") return stored;
+  } catch {}
+  return navigator.language.toLowerCase().startsWith("bg") ? "bg" : "en";
+}
+
+export function I18nProvider({ children }: { children: React.ReactNode }) {
+  const [lang, setLangState] = useState<Lang>("en");
+
+  useEffect(() => {
+    // Read after mount: the page is prerendered, and storage only exists here.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLangState(initialLang());
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  const setLang = useCallback((next: Lang) => {
+    setLangState(next);
+    try {
+      localStorage.setItem(KEY, next);
+    } catch {}
+  }, []);
+
+  const value = useMemo<I18n>(() => {
+    const t = STRINGS[lang];
+    return {
+      lang,
+      setLang,
+      t,
+      chatTitle: (title) => (!title ? t.untitled : title === SERVER_DEFAULT_TITLE ? t.newChat : title),
+    };
+  }, [lang, setLang]);
+
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
+export function useI18n(): I18n {
+  const value = useContext(I18nContext);
+  if (!value) throw new Error("useI18n outside I18nProvider");
+  return value;
+}

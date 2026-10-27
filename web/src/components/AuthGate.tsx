@@ -1,0 +1,168 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, api } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+import type { Me } from "@/lib/types";
+import { ChatApp } from "./ChatApp";
+import { LangToggle } from "./LangToggle";
+
+type State = { kind: "loading" } | { kind: "out" } | { kind: "in"; me: Me } | { kind: "down" };
+
+export function AuthGate() {
+  const [state, setState] = useState<State>({ kind: "loading" });
+
+  const refresh = useCallback(async () => {
+    try {
+      setState({ kind: "in", me: await api.me() });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) setState({ kind: "out" });
+      else setState({ kind: "down" });
+    }
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- first load of who is signed in
+    void refresh();
+  }, [refresh]);
+
+  if (state.kind === "loading") return <Loader />;
+  if (state.kind === "in") {
+    return (
+      <ChatApp
+        me={state.me}
+        onUsage={refresh}
+        onSignOut={async () => {
+          try {
+            await api.logout();
+          } catch {}
+          setState({ kind: "out" });
+        }}
+      />
+    );
+  }
+  return <SignIn down={state.kind === "down"} onSignedIn={(me) => setState({ kind: "in", me })} />;
+}
+
+type Mode = "signIn" | "create";
+
+function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => void }) {
+  const { t } = useI18n();
+  const [mode, setMode] = useState<Mode>("signIn");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [needsCode, setNeedsCode] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const me = mode === "signIn" ? await api.login(username, password) : await api.register(username, password, code);
+      onSignedIn(me);
+    } catch (e) {
+      if (e instanceof ApiError && e.code) {
+        if (e.code === "bad_code") setNeedsCode(true);
+        setError(t.authErrors[e.code] ?? e.message);
+      } else {
+        setError(e instanceof ApiError ? e.message : t.serverDown);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const field =
+    "w-full rounded-[8px] border border-line-hi bg-elev px-3.5 py-2.5 text-ink outline-none placeholder:text-faint focus:border-accent";
+
+  return (
+    <div className="flex min-h-dvh flex-col">
+      <header className="flex h-14 items-center justify-between border-b border-line px-4 sm:px-6">
+        <span className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
+          dancho<span className="text-rust">.</span>
+        </span>
+        <LangToggle />
+      </header>
+      <main className="rise mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12 sm:px-6">
+        <p className="kicker mb-3">dancho</p>
+        <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.signInTitle}</h1>
+        <p className="mt-4 text-muted">{t.signInBody}</p>
+        <form
+          className="mt-8 flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <label className="flex flex-col gap-1.5">
+            <span className="label text-muted">{t.username}</span>
+            <input
+              className={field}
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              required
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="label text-muted">{t.password}</span>
+            <input
+              className={field}
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete={mode === "signIn" ? "current-password" : "new-password"}
+              required
+            />
+          </label>
+          {mode === "create" && needsCode && (
+            <label className="flex flex-col gap-1.5">
+              <span className="label text-muted">{t.signupCode}</span>
+              <input className={field} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" />
+            </label>
+          )}
+          <button
+            type="submit"
+            disabled={busy}
+            className="mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60"
+          >
+            {mode === "signIn" ? t.signIn : t.createAccount}
+          </button>
+        </form>
+        <button
+          type="button"
+          onClick={() => {
+            setMode(mode === "signIn" ? "create" : "signIn");
+            setError(null);
+          }}
+          className="mt-4 w-fit text-sm text-muted underline-offset-4 hover:text-ink hover:underline"
+        >
+          {mode === "signIn" ? t.toCreate : t.toSignIn}
+        </button>
+        {(error || down) && (
+          <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
+            {error ?? t.serverDown}
+          </p>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function Loader() {
+  return (
+    <div className="grid h-dvh place-items-center" role="status" aria-busy="true" aria-label="Loading">
+      <div className="flex flex-col items-center gap-5">
+        <span className="spinner" aria-hidden="true" />
+        <span className="font-mono text-base font-medium tracking-[0.04em] text-ink">
+          dancho<span className="text-rust">.</span>
+        </span>
+      </div>
+    </div>
+  );
+}

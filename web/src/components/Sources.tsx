@@ -1,11 +1,13 @@
+import { useI18n } from "@/lib/i18n";
 import type { Source } from "@/lib/types";
 import { hostOf } from "@/lib/url";
 
 export function Sources({ sources }: { sources: Source[] }) {
+  const { t } = useI18n();
   if (!sources.length) return null;
   return (
-    <section className="mt-5" aria-label="Sources">
-      <p className="kicker mb-2.5">Sources</p>
+    <section className="mt-5" aria-label={t.sources}>
+      <p className="kicker mb-2.5">{t.sources}</p>
       <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {sources.map((s, i) => (
           <li key={s.url}>

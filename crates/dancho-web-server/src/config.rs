@@ -8,6 +8,7 @@ const DEFAULT_MODEL: &str = "qwen3.7-plus";
 const DEFAULT_API_BASE: &str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
 const DEFAULT_ADDR: &str = "127.0.0.1:8787";
 const DEFAULT_DB: &str = "data/dancho-web.sqlite";
+const DEFAULT_DAILY_LIMIT: u32 = 50;
 
 #[derive(Clone)]
 pub struct Config {
@@ -18,6 +19,32 @@ pub struct Config {
     pub qwen_api_key: String,
     /// Absent means `web_search` is not offered to the model at all.
     pub serper_api_key: Option<String>,
+    pub auth: Auth,
+    pub daily_limit: u32,
+}
+
+#[derive(Clone)]
+pub enum Auth {
+    /// Everyone is the one local user. Only for a machine nobody else reaches.
+    Dev,
+    Password(Password),
+}
+
+#[derive(Clone)]
+pub struct Password {
+    /// The frontend's origin: the one origin allowed to call with credentials.
+    pub app_url: String,
+    /// Shared with subdomains, so `dancho.online` pages can send the cookie
+    /// to `api.dancho.online`. Absent means host-only.
+    pub cookie_domain: Option<String>,
+    /// Required to create an account, when set.
+    pub signup_code: Option<String>,
+}
+
+impl Password {
+    pub fn secure_cookies(&self) -> bool {
+        self.app_url.starts_with("https://")
+    }
 }
 
 impl Config {
@@ -28,6 +55,12 @@ impl Config {
         if dancho_model::builtin_profile(&model).is_none() {
             bail!("DANCHO_WEB_MODEL={model} is not a known dancho model profile");
         }
+        let daily_limit = match non_empty("DANCHO_WEB_DAILY_LIMIT") {
+            Some(raw) => raw
+                .parse()
+                .with_context(|| format!("DANCHO_WEB_DAILY_LIMIT={raw} is not a count"))?,
+            None => DEFAULT_DAILY_LIMIT,
+        };
         Ok(Self {
             addr: addr
                 .parse()
@@ -37,8 +70,25 @@ impl Config {
             api_base: non_empty("DANCHO_WEB_API_BASE").unwrap_or_else(|| DEFAULT_API_BASE.into()),
             qwen_api_key,
             serper_api_key: non_empty("SERPER_API_KEY"),
+            auth: auth_from_env()?,
+            daily_limit,
         })
     }
+}
+
+fn auth_from_env() -> Result<Auth> {
+    if non_empty("DANCHO_WEB_DEV_AUTH").as_deref() == Some("1") {
+        return Ok(Auth::Dev);
+    }
+    let app_url = non_empty("DANCHO_WEB_APP_URL").context(
+        "DANCHO_WEB_APP_URL is not set. Set it to the frontend's origin, or set \
+         DANCHO_WEB_DEV_AUTH=1 to run as one local user with no sign-in",
+    )?;
+    Ok(Auth::Password(Password {
+        app_url: app_url.trim_end_matches('/').to_owned(),
+        cookie_domain: non_empty("DANCHO_WEB_COOKIE_DOMAIN"),
+        signup_code: non_empty("DANCHO_WEB_SIGNUP_CODE"),
+    }))
 }
 
 fn non_empty(name: &str) -> Option<String> {

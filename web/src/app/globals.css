@@ -64,7 +64,7 @@
   --color-wash-blue: var(--pale-blue-bg);
   --color-wash-rust: var(--pale-rust-bg);
   --color-wash-green: var(--pale-green-bg);
-  --font-sans: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-space-grotesk), var(--font-onest), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, "SF Mono", Menlo, monospace;
   --ease-house: var(--ease);
 }
@@ -200,3 +200,25 @@ body {
 /* Space between prose and the tool rows around it. */
 .turn > .md:not(:first-child),
 .turn > .md + * { margin-top: 0.75rem; }
+
+/* Onest first in Bulgarian, so mixed Cyrillic and Latin share one face. */
+html:lang(bg) body {
+  font-family: var(--font-onest), var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+}
+
+/* The first-load spinner: a hairline ring with a rust arc going round. */
+.spinner {
+  display: block;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 9999px;
+  border: 3px solid var(--border-hi);
+  border-top-color: var(--rust);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 2.4s; }
+}

@@ -45,7 +45,7 @@ All bodies are JSON. Times are RFC 3339 strings. IDs are UUIDv7 strings.
 | GET | `/api/chats/{id}` | | `{ id, title, updated_at, messages: [Message] }` |
 | PATCH | `/api/chats/{id}` | `{ title }` | `{ id, title, updated_at }` |
 | DELETE | `/api/chats/{id}` | | 204 |
-| POST | `/api/chats/{id}/messages` | `{ content }` | `text/event-stream`, below |
+| POST | `/api/chats/{id}/messages` | `{ content, lang? }` | `text/event-stream`, below |
 | GET | `/api/health` | | `{ ok: true }` |
 
 `Message`: `{ id, role: "user" | "assistant", content, sources: [Source], created_at }`.
@@ -53,6 +53,11 @@ All bodies are JSON. Times are RFC 3339 strings. IDs are UUIDv7 strings.
 `[n](url)` links.
 
 Errors are `{ error: string }` with a 4xx or 5xx status.
+
+`lang` is `"en"` (default) or `"bg"`: the language chosen in the interface. It
+sets the reply's default language and searches Google as google.bg does
+(`gl=bg`, `hl=bg`). Tool summaries come back in it. People may still write in
+anything.
 
 ### Stream events
 

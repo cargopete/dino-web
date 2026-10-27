@@ -1,7 +1,9 @@
 mod api;
+mod auth;
 mod chat;
 mod config;
 mod db;
+mod lang;
 mod tools;
 
 #[cfg(test)]
@@ -16,11 +18,13 @@ use dancho_model::qwen::QwenConfig;
 use dancho_model::qwen::QwenSession;
 use dancho_protocol::ModelProfile;
 use dancho_protocol::ToolDefinition;
+use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
 use crate::chat::Engine;
 use crate::chat::SessionFactory;
+use crate::config::Auth;
 use crate::config::Config;
 use crate::tools::Tools;
 use crate::tools::search::Serper;
@@ -67,7 +71,18 @@ async fn main() -> anyhow::Result<()> {
         api_key: config.qwen_api_key.clone(),
         profile,
     });
-    let app = api::router(Engine::new(pool, tools, sessions)).layer(TraceLayer::new_for_http());
+    let cors = match &config.auth {
+        Auth::Password(password) => Some(cors(&password.app_url)?),
+        Auth::Dev => {
+            tracing::warn!("DANCHO_WEB_DEV_AUTH: everyone is the local user, with no sign-in");
+            None
+        }
+    };
+    let engine =
+        Engine::new(pool, tools, sessions).with_auth(config.auth.clone(), config.daily_limit);
+    let app = api::router(engine)
+        .layer(tower::util::option_layer(cors))
+        .layer(TraceLayer::new_for_http());
 
     let listener = tokio::net::TcpListener::bind(config.addr)
         .await
@@ -79,4 +94,18 @@ async fn main() -> anyhow::Result<()> {
         })
         .await?;
     Ok(())
+}
+
+/// The frontend lives on another origin and sends the session cookie, so it is
+/// the one origin allowed, and credentials are allowed for it alone.
+fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
+    use axum::http::HeaderValue;
+    use axum::http::Method;
+    use axum::http::header;
+
+    Ok(CorsLayer::new()
+        .allow_origin(HeaderValue::from_str(app_url).context("DANCHO_WEB_APP_URL")?)
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_headers([header::CONTENT_TYPE, header::ACCEPT]))
 }

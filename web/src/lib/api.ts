@@ -1,26 +1,36 @@
 import { readSse } from "./sse";
-import type { Chat, ChatSummary, StreamEvent } from "./types";
+import type { Chat, ChatSummary, Me, StreamEvent } from "./types";
+import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
 const BASE = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string | null = null,
+  ) {
+    super(message);
+  }
+}
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}/api${path}`, {
     ...init,
+    credentials: "include",
     headers: { "content-type": "application/json", ...init?.headers },
   });
-  if (!res.ok) throw new ApiError(await errorText(res));
+  if (!res.ok) throw await toError(res);
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
-async function errorText(res: Response): Promise<string> {
+async function toError(res: Response): Promise<ApiError> {
   try {
-    const body = (await res.json()) as { error?: string };
-    if (body.error) return body.error;
+    const body = (await res.json()) as { error?: string; code?: string | null };
+    if (body.error) return new ApiError(body.error, res.status, body.code ?? null);
   } catch {}
-  return `${res.status} ${res.statusText}`;
+  return new ApiError(`${res.status} ${res.statusText}`, res.status);
 }
 
 export const api = {
@@ -30,20 +40,29 @@ export const api = {
   renameChat: (id: string, title: string) =>
     call<ChatSummary>(`/chats/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
   deleteChat: (id: string) => call<void>(`/chats/${id}`, { method: "DELETE" }),
+  // Bounded, so an unreachable server shows a message instead of a blank page.
+  me: () => call<Me>("/me", { signal: AbortSignal.timeout(8000) }),
+  logout: () => call<void>("/auth/logout", { method: "POST" }),
+  login: (username: string, password: string) =>
+    call<Me>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  register: (username: string, password: string, code: string) =>
+    call<Me>("/auth/register", { method: "POST", body: JSON.stringify({ username, password, code: code || undefined }) }),
 };
 
 export async function* sendMessage(
   id: string,
   content: string,
+  lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const res = await fetch(`${BASE}/api/chats/${id}/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, lang }),
+    credentials: "include",
     signal,
   });
-  if (!res.ok || !res.body) throw new ApiError(await errorText(res));
+  if (!res.ok || !res.body) throw await toError(res);
   for await (const raw of readSse(res.body)) {
     let data: unknown;
     try {
@@ -54,3 +73,4 @@ export async function* sendMessage(
     yield { event: raw.event, data } as StreamEvent;
   }
 }
+

@@ -1,17 +1,24 @@
 "use client";
 
 import { useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import { useChats } from "@/lib/useChats";
+import type { Me } from "@/lib/types";
 import { Composer } from "./Composer";
 import { EmptyState } from "./EmptyState";
 import { IconMenu, IconPlus } from "./Icons";
+import { LangToggle } from "./LangToggle";
 import { Sidebar } from "./Sidebar";
 import { Thread } from "./Thread";
 
-export function ChatApp() {
-  const c = useChats();
+type Props = { me: Me; onUsage: () => void; onSignOut: () => void };
+
+export function ChatApp({ me, onUsage, onSignOut }: Props) {
+  const c = useChats(onUsage, me.usage.limit);
+  const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
-  const title = c.chats.find((x) => x.id === c.activeId)?.title;
+  const found = c.chats.find((x) => x.id === c.activeId);
+  const title = found ? chatTitle(found.title) : t.newChat;
   const turns = c.thread?.turns ?? [];
   const close = <T extends unknown[]>(fn: (...a: T) => void) => (...a: T) => {
     setDrawer(false);
@@ -29,39 +36,42 @@ export function ChatApp() {
         onSelect={close((id: string) => c.select(id))}
         onRename={c.rename}
         onDelete={c.remove}
+        me={me}
+        onSignOut={onSignOut}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
           <button
             type="button"
             onClick={() => setDrawer(true)}
-            aria-label="Open chat list"
+            aria-label={t.openList}
             className="grid size-9 place-items-center rounded-[6px] text-muted hover:text-ink md:hidden"
           >
             <IconMenu />
           </button>
-          <p className="min-w-0 flex-1 truncate text-[0.95rem] font-medium">{title ?? "New chat"}</p>
+          <p className="min-w-0 flex-1 truncate text-[0.95rem] font-medium">{title}</p>
           <button
             type="button"
             onClick={() => c.select(null)}
-            aria-label="New chat"
+            aria-label={t.newChat}
             className="grid size-9 place-items-center rounded-[6px] text-muted hover:text-ink md:hidden"
           >
             <IconPlus />
           </button>
+          <LangToggle />
         </header>
         {c.listError && (
           <div role="alert" className="flex items-center gap-3 border-b border-line bg-wash-rust px-5 py-2 text-sm">
-            <span className="label text-rust">Error</span>
-            <span className="min-w-0 flex-1 truncate">{c.listError}</span>
+            <span className="label text-rust">{t.error}</span>
+            <span className="min-w-0 flex-1 truncate">{t[`${c.listError.kind}Failed`]}: {c.listError.detail}</span>
             <button type="button" onClick={c.dismissError} className="label text-muted hover:text-ink">
-              Dismiss
+              {t.dismiss}
             </button>
           </div>
         )}
         {c.thread?.error ? (
           <div className="mx-auto w-full max-w-3xl flex-1 px-6 py-10">
-            <p className="kicker mb-2">Chat unavailable</p>
+            <p className="kicker mb-2">{t.chatUnavailable}</p>
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (

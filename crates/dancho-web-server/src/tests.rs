@@ -79,14 +79,16 @@ struct Factory {
     inputs: Arc<Mutex<Vec<TurnInput>>>,
     restored: Arc<Mutex<Option<SessionState>>>,
     tools_offered: Mutex<Vec<String>>,
+    prompt: Mutex<String>,
 }
 
 impl SessionFactory for Factory {
     fn create(
         &self,
-        _system_prompt: String,
+        system_prompt: String,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
+        *self.prompt.lock().unwrap() = system_prompt;
         *self.tools_offered.lock().unwrap() = tools.into_iter().map(|t| t.name).collect();
         Ok(Box::new(Scripted {
             profile: dancho_model::builtin_profile("qwen3.7-plus").unwrap(),
@@ -97,15 +99,17 @@ impl SessionFactory for Factory {
     }
 }
 
-async fn fake_serper(hits: Arc<AtomicUsize>) -> String {
+async fn fake_serper(hits: Arc<AtomicUsize>, seen: Arc<Mutex<Vec<Value>>>) -> String {
     let app = Router::new().route(
         "/search",
         axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
             let hits = hits.clone();
+            let seen = seen.clone();
             async move {
                 hits.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(headers["x-api-key"], "test-key");
                 let body: Value = serde_json::from_str(&body).unwrap();
+                seen.lock().unwrap().push(body.clone());
                 assert_eq!(body["q"], "sofia weather");
                 axum::Json(json!({
                     "organic": [
@@ -161,7 +165,8 @@ fn sse_events(body: &str) -> Vec<(String, Value)> {
 #[allow(clippy::too_many_lines)]
 async fn a_reply_searches_streams_cites_and_is_saved() {
     let hits = Arc::new(AtomicUsize::new(0));
-    let endpoint = fake_serper(hits.clone()).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = fake_serper(hits.clone(), seen.clone()).await;
     let search_turn = vec![
         ModelEvent::ToolCallCompleted {
             call: ToolCall {
@@ -201,6 +206,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         inputs: Arc::default(),
         restored: Arc::default(),
         tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
@@ -255,6 +261,10 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
     );
     assert_eq!(done["sources"].as_array().unwrap().len(), 1);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(
+        seen.lock().unwrap()[0].get("gl").is_none(),
+        "English keeps Google's defaults"
+    );
     assert_eq!(
         *factory.tools_offered.lock().unwrap(),
         ["web_search", "web_fetch"]
@@ -310,6 +320,7 @@ async fn bad_requests_are_refused_before_the_model_runs() {
         inputs: Arc::default(),
         restored: Arc::default(),
         tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
@@ -352,4 +363,354 @@ async fn bad_requests_are_refused_before_the_model_runs() {
         "Trip plans"
     );
     assert!(factory.inputs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn bulgarian_reaches_the_prompt_the_search_and_the_summaries() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = fake_serper(hits, seen.clone()).await;
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            vec![
+                ModelEvent::ToolCallCompleted {
+                    call: ToolCall {
+                        id: "c".into(),
+                        name: "web_search".into(),
+                        arguments: json!({ "query": "sofia weather" }),
+                    },
+                },
+                ModelEvent::Finished {
+                    reason: StopReason::ToolUse,
+                },
+            ],
+            vec![
+                ModelEvent::TextDelta {
+                    text: "Слънчево.".into(),
+                },
+                ModelEvent::Finished {
+                    reason: StopReason::EndTurn,
+                },
+            ],
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let (_, body) = send(&app, "POST", "/api/chats", Some(json!({}))).await;
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Времето в София?", "lang": "bg" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("Reply in Bulgarian")
+    );
+    let search = seen.lock().unwrap()[0].clone();
+    assert_eq!(
+        (search["gl"].as_str(), search["hl"].as_str()),
+        (Some("bg"), Some("bg"))
+    );
+    let events = sse_events(&body);
+    let done = events.iter().find(|(n, _)| n == "tool_done").unwrap();
+    assert_eq!(done.1["summary"], "1 нов резултат");
+    let title = events.iter().find(|(n, _)| n == "title").unwrap();
+    assert_eq!(title.1["title"], "Времето в София?");
+
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "hi", "lang": "fr" })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "an unknown language is refused"
+    );
+}
+
+async fn call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let request = request
+        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+fn set_cookies(headers: &axum::http::HeaderMap) -> Vec<String> {
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn account(
+    app: &Router,
+    action: &str,
+    username: &str,
+    password: &str,
+) -> (StatusCode, Option<String>, Value) {
+    let (status, headers, body) = call(
+        app,
+        "POST",
+        &format!("/api/auth/{action}"),
+        None,
+        Some(json!({ "username": username, "password": password })),
+    )
+    .await;
+    let session = set_cookies(&headers).into_iter().next().map(|c| {
+        for attribute in [
+            "HttpOnly",
+            "Secure",
+            "SameSite=Lax",
+            "Domain=dancho.example",
+        ] {
+            assert!(c.contains(attribute), "{attribute} missing from {c}");
+        }
+        c.split(';').next().unwrap().to_owned()
+    });
+    (
+        status,
+        session,
+        serde_json::from_str(&body).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn accounts_sessions_limits_and_isolation() {
+    let reply = || {
+        vec![vec![
+            ModelEvent::TextDelta { text: "ok".into() },
+            ModelEvent::Finished {
+                reason: StopReason::EndTurn,
+            },
+        ]]
+    };
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([reply(), reply()])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+    });
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory).with_auth(auth, 1));
+
+    let (status, _, _) = call(&app, "GET", "/api/me", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        "/api/chats",
+        Some("dancho_session=forged"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _, body) = account(&app, "register", "x", "longenough").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_username"))
+    );
+    let (status, _, body) = account(&app, "register", "alice", "short").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("weak_password"))
+    );
+
+    let (status, alice, body) = account(&app, "register", "Alice", "correct horse").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["username"], "alice");
+    let alice = alice.expect("registering signs in");
+    let (status, _, body) = account(&app, "register", "alice", "another one").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("username_taken"))
+    );
+
+    let (status, _, body) = account(&app, "login", "alice", "wrong password").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("bad_credentials"))
+    );
+    let (status, _, body) = account(&app, "login", "nobody", "whatever1").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("bad_credentials"))
+    );
+    let (status, again, _) = account(&app, "login", "ALICE", "correct horse").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(again.is_some());
+
+    let (status, _, body) = call(&app, "GET", "/api/me", Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let me: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(me["usage"], json!({ "used": 0, "limit": 1 }));
+
+    let (_, _, body) = call(&app, "POST", "/api/chats", Some(&alice), Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uri = format!("/api/chats/{chat}/messages");
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &uri,
+        Some(&alice),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &uri,
+        Some(&alice),
+        Some(json!({"content": "again"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["code"],
+        "daily_limit"
+    );
+
+    // Deleting the chat does not hand the message back.
+    call(
+        &app,
+        "DELETE",
+        &format!("/api/chats/{chat}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    let (_, _, body) = call(&app, "GET", "/api/me", Some(&alice), None).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["usage"]["used"],
+        1
+    );
+
+    let (_, _, body) = call(&app, "POST", "/api/chats", Some(&alice), Some(json!({}))).await;
+    let alices = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, bob, _) = account(&app, "register", "bob", "bobs password").await;
+    let bob = bob.unwrap();
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{alices}"),
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot read alice's chat"
+    );
+    let (_, _, body) = call(&app, "GET", "/api/chats", Some(&bob), None).await;
+    assert_eq!(body, "[]");
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{alices}/messages"),
+        Some(&bob),
+        Some(json!({"content": "x"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, _) = call(&app, "POST", "/api/auth/logout", Some(&alice), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = call(&app, "GET", "/api/me", Some(&alice), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = call(&app, "GET", "/api/me", Some(&bob), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Ten failed sign-ins from one address, then the eleventh is refused outright.
+    for _ in 0..8 {
+        account(&app, "login", "bob", "nope nope").await;
+    }
+    let (status, _, body) = account(&app, "login", "bob", "bobs password").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("rate_limited"))
+    );
+}
+
+#[tokio::test]
+async fn a_sign_up_code_gates_new_accounts() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::default(),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+    });
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: Some("letmein".into()),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory).with_auth(auth, 5));
+    let (status, _, body) = account(&app, "register", "carol", "carols password").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("bad_code"))
+    );
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/auth/register",
+        None,
+        Some(json!({ "username": "carol", "password": "carols password", "code": "letmein" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

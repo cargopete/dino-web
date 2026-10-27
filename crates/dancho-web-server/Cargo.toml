@@ -8,27 +8,31 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1.0.100"
+argon2 = "0.5"
+base64 = "0.22.1"
 axum = "0.8"
 dancho-model.workspace = true
 dancho-protocol.workspace = true
 futures-util = "0.3.31"
+getrandom = "0.3"
 html2text = "0.17.4"
 reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls", "stream"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
+sha2 = "0.11.0"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "derive"] }
 thiserror = "2.0.17"
-time = "0.3"
+time = { version = "0.3", features = ["formatting", "macros"] }
 tokio = { version = "1.48.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream = "0.1"
-tower-http = { version = "0.6", features = ["trace"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
-tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

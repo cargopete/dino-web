@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import { IconArrowUp, IconStop } from "./Icons";
 
 type Props = { busy: boolean; onSend: (text: string) => void; onStop: () => void; autoFocusKey: string };
 
 export function Composer({ busy, onSend, onStop, autoFocusKey }: Props) {
   const [text, setText] = useState("");
+  const { t } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -21,9 +23,9 @@ export function Composer({ busy, onSend, onStop, autoFocusKey }: Props) {
   }, [text]);
 
   const submit = () => {
-    const t = text.trim();
-    if (!t || busy) return;
-    onSend(t);
+    const value = text.trim();
+    if (!value || busy) return;
+    onSend(value);
     setText("");
   };
 
@@ -37,7 +39,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey }: Props) {
     >
       <div className="flex items-end gap-2 rounded-[12px] border border-line-hi bg-elev p-2 pl-4 focus-within:border-accent">
         <label htmlFor="composer" className="sr-only">
-          Message
+          {t.message}
         </label>
         <textarea
           id="composer"
@@ -51,14 +53,14 @@ export function Composer({ busy, onSend, onStop, autoFocusKey }: Props) {
               submit();
             }
           }}
-          placeholder="Ask anything"
+          placeholder={t.placeholder}
           className="max-h-60 min-h-[2.25rem] flex-1 resize-none bg-transparent py-1.5 leading-relaxed text-ink outline-none placeholder:text-faint focus-visible:outline-none"
         />
         {busy ? (
           <button
             type="button"
             onClick={onStop}
-            aria-label="Stop"
+            aria-label={t.stop}
             className="grid size-9 shrink-0 place-items-center rounded-[8px] border border-line-hi bg-inset text-ink transition hover:border-rust hover:text-rust active:scale-[0.98]"
           >
             <IconStop />
@@ -66,7 +68,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey }: Props) {
         ) : (
           <button
             type="submit"
-            aria-label="Send"
+            aria-label={t.send}
             disabled={!text.trim()}
             className="grid size-9 shrink-0 place-items-center rounded-[8px] bg-accent text-bg transition active:scale-[0.98] disabled:bg-inset disabled:text-faint"
           >
@@ -75,7 +77,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey }: Props) {
         )}
       </div>
       <p className="label mt-2 hidden text-center text-faint sm:block">
-        Enter to send · Shift+Enter for a new line
+        {t.hint}
       </p>
     </form>
   );
