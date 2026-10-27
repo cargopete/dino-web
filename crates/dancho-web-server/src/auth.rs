@@ -193,11 +193,28 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
     }))
 }
 
+/// Also renews the session: the page asks on every load and after every
+/// reply, so someone who keeps using dancho is never signed out.
 async fn me(
     State(engine): State<Engine>,
+    headers: HeaderMap,
     CurrentUser(user): CurrentUser,
 ) -> Result<Response, ApiError> {
-    Ok(Json(me_json(&engine, &user).await?).into_response())
+    let body = Json(me_json(&engine, &user).await?);
+    let (Auth::Password(settings), Some(token)) = (&*engine.auth, cookie(&headers, SESSION_COOKIE))
+    else {
+        return Ok(body.into_response());
+    };
+    sqlx::query(
+        "UPDATE sessions SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+30 days') \
+         WHERE token_hash = ?",
+    )
+    .bind(hash(&token))
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let renewed = set_cookie(settings, &token, SESSION_SECONDS);
+    Ok(([(header::SET_COOKIE, renewed)], body).into_response())
 }
 
 fn password_auth(engine: &Engine) -> Result<&Password, ApiError> {

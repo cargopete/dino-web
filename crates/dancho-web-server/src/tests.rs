@@ -750,6 +750,29 @@ async fn accounts_sessions_limits_and_isolation() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
+    // A session in use is renewed, so a regular is never signed out.
+    sqlx::query("UPDATE sessions SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 day')")
+        .execute(&probe)
+        .await
+        .unwrap();
+    let (status, headers, _) = call(&app, "GET", "/api/me", Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let renewed = set_cookies(&headers);
+    assert_eq!(renewed.len(), 1);
+    assert!(renewed[0].starts_with(&format!("{alice};")), "{renewed:?}");
+    assert!(renewed[0].contains("Max-Age=2592000"), "{renewed:?}");
+    let soonest: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions s JOIN users u ON u.id = s.user_id \
+         WHERE u.username = 'alice' AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+29 days')",
+    )
+    .fetch_one(&probe)
+    .await
+    .unwrap();
+    assert_eq!(
+        soonest, 1,
+        "the session in use was pushed back to thirty days"
+    );
+
     let (status, _, _) = call(&app, "POST", "/api/auth/logout", Some(&alice), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _, _) = call(&app, "GET", "/api/me", Some(&alice), None).await;
