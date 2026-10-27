@@ -6,7 +6,8 @@ set -euo pipefail
 
 data="$HOME/dancho-web/data"
 key="$HOME/.ssh/dancho-backup"
-dest="root@89.167.109.4"
+# Over the tailnet: the key is only accepted from the ThinkPad's tailnet address.
+dest="root@100.82.188.91"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 snapshot=$(mktemp --suffix=.sqlite)
 trap 'rm -f "$snapshot"' EXIT
