@@ -64,7 +64,10 @@ impl ModelSession for Scripted {
             provider: ProviderKind::Qwen,
             model_key: "scripted".into(),
             version: 1,
-            payload: json!({ "turns": self.inputs.lock().unwrap().len() }),
+            // One message per turn, in the chat shape, so it can be handed to Claude.
+            payload: (0..self.inputs.lock().unwrap().len())
+                .map(|_| json!({ "role": "user", "content": "turn" }))
+                .collect(),
         })
     }
 
@@ -305,7 +308,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         .unwrap()
         .clone()
         .expect("history restored");
-    assert_eq!(restored.payload, json!({ "turns": 2 }));
+    assert_eq!(restored.payload.as_array().unwrap().len(), 2);
 
     let (_, body) = send(&app, "GET", "/api/chats", None).await;
     assert_eq!(
@@ -1178,7 +1181,7 @@ async fn models_photos_and_drawing() {
                 calling("d2", "generate_image", json!({ "prompt": "a cat" })),
                 saying("Here it is."),
             ],
-            // 3: a different model, same chat.
+            // 3: Ultra, same chat.
             vec![saying("Still here.")],
         ])),
         inputs: Arc::default(),
@@ -1193,6 +1196,7 @@ async fn models_photos_and_drawing() {
         crate::images::Store::new(dir, pool.clone(), Some("https://api.example".into())).unwrap();
     let app = api::router(
         Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_claude(true)
             .with_files(store)
             .with_painter(painter, 1),
     );
@@ -1201,9 +1205,10 @@ async fn models_photos_and_drawing() {
     let models: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         models[0],
-        json!({"key": "qwen3.7-plus", "name": "Qwen 3.7 Plus", "vision": true, "default": true, "expensive": false})
+        json!({"key": "qwen3.7-plus", "name": "Qwen 3.7 Plus", "level": "normal", "default": true, "expensive": false})
     );
-    assert_eq!(models.as_array().unwrap().len(), 5);
+    assert_eq!(models[1]["level"], "ultra");
+    assert_eq!(models.as_array().unwrap().len(), 2);
 
     let (status, body) = upload_bytes(&app, None, b"<svg onload=alert(1)>").await;
     assert_eq!(
@@ -1238,16 +1243,6 @@ async fn models_photos_and_drawing() {
         ),
         (StatusCode::BAD_REQUEST, Some("unknown_model"))
     );
-    let (status, _, body) =
-        send(json!({"content": "", "images": [photo_id], "model": "glm-5.3"})).await;
-    assert_eq!(
-        (
-            status,
-            serde_json::from_str::<Value>(&body).unwrap()["code"].as_str()
-        ),
-        (StatusCode::BAD_REQUEST, Some("model_cannot_see"))
-    );
-
     // 1: a photo alone, to the default model, which sees it with its id.
     let (status, _, body) = send(json!({"content": "", "images": [photo_id]})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1326,13 +1321,8 @@ async fn models_photos_and_drawing() {
             .starts_with("attachment;")
     );
 
-    // A model that cannot see may not continue a chat with photos in it.
-    let (status, _, body) = send(json!({"content": "and now?", "model": "deepseek-v4-pro"})).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("model_cannot_see"));
-
-    // 3: another model that can see carries the chat's history over.
-    let (status, _, body) = send(json!({"content": "and now?", "model": "qwen3.8-max"})).await;
+    // 3: Ultra carries the chat's history over, photos and all.
+    let (status, _, body) = send(json!({"content": "and now?", "model": "claude-opus-5.5"})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         sse_events(&body)
@@ -1340,13 +1330,13 @@ async fn models_photos_and_drawing() {
             .find(|(n, _)| n == "done")
             .unwrap()
             .1["model"],
-        "qwen3.8-max"
+        "claude-opus-5.5"
     );
     let restored = factory.restored.lock().unwrap().clone().unwrap();
-    assert_eq!(restored.model_key, "qwen3.8-max");
+    assert_eq!(restored.model_key, "claude-opus-5.5");
     assert_eq!(
         *factory.models.lock().unwrap(),
-        ["qwen3.7-plus", "qwen3.7-plus", "qwen3.8-max"]
+        ["qwen3.7-plus", "qwen3.7-plus", "claude-opus-5.5"]
     );
 
     let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
@@ -1362,14 +1352,46 @@ async fn models_photos_and_drawing() {
     let (_, _, body) = call(&app, "GET", "/api/admin/usage", None, None).await;
     let usage: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(usage["images"]["today"], 1);
-    let today = usage["qwen"]["today"].as_array().unwrap();
-    assert!(
-        today
-            .iter()
-            .any(|row| row["model"] == "qwen3.8-max" && row["replies"] == 1),
-        "{usage}"
-    );
     assert_eq!(usage["quota_exhausted"], Value::Null);
+}
+
+#[tokio::test]
+async fn claude_answers_when_qwen_cannot() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([
+            // Qwen is unreachable, then Claude answers.
+            vec![],
+            vec![saying("From Claude.")],
+        ])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let events = sse_events(&body);
+    assert!(events.iter().all(|(n, _)| n != "error"), "{body}");
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["model"], "claude-opus-5.5");
+    assert_eq!(done["content"], "From Claude.");
+    assert_eq!(*factory.models.lock().unwrap(), ["claude-opus-5.5"]);
+    assert!(factory.prompt.lock().unwrap().contains("claude-opus-5.5"));
 }
 
 /// A stand-in for docgen.py: keeps the outline it was given, writes a placeholder.
@@ -1629,13 +1651,13 @@ async fn documents_in() {
         .as_str()
         .unwrap()
         .to_owned();
-    // A model that cannot see may still read documents; a message may be only files.
+    // A message may be only files.
     let (status, _, body) = call(
         &app,
         "POST",
         &format!("/api/chats/{chat}/messages"),
         None,
-        Some(json!({ "content": "", "model": "glm-5.3", "files": [pdf["id"], scan["id"]] })),
+        Some(json!({ "content": "", "files": [pdf["id"], scan["id"]] })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

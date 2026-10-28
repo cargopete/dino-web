@@ -123,6 +123,20 @@ struct Draft {
     recorder: Recorder,
 }
 
+impl Draft {
+    /// Nothing but thinking has reached the browser yet.
+    fn untouched(&self) -> bool {
+        self.text.is_empty() && !self.recorder.has_tools()
+    }
+}
+
+struct Attempt {
+    model: String,
+    session: Option<Box<dyn ModelSession>>,
+    draft: Draft,
+    ending: Ending,
+}
+
 /// A photo sent with a message, already checked and read from disk.
 pub struct Attachment {
     pub image: ImageRef,
@@ -483,7 +497,6 @@ impl Engine {
             chat,
             content,
             lang,
-            model,
             images,
             documents,
             ..
@@ -495,27 +508,24 @@ impl Engine {
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
 
-        let Some(mut session) = self.start(ask, &asked_id, tx).await? else {
-            return Ok(());
-        };
-
-        self.restore(session.as_mut(), &chat.id).await?;
-
-        let mut draft = Draft {
-            user: user.clone(),
-            chat: chat.id.clone(),
-            text: String::new(),
-            sources: Vec::new(),
-            images: Vec::new(),
-            files: Vec::new(),
-            searches: 0,
-            fetches: 0,
-            recorder: Recorder::start(&session.profile().key),
-        };
-        let input = model_input(content, images, documents, &ask.texts);
-        let ending = self
-            .run_turns(session.as_mut(), input, lang, tx, &mut draft)
-            .await;
+        let mut tried = self.attempt(ask, &ask.model, tx).await?;
+        if let Ending::Failed(reason) = &tried.ending
+            && self.claude
+            && ask.model != crate::models::CLAUDE
+            && tried.draft.untouched()
+        {
+            tracing::warn!(chat = %chat.id, "{} failed, trying Claude: {reason}", ask.model);
+            let note = format!("{} failed: {reason}", ask.model);
+            tried = self.attempt(ask, crate::models::CLAUDE, tx).await?;
+            tried.draft.recorder.note(note);
+        }
+        let Attempt {
+            model,
+            mut session,
+            draft,
+            ending,
+        } = tried;
+        let model = model.as_str();
         let Draft {
             text,
             sources,
@@ -534,7 +544,7 @@ impl Engine {
             Ending::Failed(message) => recorder.finish(TraceEnding::Failed, Some(message.clone())),
         };
 
-        if matches!(ending, Ending::Finished) {
+        if let (Ending::Finished, Some(session)) = (&ending, session.as_mut()) {
             self.save_history(session.as_mut(), &chat.id).await?;
         }
         if !text.is_empty()
@@ -568,30 +578,49 @@ impl Engine {
         Ok(())
     }
 
-    /// The model session for this reply, or `None` when it could not be made,
-    /// which is traced and told to the person.
-    async fn start(
+    /// One model's go at the reply. A session that cannot be made is a failed
+    /// attempt with nothing shown, so the caller may try another model.
+    async fn attempt(
         &self,
         ask: &Ask,
-        asked: &str,
+        model: &str,
         tx: &mpsc::Sender<Event>,
-    ) -> anyhow::Result<Option<Box<dyn ModelSession>>> {
+    ) -> anyhow::Result<Attempt> {
+        let mut draft = Draft {
+            user: ask.user.clone(),
+            chat: ask.chat.id.clone(),
+            text: String::new(),
+            sources: Vec::new(),
+            images: Vec::new(),
+            files: Vec::new(),
+            searches: 0,
+            fetches: 0,
+            recorder: Recorder::start(model),
+        };
         let memory = self.memory(&ask.user).await?;
-        let prompt = system_prompt(ask.lang, &ask.model, memory.as_deref(), ask.sensitive);
-        match self.sessions.create(&ask.model, prompt, self.definitions()) {
-            Ok(session) => Ok(Some(session)),
+        let prompt = system_prompt(ask.lang, model, memory.as_deref(), ask.sensitive);
+        let mut session = match self.sessions.create(model, prompt, self.definitions()) {
+            Ok(session) => session,
             Err(error) => {
-                let trace =
-                    Recorder::start("").finish(TraceEnding::Failed, Some(error.to_string()));
-                self.save_trace(asked, None, &trace).await?;
-                let _ = tx
-                    .send(Event::Error {
-                        message: error.to_string(),
-                    })
-                    .await;
-                Ok(None)
+                return Ok(Attempt {
+                    model: model.to_owned(),
+                    session: None,
+                    draft,
+                    ending: Ending::Failed(error.to_string()),
+                });
             }
-        }
+        };
+        self.restore(session.as_mut(), &ask.chat.id).await?;
+        let input = model_input(&ask.content, &ask.images, &ask.documents, &ask.texts);
+        let ending = self
+            .run_turns(session.as_mut(), input, ask.lang, tx, &mut draft)
+            .await;
+        Ok(Attempt {
+            model: model.to_owned(),
+            session: Some(session),
+            draft,
+            ending,
+        })
     }
 
     /// The note about this person, or `None` in a ghost chat, which neither

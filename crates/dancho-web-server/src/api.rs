@@ -328,13 +328,6 @@ async fn send_message(
             "at most {MAX_IMAGES} photos per message"
         )));
     }
-    if !body.images.is_empty() && !crate::models::can_see(&model) {
-        return Err(ApiError::coded(
-            StatusCode::BAD_REQUEST,
-            "model_cannot_see",
-            format!("{model} cannot read photos"),
-        ));
-    }
     if body.files.len() > MAX_DOCUMENTS {
         return Err(ApiError::bad_request(format!(
             "at most {MAX_DOCUMENTS} files per message"
@@ -342,25 +335,6 @@ async fn send_message(
     }
     let images = attachments(&engine, &user, &body.images).await?;
     let documents = documents(&engine, &user, &body.files).await?;
-    if body.images.is_empty() && !crate::models::can_see(&model) {
-        // Earlier photos are in the history the model is sent; one that cannot
-        // see would fail partway into the reply instead of here.
-        let photos: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM message_images mi JOIN messages m ON m.id = mi.message_id \
-             WHERE m.chat_id = ? AND m.role = 'user'",
-        )
-        .bind(&id)
-        .fetch_one(&engine.pool)
-        .await
-        .map_err(anyhow::Error::from)?;
-        if photos > 0 {
-            return Err(ApiError::coded(
-                StatusCode::BAD_REQUEST,
-                "model_cannot_see",
-                format!("this chat has photos, and {model} cannot read them"),
-            ));
-        }
-    }
     if content.chars().count() > MAX_MESSAGE_CHARS {
         return Err(ApiError::bad_request(format!(
             "a message is at most {MAX_MESSAGE_CHARS} characters"
