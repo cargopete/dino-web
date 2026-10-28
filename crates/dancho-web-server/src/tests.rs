@@ -1201,7 +1201,7 @@ async fn models_photos_and_drawing() {
     let models: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         models[0],
-        json!({"key": "qwen3.7-plus", "name": "Qwen 3.7 Plus", "vision": true, "default": true})
+        json!({"key": "qwen3.7-plus", "name": "Qwen 3.7 Plus", "vision": true, "default": true, "expensive": false})
     );
     assert_eq!(models.as_array().unwrap().len(), 5);
 

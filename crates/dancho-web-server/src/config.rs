@@ -17,6 +17,8 @@ pub struct Config {
     pub model: String,
     pub api_base: String,
     pub qwen_api_key: String,
+    /// Absent means Claude is not offered.
+    pub anthropic_api_key: Option<String>,
     /// Absent means `web_search` is not offered to the model at all.
     pub serper_api_key: Option<String>,
     pub auth: Auth,
@@ -103,6 +105,7 @@ impl Config {
             model,
             api_base: non_empty("DANCHO_WEB_API_BASE").unwrap_or_else(|| DEFAULT_API_BASE.into()),
             qwen_api_key,
+            anthropic_api_key: non_empty("ANTHROPIC_API_KEY"),
             serper_api_key: non_empty("SERPER_API_KEY"),
             auth: auth_from_env()?,
             daily_limit,

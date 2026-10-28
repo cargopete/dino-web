@@ -219,7 +219,7 @@ async fn send_message(
         return Err(ApiError::bad_request("the message is empty"));
     }
     let model = body.model.unwrap_or_else(|| engine.default_model.clone());
-    if !crate::models::is_offered(&model) {
+    if !crate::models::is_offered(&model, engine.claude) {
         return Err(ApiError::coded(
             StatusCode::BAD_REQUEST,
             "unknown_model",
@@ -372,7 +372,7 @@ async fn feedback(
 }
 
 async fn models(State(engine): State<Engine>, _: CurrentUser) -> Json<Vec<crate::models::Choice>> {
-    Json(crate::models::offered(&engine.default_model))
+    Json(crate::models::offered(&engine.default_model, engine.claude))
 }
 
 /// Photos the sender uploaded, read back from disk in the order given.

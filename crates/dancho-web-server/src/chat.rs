@@ -74,6 +74,8 @@ pub struct Engine {
     /// Usernames allowed into `/api/admin`.
     pub admins: Arc<Vec<String>>,
     pub default_model: String,
+    /// Whether Claude may be picked; it needs its own key.
+    pub claude: bool,
     pub files: Option<Arc<Store>>,
     pub painter: Option<Arc<Painter>>,
     pub docgen: Option<Arc<crate::docs::DocGen>>,
@@ -229,6 +231,7 @@ impl Engine {
             limiter: Arc::default(),
             admins: Arc::default(),
             default_model: crate::models::DEFAULT.into(),
+            claude: false,
             files: None,
             painter: None,
             docgen: None,
@@ -242,6 +245,12 @@ impl Engine {
     #[must_use]
     pub fn with_model(mut self, model: String) -> Self {
         self.default_model = model;
+        self
+    }
+
+    #[must_use]
+    pub fn with_claude(mut self, claude: bool) -> Self {
+        self.claude = claude;
         self
     }
 
@@ -568,20 +577,20 @@ impl Engine {
         Ok(out)
     }
 
-    /// Puts the chat's saved history into a new session. Every offered model
-    /// speaks the same protocol through the same adapter, so the history carries
-    /// over when the model changes; anything else starts afresh, and says so.
+    /// Puts the chat's saved history into a new session, translated when the
+    /// chat moves between Qwen and Claude. Anything that will not translate
+    /// starts afresh, and says so.
     async fn restore(&self, session: &mut dyn ModelSession, chat: &str) -> anyhow::Result<()> {
         let Some(saved) = db::load_state(&self.pool, chat).await? else {
             return Ok(());
         };
-        let key = session.profile().key.clone();
+        let profile = session.profile().clone();
         let restored = serde_json::from_str::<SessionState>(&saved)
             .map_err(|error| error.to_string())
-            .and_then(|mut state| {
-                state.model_key = key;
-                session.restore_state(&state).map_err(|e| e.to_string())
-            });
+            .and_then(|state| {
+                dancho_model::fallback::hand_over(&state, &profile).map_err(|e| e.to_string())
+            })
+            .and_then(|state| session.restore_state(&state).map_err(|e| e.to_string()));
         if let Err(error) = restored {
             tracing::warn!(chat = %chat, "starting the model history afresh: {error}");
         }
