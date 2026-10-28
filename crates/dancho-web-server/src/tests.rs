@@ -2122,3 +2122,53 @@ async fn without_ghosts_a_ghost_chat_is_refused() {
     let (status, _) = send(&app, "GET", "/api/chats/ghost-nothing", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn sensitive_messages_carry_browser_read_files_into_ghost_chats_only() {
+    let factory = scripted(vec![vec![saying("IBAN_1 received 10.00 from EMAIL_1.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_ghosts(db::open_ghosts().await.unwrap(), None);
+    let app = api::router(engine);
+    let message = json!({
+        "content": "Who paid IBAN_1?",
+        "sensitive": true,
+        "texts": [{ "name": "statement.csv", "text": "iban,from\nIBAN_1,EMAIL_1\n" }],
+    });
+
+    let kept = new_chat(&app).await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{kept}/messages"),
+        Some(message.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("sensitive_needs_ghost"), "{body}");
+
+    let (_, body) = send(&app, "POST", "/api/chats?ghost=true", None).await;
+    let ghost = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uri = format!("/api/chats/{ghost}/messages");
+    let mut with_photo = message.clone();
+    with_photo["images"] = json!(["some-upload"]);
+    let (status, body) = send(&app, "POST", &uri, Some(with_photo)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("sensitive_local_only"), "{body}");
+
+    let (status, body) = send(&app, "POST", &uri, Some(message)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("IBAN_1 received"));
+    assert!(factory.prompt.lock().unwrap().contains("stand-ins"));
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::User { content } = &inputs[0] else {
+        panic!("{inputs:?}");
+    };
+    assert_eq!(
+        content,
+        "Who paid IBAN_1?\n\n[File attached: statement.csv]\niban,from\nIBAN_1,EMAIL_1\n\n[End of statement.csv]"
+    );
+}

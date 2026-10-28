@@ -47,4 +47,5 @@ export const IconGhost = (p: P) => (
     <circle cx="14" cy="11" r="0.9" fill="currentColor" stroke="none" />
   </Svg>
 );
+export const IconLock = (p: P) => <Svg {...p}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></Svg>;
 export const IconAddSquare = (p: P) => <Svg {...p}><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M12 8.5v7M8.5 12h7" /></Svg>;

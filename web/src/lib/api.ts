@@ -76,18 +76,33 @@ export const api = {
 
 const uploads = (ghost: boolean) => (ghost ? "/uploads?ghost=true" : "/uploads");
 
-export type Outgoing = { content: string; model?: string; images?: string[]; files?: string[] };
+export type Outgoing = {
+  content: string;
+  model?: string;
+  images?: string[];
+  files?: string[];
+  sensitive?: boolean;
+  texts?: { name: string; text: string }[];
+};
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files }: Outgoing,
+  { content, model, images, files, sensitive, texts }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const res = await fetch(`${BASE}/api/chats/${id}/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify({ content, lang, model, images: images?.length ? images : undefined, files: files?.length ? files : undefined }),
+    body: JSON.stringify({
+      content,
+      lang,
+      model,
+      images: images?.length ? images : undefined,
+      files: files?.length ? files : undefined,
+      sensitive: sensitive || undefined,
+      texts: texts?.length ? texts : undefined,
+    }),
     credentials: "include",
     signal,
   });

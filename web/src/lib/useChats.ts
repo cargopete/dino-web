@@ -3,12 +3,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, sendMessage } from "./api";
 import { useI18n } from "./i18n";
+import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from "./sensitive";
 import { applyEvent, fromMessage, settle, withInterruption, type Turn } from "./thread";
 import type { ChatSummary, FileRef, ImageRef } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
 export type ListError = { kind: "load" | "start" | "rename" | "delete"; detail: string };
-export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[] };
+// `local` are files a sensitive chat reads in the browser instead of uploading.
+export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[] };
+// A sensitive chat is a ghost chat whose private details are masked in the tab.
+export type Mode = "kept" | "ghost" | "sensitive";
 
 // The server's prefix for a chat it holds in memory only.
 export const isGhost = (id: string | null) => !!id?.startsWith("ghost-");
@@ -31,9 +35,11 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [listError, setListError] = useState<ListError | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
-  // Whether the next chat started is a ghost; an open chat's own id says what it is.
-  const [ghostNext, setGhostNext] = useState(false);
+  // What the next chat started is; an open chat's id and masker say what it is.
+  const [modeNext, setModeNext] = useState<Mode>("kept");
   const active = useRef<string | null>(null);
+  // Held only here, so the stand-ins mean nothing once the tab has gone.
+  const maskers = useRef(new Map<string, Masker>());
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [streaming, setStreaming] = useState<Record<string, true>>({});
   const controllers = useRef(new Map<string, AbortController>());
@@ -71,6 +77,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     const left = active.current;
     if (left && left !== id && isGhost(left)) {
       controllers.current.get(left)?.abort();
+      maskers.current.get(left)?.free();
+      maskers.current.delete(left);
       setThreads((all) => without(all, left));
       void api.deleteChat(left).catch(() => {});
     }
@@ -81,18 +89,27 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const select = useCallback(
     (id: string | null, push = true) => {
       open(id);
-      setGhostNext(false);
+      setModeNext("kept");
       if (push) setHash(id);
       if (id && !controllers.current.has(id)) void load(id);
     },
     [open, load],
   );
 
-  const toggleGhost = useCallback(() => {
-    const on = active.current ? isGhost(active.current) : ghostNext;
-    select(null);
-    setGhostNext(!on);
-  }, [select, ghostNext]);
+  const modeOf = useCallback(
+    (id: string | null): Mode => (!id ? modeNext : maskers.current.has(id) ? "sensitive" : isGhost(id) ? "ghost" : "kept"),
+    [modeNext],
+  );
+
+  // Pressing the mode already on leaves it for an ordinary chat.
+  const switchMode = useCallback(
+    (to: Mode) => {
+      const now = modeOf(active.current);
+      select(null);
+      setModeNext(now === to ? "kept" : to);
+    },
+    [select, modeOf],
+  );
 
   useEffect(() => {
     const onHide = (e: PageTransitionEvent) => {
@@ -112,15 +129,17 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   }, [select]);
 
   const send = useCallback(
-    async (content: string, { model, images = [], files = [] }: SendExtras = {}) => {
+    async (content: string, { model, images = [], files = [], local = [] }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
         try {
-          const chat = await api.createChat(ghostNext);
+          const masker = modeNext === "sensitive" ? await newMasker() : null;
+          const chat = await api.createChat(modeNext !== "kept");
           id = chat.id;
+          if (masker) maskers.current.set(chat.id, masker);
           setThreads((all) => ({ ...all, [chat.id]: { turns: [] } }));
           open(chat.id);
-          if (!ghostNext) {
+          if (modeNext === "kept") {
             setChats((cs) => [chat, ...cs]);
             setHash(chat.id);
           }
@@ -131,6 +150,22 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       }
       const strings = t;
       const chatId = id;
+      const masker = maskers.current.get(chatId);
+      let sent = content;
+      let texts: LocalText[] = [];
+      let masked = 0;
+      if (masker) {
+        const before = masker.count;
+        try {
+          sent = masker.mask(content);
+          texts = await Promise.all(local.map((f) => readLocal(f, masker)));
+        } catch (e) {
+          setListError({ kind: "start", detail: e instanceof Unreadable ? strings.cannotReadHere : (e as Error).message });
+          return;
+        }
+        masked = masker.count - before;
+        files = local.map((f, i) => ({ id: `local-${i}-${f.name}`, url: "", name: f.name, media_type: f.type }));
+      }
       const stamp = Date.now().toString(36);
       const userKey = `u-${stamp}`;
       const replyKey = `a-${stamp}`;
@@ -139,7 +174,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         [chatId]: {
           turns: [
             ...(all[chatId]?.turns ?? []).filter((t) => !t.interrupted),
-            { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [], images, files },
+            { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [], images, files, masked },
             { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true },
           ],
         },
@@ -149,9 +184,13 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       controllers.current.set(chatId, ctl);
       setStreaming((s) => ({ ...s, [chatId]: true }));
       try {
-        const outgoing = { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id) };
+        const outgoing = masker
+          ? { content: sent, model, sensitive: true, texts }
+          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id) };
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
           if (ev.event === "user") {
+            // The server saw only stand-ins and no files; the turn keeps what was typed.
+            if (masker) continue;
             const sent = ev.data;
             patchTurn(chatId, userKey, (t) => ({ ...t, images: sent.images ?? t.images, files: sent.files ?? t.files }));
             continue;
@@ -189,7 +228,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         onSettled?.();
       }
     },
-    [activeId, ghostNext, open, patchTurn, touch, lang, t, onSettled, limit, onMemory],
+    [activeId, modeNext, open, patchTurn, touch, lang, t, onSettled, limit, onMemory],
   );
 
   const stop = useCallback(() => {
@@ -230,8 +269,10 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     chats,
     listError,
     activeId,
-    ghost: activeId ? isGhost(activeId) : ghostNext,
-    toggleGhost,
+    mode: modeOf(activeId),
+    switchMode,
+    // Stand-ins in a sensitive chat's reply put back, here and nowhere else.
+    restore: activeId && maskers.current.has(activeId) ? (text: string) => maskers.current.get(activeId)!.restore(text) : undefined,
     thread: activeId ? threads[activeId] : undefined,
     busy: !!(activeId && streaming[activeId]),
     select,

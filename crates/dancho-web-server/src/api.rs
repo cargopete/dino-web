@@ -228,6 +228,61 @@ struct NewMessage {
     images: Vec<String>,
     #[serde(default)]
     files: Vec<String>,
+    #[serde(default)]
+    sensitive: bool,
+    #[serde(default)]
+    texts: Vec<crate::chat::TextIn>,
+}
+
+impl NewMessage {
+    fn is_empty(&self) -> bool {
+        self.content.trim().is_empty()
+            && self.images.is_empty()
+            && self.files.is_empty()
+            && self.texts.is_empty()
+    }
+}
+
+/// What files the browser read itself may hold, together, in characters.
+const MAX_TEXT_CHARS: usize = 160_000;
+
+fn check_sensitive(engine: &Engine, body: &NewMessage) -> ApiResult<()> {
+    if !body.sensitive && body.texts.is_empty() {
+        return Ok(());
+    }
+    // The stand-in map lives in the tab; a kept chat would outlive it.
+    if !engine.ghost {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "sensitive_needs_ghost",
+            "a sensitive message goes only to a ghost chat",
+        ));
+    }
+    if !body.images.is_empty() || !body.files.is_empty() {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "sensitive_local_only",
+            "a sensitive chat reads files in the browser and takes no uploads",
+        ));
+    }
+    if body.texts.len() > MAX_DOCUMENTS {
+        return Err(ApiError::bad_request(format!(
+            "at most {MAX_DOCUMENTS} files per message"
+        )));
+    }
+    let chars: usize = body
+        .texts
+        .iter()
+        .map(|t| t.text.chars().count() + t.name.chars().count())
+        .sum();
+    if chars > MAX_TEXT_CHARS {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "too_long",
+            format!("the files hold at most {MAX_TEXT_CHARS} characters together"),
+        ));
+    }
+    Ok(())
 }
 
 const MAX_DOCUMENTS: usize = 3;
@@ -255,10 +310,11 @@ async fn send_message(
 ) -> ApiResult<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>> {
     let accounts = engine;
     let engine = place(&accounts, &id)?;
-    let content = body.content.trim().to_owned();
-    if content.is_empty() && body.images.is_empty() && body.files.is_empty() {
+    check_sensitive(&engine, &body)?;
+    if body.is_empty() {
         return Err(ApiError::bad_request("the message is empty"));
     }
+    let content = body.content.trim().to_owned();
     let model = body.model.unwrap_or_else(|| engine.default_model.clone());
     if !crate::models::is_offered(&model, engine.claude) {
         return Err(ApiError::coded(
@@ -341,6 +397,8 @@ async fn send_message(
         model,
         images,
         documents,
+        texts: body.texts,
+        sensitive: body.sensitive,
     };
     tokio::spawn(engine.reply(ask, tx, busy));
     let stream = ReceiverStream::new(rx).map(|event| {

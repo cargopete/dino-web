@@ -109,3 +109,20 @@ in `data/ghost-files`, outside the backed-up `data/files`, cleared at startup.
 
 Every other chat route takes a ghost id as it is; `GET /api/chats/{id}` gains
 `ghost: boolean`.
+
+## Sensitive chats
+
+A ghost chat whose private details never reach the server. In the browser,
+`crates/dancho-sensitive` (built to wasm by `web/scripts/build-sensitive.sh`,
+output committed under `web/src/wasm/`) replaces email addresses, IBANs, card
+numbers (Luhn), EGNs (date and check digit) and phone numbers with stand-ins
+such as `EMAIL_1`, and puts them back into the reply. The map is held by the
+tab only. Files are read in the browser too: CSV through burrmill-ingest,
+XLSX as CSV per sheet, PDF through pdf.js, DOCX/PPTX/ODT from their XML, and
+plain text; only the masked text is sent. Photos are refused. Names and
+addresses are not detected.
+
+`POST /api/chats/{id}/messages` takes `sensitive: true` and
+`texts: [{ name, text }]` (at most 3, 160,000 characters together), in ghost
+chats only (`sensitive_needs_ghost`), and never with uploads
+(`sensitive_local_only`). The model is told the stand-ins are placeholders.

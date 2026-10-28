@@ -146,6 +146,16 @@ pub struct Ask {
     pub model: String,
     pub images: Vec<Attachment>,
     pub documents: Vec<DocumentIn>,
+    /// Files the browser read and masked itself; the server never had them.
+    pub texts: Vec<TextIn>,
+    /// Private details in this message are stand-ins like `EMAIL_1`.
+    pub sensitive: bool,
+}
+
+#[derive(serde::Deserialize)]
+pub struct TextIn {
+    pub name: String,
+    pub text: String,
 }
 
 const GENERATE_IMAGE: &str = "generate_image";
@@ -476,6 +486,7 @@ impl Engine {
             model,
             images,
             documents,
+            ..
         } = ask;
         let lang = *lang;
         let asked = self
@@ -484,23 +495,8 @@ impl Engine {
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
 
-        let mut session = match self.sessions.create(
-            model,
-            system_prompt(lang, model, self.memory(user).await?.as_deref()),
-            self.definitions(),
-        ) {
-            Ok(session) => session,
-            Err(error) => {
-                let trace =
-                    Recorder::start("").finish(TraceEnding::Failed, Some(error.to_string()));
-                self.save_trace(&asked_id, None, &trace).await?;
-                let _ = tx
-                    .send(Event::Error {
-                        message: error.to_string(),
-                    })
-                    .await;
-                return Ok(());
-            }
+        let Some(mut session) = self.start(ask, &asked_id, tx).await? else {
+            return Ok(());
         };
 
         self.restore(session.as_mut(), &chat.id).await?;
@@ -516,7 +512,7 @@ impl Engine {
             fetches: 0,
             recorder: Recorder::start(&session.profile().key),
         };
-        let input = model_input(content, images, documents);
+        let input = model_input(content, images, documents, &ask.texts);
         let ending = self
             .run_turns(session.as_mut(), input, lang, tx, &mut draft)
             .await;
@@ -570,6 +566,32 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// The model session for this reply, or `None` when it could not be made,
+    /// which is traced and told to the person.
+    async fn start(
+        &self,
+        ask: &Ask,
+        asked: &str,
+        tx: &mpsc::Sender<Event>,
+    ) -> anyhow::Result<Option<Box<dyn ModelSession>>> {
+        let memory = self.memory(&ask.user).await?;
+        let prompt = system_prompt(ask.lang, &ask.model, memory.as_deref(), ask.sensitive);
+        match self.sessions.create(&ask.model, prompt, self.definitions()) {
+            Ok(session) => Ok(Some(session)),
+            Err(error) => {
+                let trace =
+                    Recorder::start("").finish(TraceEnding::Failed, Some(error.to_string()));
+                self.save_trace(asked, None, &trace).await?;
+                let _ = tx
+                    .send(Event::Error {
+                        message: error.to_string(),
+                    })
+                    .await;
+                Ok(None)
+            }
+        }
     }
 
     /// The note about this person, or `None` in a ghost chat, which neither
@@ -1134,10 +1156,21 @@ impl Engine {
 
 /// What the model is sent for this message: the text, and any photos with
 /// their ids, so it can name one to `edit_image`.
-fn model_input(content: &str, images: &[Attachment], documents: &[DocumentIn]) -> TurnInput {
+fn model_input(
+    content: &str,
+    images: &[Attachment],
+    documents: &[DocumentIn],
+    texts: &[TextIn],
+) -> TurnInput {
     use std::fmt::Write as _;
 
     let mut content = content.to_owned();
+    for TextIn { name, text } in texts {
+        let _ = write!(
+            content,
+            "\n\n[File attached: {name}]\n{text}\n[End of {name}]"
+        );
+    }
     for doc in documents {
         let name = &doc.file.name;
         match &doc.text {
@@ -1354,9 +1387,9 @@ fn image_done(
     }
 }
 
-fn system_prompt(lang: Lang, model: &str, memory: Option<&str>) -> String {
+fn system_prompt(lang: Lang, model: &str, memory: Option<&str>, sensitive: bool) -> String {
     let today = time::OffsetDateTime::now_utc().date();
-    let remembering = match memory.map(str::trim) {
+    let mut remembering = match memory.map(str::trim) {
         None => GHOST_RULE.to_owned(),
         Some(memory) => {
             let known = if memory.is_empty() {
@@ -1369,6 +1402,10 @@ fn system_prompt(lang: Lang, model: &str, memory: Option<&str>) -> String {
             )
         }
     };
+    if sensitive {
+        remembering.push_str("\n\n");
+        remembering.push_str(SENSITIVE_RULE);
+    }
     format!(
         "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions, \
          made by Petko for his family. This reply is written by the model {model}. If asked how \
@@ -1410,6 +1447,12 @@ const MEMORY_RULE: &str = "When they tell you something lasting about themselves
      with the whole note rewritten to include it, short and factual, and say in a few words that \
      you will remember. If they ask you to forget something, rewrite the note without it. Do not \
      store passwords, card or ID numbers, health or other sensitive details unless they ask you to.";
+
+const SENSITIVE_RULE: &str = "Private details in this chat, such as email addresses, IBANs, \
+     card, phone and personal ID numbers, were replaced in the person's browser with stand-ins \
+     like EMAIL_1, IBAN_2 or PHONE_1 before reaching you, and their browser puts the real values \
+     back into your reply. Use a stand-in exactly as written wherever you mean that detail, never \
+     guess what it stands for, and never search the web for one.";
 
 const GHOST_RULE: &str = "This is a ghost chat: it is not saved to the person's history, the \
      operator cannot see it, and it is deleted when they leave. You know nothing about them from \

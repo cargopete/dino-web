@@ -188,7 +188,9 @@ async function stream(req, res, chat) {
   if (ids.length && !model.vision) return json(res, 400, { error: `${model.key} cannot see images`, code: "model_cannot_see" });
   if (docIds.length > 3) return json(res, 400, { error: "at most 3 files", code: "too_many_files" });
   if (docIds.some((id) => !files.get(id)?.name)) return json(res, 400, { error: "unknown file", code: "unknown_file" });
-  if (!content && !ids.length && !docIds.length) return json(res, 400, { error: "content is empty" });
+  const texts = Array.isArray(body.texts) ? body.texts : [];
+  if (body.sensitive && !chat.id.startsWith("ghost-")) return json(res, 400, { error: "not a ghost chat", code: "sensitive_needs_ghost" });
+  if (!content && !ids.length && !docIds.length && !texts.length) return json(res, 400, { error: "content is empty" });
 
   res.writeHead(200, {
     "content-type": "text/event-stream",
@@ -207,6 +209,19 @@ async function stream(req, res, chat) {
   const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, model: null, images: ids.map(fileRef), files: docIds.map(docRef), trace: null };
   chat.messages.push(user);
   send("user", bare(user));
+
+  // A sensitive message: log exactly what arrived, and answer with the stand-ins it held.
+  if (body.sensitive) {
+    console.log("sensitive message received: " + JSON.stringify({ content, texts }));
+    const all = [content, ...texts.map((t) => t.text)].join("\n");
+    const seen = [...new Set(all.match(/\b[A-Z]+_\d+\b/g) ?? [])];
+    const text = seen.length ? `I can see ${seen.join(", ")}. ${seen[0]} is noted.` : "Nothing private here.";
+    send("text", { text });
+    const reply = { id: randomUUID(), role: "assistant", content: text, sources: [], created_at: now(), feedback: null, model: model.key, images: [], trace: null };
+    chat.messages.push(reply);
+    send("done", bare(reply));
+    return res.end();
+  }
 
   await wait(300);
   send("reasoning", { text: "The user wants practical guidance. " });
