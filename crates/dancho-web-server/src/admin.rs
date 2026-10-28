@@ -260,12 +260,14 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
             .await
         }
     };
+    // Once Claude steps in, the reply finishes and Qwen's refusal is only a note.
     let exhausted: Option<(String, String)> = sqlx::query_as(
-        "SELECT json_extract(trace, '$.started_at'), json_extract(trace, '$.error') FROM traces \
-         WHERE json_extract(trace, '$.ending') = 'failed' \
-         AND lower(json_extract(trace, '$.error')) LIKE '%quota%' \
-         AND json_extract(trace, '$.started_at') >= ? \
-         ORDER BY json_extract(trace, '$.started_at') DESC LIMIT 1",
+        "SELECT json_extract(t.trace, '$.started_at'), coalesce(n.value, json_extract(t.trace, '$.error')) \
+         FROM traces t LEFT JOIN json_each(t.trace, '$.notes') n ON lower(n.value) LIKE '%quota%' \
+         WHERE (n.value IS NOT NULL OR (json_extract(t.trace, '$.ending') = 'failed' \
+           AND lower(json_extract(t.trace, '$.error')) LIKE '%quota%')) \
+         AND json_extract(t.trace, '$.started_at') >= ? \
+         ORDER BY json_extract(t.trace, '$.started_at') DESC LIMIT 1",
     )
     .bind(format!(
         "{}T00:00:00Z",

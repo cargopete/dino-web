@@ -100,6 +100,10 @@ impl Recorder {
         self.trace.tools.push(tool);
     }
 
+    pub fn has_tools(&self) -> bool {
+        !self.trace.tools.is_empty()
+    }
+
     pub fn finish(mut self, ending: Ending, error: Option<String>) -> Trace {
         self.trace.ending = ending;
         self.trace.error = error;

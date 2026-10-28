@@ -29,18 +29,15 @@ export function useModels() {
     );
   }, []);
 
-  // `remember: false` is for the switch photos force, which should not outlive the page.
-  const choose = useCallback((key: string, remember = true) => {
+  const choose = useCallback((key: string) => {
     setChosen(key);
-    if (!remember) return;
     try {
       localStorage.setItem(KEY, key);
     } catch {}
   }, []);
 
   const current = list.find((m) => m.key === chosen) ?? list.find((m) => m.default) ?? list[0];
-  const vision = list.find((m) => m.vision && m.default) ?? list.find((m) => m.vision);
-  return { list, current, vision, choose };
+  return { list, current, choose };
 }
 
 export type Models = ReturnType<typeof useModels>;

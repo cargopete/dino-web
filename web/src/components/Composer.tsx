@@ -42,8 +42,6 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [note, setNote] = useState<string | null>(null);
-  // The model chosen before photos forced a switch, restored if they are all removed.
-  const [switchedFrom, setSwitchedFrom] = useState<string | null>(null);
   const { t, lang } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -108,12 +106,6 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
     const room = MAX_PHOTOS - photos.length;
     const picked = images.slice(0, Math.max(0, room));
     if (images.length > room) notes.push(t.photoLimit);
-    const { current, vision } = models;
-    if (picked.length && current && !current.vision && vision) {
-      setSwitchedFrom(current.key);
-      models.choose(vision.key, false);
-      notes.push(t.switchedModel(vision.name));
-    }
     setNote(notes.join(" ") || null);
     if (!picked.length) return;
     const added = picked.map((file) => ({ key: ++seq.current, preview: URL.createObjectURL(file), status: "uploading" as const }));
@@ -172,10 +164,6 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
     const rest = photos.filter((p) => p.key !== key);
     setPhotos(rest);
     setNote(null);
-    if (!rest.length && switchedFrom) {
-      models.choose(switchedFrom, false);
-      setSwitchedFrom(null);
-    }
   };
 
   const all = [...photos, ...docs];
@@ -195,7 +183,6 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
     setPhotos([]);
     setDocs([]);
     setNote(null);
-    setSwitchedFrom(null);
   };
 
   const tool = "grid size-8 shrink-0 place-items-center rounded-[6px] text-muted transition-colors hover:bg-inset hover:text-ink disabled:text-faint disabled:hover:bg-transparent";
@@ -341,11 +328,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
             <ModelPicker
               models={models.list}
               current={models.current}
-              needsVision={photos.length > 0}
-              onPick={(key) => {
-                models.choose(key);
-                setSwitchedFrom(null);
-              }}
+              onPick={models.choose}
             />
           )}
           <span className="flex-1" />

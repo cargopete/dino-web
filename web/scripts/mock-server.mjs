@@ -13,11 +13,9 @@ const ghosts = new Map();
 const users = new Map();
 const files = new Map();
 const MODELS = [
-  { key: "qwen3.7-plus", name: "Qwen 3.7 Plus", vision: true, default: true },
-  { key: "qwen3.8-max", name: "Qwen 3.8 Max", vision: true, default: false },
-  { key: "qwen3.7-max", name: "Qwen 3.7 Max", vision: false, default: false },
-  { key: "deepseek-v4-pro", name: "DeepSeek V4 Pro", vision: false, default: false },
-  { key: "glm-5.3", name: "GLM 5.3", vision: false, default: false },
+  { key: "claude-haiku-5.5", name: "Claude Haiku 5.5", level: "light", default: false, expensive: false },
+  { key: "qwen3.7-plus", name: "Qwen 3.7 Plus", level: "normal", default: true, expensive: false, backup: { key: "claude-sonnet-5.5", name: "Claude Sonnet 5.5" } },
+  { key: "claude-opus-5.5", name: "Claude Opus 5.5", level: "ultra", default: false, expensive: true },
 ];
 const IMAGE_LIMIT = 10;
 const MEMORY_LIMIT = 2000;
@@ -185,7 +183,6 @@ async function stream(req, res, chat) {
   if (!model) return json(res, 400, { error: "unknown model", code: "unknown_model" });
   if (ids.length > 4) return json(res, 400, { error: "at most 4 images", code: "too_many_images" });
   if (ids.some((id) => !files.has(id))) return json(res, 400, { error: "unknown image", code: "unknown_image" });
-  if (ids.length && !model.vision) return json(res, 400, { error: `${model.key} cannot see images`, code: "model_cannot_see" });
   if (docIds.length > 3) return json(res, 400, { error: "at most 3 files", code: "too_many_files" });
   if (docIds.some((id) => !files.get(id)?.name)) return json(res, 400, { error: "unknown file", code: "unknown_file" });
   const texts = Array.isArray(body.texts) ? body.texts : [];
