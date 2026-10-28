@@ -11,7 +11,8 @@ import type { Mode } from "@/lib/useChats";
 import { toJpeg, Unreadable } from "@/lib/photos";
 import { useDictation } from "@/lib/speech";
 import type { FileRef, ImageRef } from "@/lib/types";
-import { IconArrowUp, IconClose, IconImage, IconMic, IconStop } from "./Icons";
+import { CameraDialog } from "./CameraDialog";
+import { IconArrowUp, IconCamera, IconClose, IconImage, IconMic, IconStop } from "./Icons";
 import { Badge, label } from "./Images";
 import { ModelPicker } from "./ModelPicker";
 
@@ -46,6 +47,8 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
   const { t, lang } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const [webcam, setWebcam] = useState(false);
   const seq = useRef(0);
   const live = useRef(photos);
   const dictation = useDictation(lang, setText, useCallback(() => setNote(t.micDenied), [t]));
@@ -287,6 +290,31 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
               e.target.value = "";
             }}
           />
+          {/* A phone opens its own camera from `capture`; a computer ignores it, so it gets the webcam dialog. */}
+          <input
+            ref={camera}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            hidden
+            onChange={(e) => {
+              attach([...(e.target.files ?? [])]);
+              e.target.value = "";
+            }}
+          />
+          {!sensitive && (
+            <button
+              type="button"
+              onClick={() => (matchMedia("(pointer: coarse)").matches ? camera.current?.click() : setWebcam(true))}
+              disabled={photos.length >= MAX_PHOTOS}
+              aria-label={t.takePhoto}
+              title={t.takePhoto}
+              className={tool}
+            >
+              <IconCamera />
+            </button>
+          )}
+          {webcam && <CameraDialog onShot={(photo) => attach([photo])} onClose={() => setWebcam(false)} />}
           <button
             type="button"
             onClick={() => picker.current?.click()}
