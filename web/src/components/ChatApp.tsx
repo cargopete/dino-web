@@ -7,7 +7,7 @@ import { useChats } from "@/lib/useChats";
 import type { FileRef, ImageRef, Me } from "@/lib/types";
 import { Composer } from "./Composer";
 import { EmptyState } from "./EmptyState";
-import { IconMenu, IconPlus } from "./Icons";
+import { IconGhost, IconLock, IconMenu, IconPlus } from "./Icons";
 import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
 import { Sidebar } from "./Sidebar";
@@ -22,12 +22,25 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const c = useChats(onUsage, me.usage.limit, setMemory);
   const models = useModels();
   const names = Object.fromEntries(models.list.map((m) => [m.key, m.name]));
-  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = []) =>
-    c.send(text, { model: models.current?.key, images, files });
+  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = []) =>
+    c.send(text, { model: models.current?.key, images, files, local });
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
   const found = c.chats.find((x) => x.id === c.activeId);
-  const title = found ? chatTitle(found.title) : t.newChat;
+  const title = c.mode === "sensitive" ? t.sensitiveChat : c.mode === "ghost" ? t.ghostChat : found ? chatTitle(found.title) : t.newChat;
+  const ModeIcon = c.mode === "sensitive" ? IconLock : IconGhost;
+  const modeButton = (mode: "ghost" | "sensitive", Icon: typeof IconGhost, start: string, leave: string) => (
+    <button
+      type="button"
+      onClick={close(() => c.switchMode(mode))}
+      aria-pressed={c.mode === mode}
+      aria-label={c.mode === mode ? leave : start}
+      title={c.mode === mode ? leave : start}
+      className={`grid size-9 place-items-center rounded-[6px] transition hover:text-ink ${c.mode === mode ? "text-accent" : "text-muted"}`}
+    >
+      <Icon />
+    </button>
+  );
   const turns = c.thread?.turns ?? [];
   const close = <T extends unknown[]>(fn: (...a: T) => void) => (...a: T) => {
     setDrawer(false);
@@ -61,7 +74,12 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           >
             <IconMenu />
           </button>
-          <p className="min-w-0 flex-1 truncate text-[0.95rem] font-medium">{title}</p>
+          <p className="flex min-w-0 flex-1 items-center gap-2 text-[0.95rem] font-medium">
+            {c.mode !== "kept" && <ModeIcon width={16} height={16} className="shrink-0 text-accent" />}
+            <span className="truncate">{title}</span>
+          </p>
+          {modeButton("ghost", IconGhost, t.ghostStart, t.ghostLeave)}
+          {modeButton("sensitive", IconLock, t.sensitiveStart, t.sensitiveLeave)}
           <button
             type="button"
             onClick={() => c.select(null)}
@@ -87,13 +105,21 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} names={names} busy={c.busy} onSend={(text) => void send(text)} />
+          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} restore={c.restore} onSend={(text) => void send(text)} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : (
-          <EmptyState onPick={(prompt) => void send(prompt)} />
+          <EmptyState mode={c.mode} onPick={(prompt) => void send(prompt)} />
         )}
-        <Composer busy={c.busy} onSend={send} onStop={c.stop} autoFocusKey={c.activeId ?? "new"} models={models} />
+        <Composer
+          key={c.mode}
+          busy={c.busy}
+          onSend={send}
+          onStop={c.stop}
+          autoFocusKey={c.activeId ?? "new"}
+          models={models}
+          mode={c.mode}
+        />
       </main>
     </div>
   );

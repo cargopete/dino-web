@@ -1958,3 +1958,217 @@ async fn a_stopping_server_takes_no_new_replies_and_unanswered_questions_are_mar
         "only once"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn ghost_chats_leave_nothing_behind() {
+    let factory = scripted(vec![
+        vec![
+            calling("m1", "update_memory", json!({ "memory": "Secret." })),
+            saying("A ghost chat cannot remember that."),
+        ],
+        vec![saying("A blue bicycle.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    db::set_memory(&pool, db::LOCAL_USER, "Lives in Plovdiv.")
+        .await
+        .unwrap();
+    let ghosts = db::open_ghosts().await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-ghosts-{}", db::new_id()));
+    let ghost_files = crate::images::Store::new(dir.clone(), ghosts.clone(), None).unwrap();
+    let files_dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let files = crate::images::Store::new(files_dir, pool.clone(), None).unwrap();
+    let engine = Engine::new(pool.clone(), Tools::new(None), factory.clone())
+        .with_files(files)
+        .with_ghosts(ghosts.clone(), Some(ghost_files));
+    let app = api::router(engine.clone());
+    let count = |table: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    let (status, body) = send(&app, "POST", "/api/chats?ghost=true", None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(id.starts_with("ghost-"));
+    let uri = format!("/api/chats/{id}/messages");
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "Remember: secret" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(!names.contains(&"memory"), "{names:?}");
+    let tool = events.iter().find(|(n, _)| n == "tool_done").unwrap();
+    assert_eq!(tool.1["ok"], false);
+    let reply = events.iter().find(|(n, _)| n == "done").unwrap().1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("This is a ghost chat"));
+    assert!(!prompt.contains("Plovdiv"), "the memory is not read");
+    assert_eq!(
+        *factory.tools_offered.lock().unwrap(),
+        ["web_fetch"],
+        "no update_memory"
+    );
+    assert_eq!(
+        db::memory(&pool, db::LOCAL_USER).await.unwrap(),
+        "Lives in Plovdiv."
+    );
+
+    // A photo sent into it goes to the ghost store, not the kept one.
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/uploads?ghost=true")
+        .header("content-type", "image/png")
+        .body(Body::from(&b"\x89PNG\r\n\x1a\nghost-photo"[..]))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let photo = serde_json::from_slice::<Value>(&bytes).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _) = send(&app, "GET", &format!("/api/files/{photo}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "What is this?", "images": [photo] })),
+    )
+    .await;
+    assert!(body.contains("A blue bicycle."));
+
+    // Readable while it lasts, and never listed, traced or kept on disk.
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    let chat: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(chat["ghost"], true);
+    assert_eq!(chat["messages"].as_array().unwrap().len(), 4);
+    let (_, body) = send(&app, "GET", "/api/chats", None).await;
+    assert_eq!(body, "[]");
+    for table in ["chats", "messages", "traces", "chat_state", "files"] {
+        assert_eq!(count(table).await, 0, "{table}");
+    }
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/messages/{reply}/feedback"),
+        Some(json!({ "rating": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(&app, "GET", &format!("/api/admin/chats/{id}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The daily count still counts.
+    assert_eq!(count("usage").await, 1);
+
+    // Leaving deletes it, photo and all.
+    let (status, _) = send(&app, "DELETE", &format!("/api/chats/{id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(&app, "GET", &format!("/api/files/{photo}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!dir.join(&photo).exists());
+
+    // One left idle is swept, along with the stand-in user.
+    let (_, body) = send(&app, "POST", "/api/chats?ghost=true", None).await;
+    let idle = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        engine.sweep_ghosts(time::Duration::hours(1)).await.unwrap(),
+        0
+    );
+    assert_eq!(
+        engine
+            .sweep_ghosts(time::Duration::seconds(-1))
+            .await
+            .unwrap(),
+        1
+    );
+    let (status, _) = send(&app, "GET", &format!("/api/chats/{idle}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&ghosts)
+        .await
+        .unwrap();
+    assert_eq!(users, 0);
+}
+
+#[tokio::test]
+async fn without_ghosts_a_ghost_chat_is_refused() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), scripted(vec![])));
+    let (status, _) = send(&app, "POST", "/api/chats?ghost=true", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(&app, "GET", "/api/chats/ghost-nothing", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sensitive_messages_carry_browser_read_files_into_ghost_chats_only() {
+    let factory = scripted(vec![vec![saying("IBAN_1 received 10.00 from EMAIL_1.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_ghosts(db::open_ghosts().await.unwrap(), None);
+    let app = api::router(engine);
+    let message = json!({
+        "content": "Who paid IBAN_1?",
+        "sensitive": true,
+        "texts": [{ "name": "statement.csv", "text": "iban,from\nIBAN_1,EMAIL_1\n" }],
+    });
+
+    let kept = new_chat(&app).await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{kept}/messages"),
+        Some(message.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("sensitive_needs_ghost"), "{body}");
+
+    let (_, body) = send(&app, "POST", "/api/chats?ghost=true", None).await;
+    let ghost = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uri = format!("/api/chats/{ghost}/messages");
+    let mut with_photo = message.clone();
+    with_photo["images"] = json!(["some-upload"]);
+    let (status, body) = send(&app, "POST", &uri, Some(with_photo)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("sensitive_local_only"), "{body}");
+
+    let (status, body) = send(&app, "POST", &uri, Some(message)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("IBAN_1 received"));
+    assert!(factory.prompt.lock().unwrap().contains("stand-ins"));
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::User { content } = &inputs[0] else {
+        panic!("{inputs:?}");
+    };
+    assert_eq!(
+        content,
+        "Who paid IBAN_1?\n\n[File attached: statement.csv]\niban,from\nIBAN_1,EMAIL_1\n\n[End of statement.csv]"
+    );
+}

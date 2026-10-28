@@ -124,8 +124,16 @@ impl Store {
         }))
     }
 
-    /// Removes files whose rows went with a deleted account.
-    pub async fn sweep(&self) -> anyhow::Result<usize> {
+    pub async fn remove(&self, id: &str) -> anyhow::Result<()> {
+        match tokio::fs::remove_file(self.dir.join(id)).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Removes files whose rows are gone, if written at least `min_age` ago:
+    /// `save` writes the bytes before the row.
+    pub async fn sweep(&self, min_age: Duration) -> anyhow::Result<usize> {
         let known: std::collections::HashSet<String> = sqlx::query_scalar("SELECT id FROM files")
             .fetch_all(&self.pool)
             .await?
@@ -135,7 +143,13 @@ impl Store {
         let mut entries = tokio::fs::read_dir(&self.dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !known.contains(&name) {
+            let age = entry
+                .metadata()
+                .await?
+                .modified()?
+                .elapsed()
+                .unwrap_or_default();
+            if !known.contains(&name) && age >= min_age {
                 tokio::fs::remove_file(entry.path()).await?;
                 removed += 1;
             }

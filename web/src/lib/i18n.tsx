@@ -97,6 +97,9 @@ const en = {
   expensive: "Expensive: keep it for hard questions",
   switchedModel: (name: string) => `Switched to ${name}, which can see photos.`,
   attach: "Add photos or files",
+  takePhoto: "Take a photo",
+  shutter: "Take photo",
+  cameraDenied: "The camera could not be opened. Check that this site may use it.",
   removePhoto: "Remove photo",
   uploading: "Uploading",
   photo: (n: number) => `Photo ${n}`,
@@ -157,6 +160,22 @@ const en = {
   installAdd: "Scroll down and tap “Add to Home Screen”",
   installConfirm: "Tap “Add”",
   installSafari: "If that option is not there, open dancho.online in Safari and do it from there.",
+  ghostChat: "Ghost chat",
+  ghostStart: "Start a ghost chat",
+  ghostLeave: "Leave the ghost chat",
+  ghostTitle: "Nothing here is kept.",
+  ghostBody:
+    "A ghost chat is not saved to your chats, the operator cannot see it, and dancho neither reads nor adds to its memory of you. It is deleted when you leave it, or a day after it was last used. Messages still go to the model to be answered, and count towards today's limit.",
+  ghostGone: "This ghost chat has ended. Start a new one.",
+  sensitiveChat: "Sensitive chat",
+  sensitiveStart: "Start a sensitive chat",
+  sensitiveLeave: "Leave the sensitive chat",
+  sensitiveTitle: "Private details stay on this device.",
+  sensitiveBody:
+    "Email addresses, IBANs, card, phone and EGN numbers are replaced with stand-ins like EMAIL_1 before anything leaves this page, and put back into the reply here. Files are read here as well, and only their masked text is sent. Names and addresses are not caught, so leave out what you would not want read. Like a ghost chat, nothing is kept.",
+  sensitiveNoPhotos: "Photos cannot be masked, so a sensitive chat does not take them.",
+  cannotReadHere: "That file cannot be read in the browser.",
+  masked: (n: number) => (n === 1 ? "1 detail masked" : `${n} details masked`),
 };
 
 export type Strings = typeof en;
@@ -254,6 +273,9 @@ const bg: Strings = {
   expensive: "Скъп: пази го за трудни въпроси",
   switchedModel: (name: string) => `Превключих на ${name}, който вижда снимки.`,
   attach: "Добави снимки или файлове",
+  takePhoto: "Направи снимка",
+  shutter: "Снимай",
+  cameraDenied: "Камерата не можа да се отвори. Провери дали сайтът има достъп до нея.",
   removePhoto: "Махни снимката",
   uploading: "Качва се",
   photo: (n: number) => `Снимка ${n}`,
@@ -314,6 +336,22 @@ const bg: Strings = {
   installAdd: "Превърти надолу и натисни „Добави към началния екран“",
   installConfirm: "Натисни „Добави“",
   installSafari: "Ако тази опция липсва, отвори dancho.online в Safari и го направи оттам.",
+  ghostChat: "Анонимен чат",
+  ghostStart: "Започни анонимен чат",
+  ghostLeave: "Излез от анонимния чат",
+  ghostTitle: "Тук нищо не се пази.",
+  ghostBody:
+    "Анонимният чат не се записва в чатовете ти, операторът не може да го види, а dancho нито чете, нито допълва паметта си за теб. Изтрива се, когато го напуснеш, или ден след последното използване. Съобщенията все пак стигат до модела, за да получат отговор, и се броят към дневния лимит.",
+  ghostGone: "Този анонимен чат е приключил. Започни нов.",
+  sensitiveChat: "Поверителен чат",
+  sensitiveStart: "Започни поверителен чат",
+  sensitiveLeave: "Излез от поверителния чат",
+  sensitiveTitle: "Личните данни остават на това устройство.",
+  sensitiveBody:
+    "Имейли, IBAN, номера на карти, телефони и ЕГН се заменят със заместители като EMAIL_1, преди нещо да напусне тази страница, и се връщат обратно в отговора тук. Файловете също се четат тук и се изпраща само замаскираният им текст. Имена и адреси не се разпознават, затова пропусни онова, което не искаш да бъде прочетено. Както при анонимния чат, нищо не се пази.",
+  sensitiveNoPhotos: "Снимките не могат да се маскират, затова поверителният чат не ги приема.",
+  cannotReadHere: "Този файл не може да се прочете в браузъра.",
+  masked: (n: number) => (n === 1 ? "1 данна е маскирана" : `${n} данни са маскирани`),
 };
 
 const STRINGS: Record<Lang, Strings> = { en, bg };

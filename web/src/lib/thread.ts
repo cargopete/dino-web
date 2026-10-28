@@ -20,6 +20,8 @@ export type Turn = {
   model?: string | null;
   streaming?: boolean;
   stopped?: boolean;
+  // How many private details a sensitive chat masked in this message.
+  masked?: number;
   error?: string;
   // The stored message, once there is one: feedback needs it.
   messageId?: string;

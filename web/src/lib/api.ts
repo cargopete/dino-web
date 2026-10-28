@@ -35,11 +35,14 @@ async function toError(res: Response): Promise<ApiError> {
 
 export const api = {
   listChats: () => call<ChatSummary[]>("/chats"),
-  createChat: () => call<ChatSummary>("/chats", { method: "POST", body: "{}" }),
+  createChat: (ghost = false) => call<ChatSummary>(`/chats${ghost ? "?ghost=true" : ""}`, { method: "POST", body: "{}" }),
   getChat: (id: string) => call<Chat>(`/chats/${id}`),
   renameChat: (id: string, title: string) =>
     call<ChatSummary>(`/chats/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
   deleteChat: (id: string) => call<void>(`/chats/${id}`, { method: "DELETE" }),
+  // Survives the page closing; best effort, as the server sweeps idle ghosts anyway.
+  deleteOnExit: (id: string) =>
+    void fetch(`${BASE}/api/chats/${id}`, { method: "DELETE", credentials: "include", keepalive: true }).catch(() => {}),
   // Bounded, so an unreachable server shows a message instead of a blank page.
   me: () => call<Me>("/me", { signal: AbortSignal.timeout(8000) }),
   logout: () => call<void>("/auth/logout", { method: "POST" }),
@@ -52,9 +55,10 @@ export const api = {
   feedback: (messageId: string, rating: Rating, comment?: string) =>
     call<Feedback>(`/messages/${messageId}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment: comment || undefined }) }),
   models: () => call<Model[]>("/models"),
-  upload: (jpeg: Blob) => call<Upload>("/uploads", { method: "POST", body: jpeg, headers: { "content-type": "image/jpeg" } }),
-  uploadFile: (file: File) =>
-    call<FileRef>("/uploads", {
+  upload: (jpeg: Blob, ghost = false) =>
+    call<Upload>(uploads(ghost), { method: "POST", body: jpeg, headers: { "content-type": "image/jpeg" } }),
+  uploadFile: (file: File, ghost = false) =>
+    call<FileRef>(uploads(ghost), {
       method: "POST",
       body: file,
       headers: { "content-type": file.type || "application/octet-stream", "x-filename": encodeURIComponent(file.name) },
@@ -70,18 +74,35 @@ export const api = {
   },
 };
 
-export type Outgoing = { content: string; model?: string; images?: string[]; files?: string[] };
+const uploads = (ghost: boolean) => (ghost ? "/uploads?ghost=true" : "/uploads");
+
+export type Outgoing = {
+  content: string;
+  model?: string;
+  images?: string[];
+  files?: string[];
+  sensitive?: boolean;
+  texts?: { name: string; text: string }[];
+};
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files }: Outgoing,
+  { content, model, images, files, sensitive, texts }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const res = await fetch(`${BASE}/api/chats/${id}/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify({ content, lang, model, images: images?.length ? images : undefined, files: files?.length ? files : undefined }),
+    body: JSON.stringify({
+      content,
+      lang,
+      model,
+      images: images?.length ? images : undefined,
+      files: files?.length ? files : undefined,
+      sensitive: sensitive || undefined,
+      texts: texts?.length ? texts : undefined,
+    }),
     credentials: "include",
     signal,
   });

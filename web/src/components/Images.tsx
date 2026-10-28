@@ -54,12 +54,13 @@ const TONE: Record<FileKind, string> = {
   PPTX: "bg-wash-rust text-rust",
 };
 
-export function Badge({ kind, small }: { kind: FileKind; small?: boolean }) {
+// Any other kind, such as a file a sensitive chat read in the browser, is neutral.
+export function Badge({ kind, small }: { kind: FileKind | string; small?: boolean }) {
   return (
     <span
       className={`grid shrink-0 place-items-center font-mono font-medium tracking-[0.04em] ${
         small ? "h-7 w-10 rounded-[6px] text-[0.62rem]" : "size-10 rounded-[8px] text-[0.68rem]"
-      } ${TONE[kind]}`}
+      } ${TONE[kind as FileKind] ?? "bg-inset text-muted"}`}
       aria-hidden="true"
     >
       {kind}
@@ -91,19 +92,31 @@ export function FileCard({ file }: { file: FileRef }) {
 export function FileChips({ files }: { files: FileRef[] }) {
   return (
     <ul className="flex max-w-[85%] flex-wrap justify-end gap-2">
-      {files.map((f) => (
-        <li key={f.id} className="min-w-0">
-          <a
-            href={f.url}
-            download={f.name}
-            title={f.name}
-            className="flex max-w-[16rem] items-center gap-2 rounded-[8px] border border-line bg-elev py-1.5 pr-3 pl-1.5 text-sm text-ink transition-colors hover:border-line-hi"
-          >
-            <Badge kind={kindOf(f.media_type, f.name) ?? "DOCX"} small />
+      {files.map((f) => {
+        const chip = "flex max-w-[16rem] items-center gap-2 rounded-[8px] border border-line bg-elev py-1.5 pr-3 pl-1.5 text-sm text-ink";
+        const inner = (
+          <>
+            <Badge kind={kindOf(f.media_type, f.name) ?? label(f.name)} small />
             <span className="min-w-0 truncate">{f.name}</span>
-          </a>
-        </li>
-      ))}
+          </>
+        );
+        return (
+          <li key={f.id} className="min-w-0">
+            {/* A file read in the browser was never uploaded, so there is nothing to fetch. */}
+            {f.url ? (
+              <a href={f.url} download={f.name} title={f.name} className={`${chip} transition-colors hover:border-line-hi`}>
+                {inner}
+              </a>
+            ) : (
+              <span title={f.name} className={chip}>
+                {inner}
+              </span>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
+
+export const label = (name: string) => (name.split(".").pop() ?? "").slice(0, 4).toUpperCase() || "FILE";

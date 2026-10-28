@@ -1,18 +1,29 @@
 "use client";
 
 import { useI18n } from "@/lib/i18n";
+import type { Mode } from "@/lib/useChats";
+import { IconGhost, IconLock } from "./Icons";
 
-export function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
+export function EmptyState({ onPick, mode }: { onPick: (prompt: string) => void; mode: Mode }) {
   const { t } = useI18n();
+  const copy = {
+    kept: { kicker: "dancho", title: t.heroTitle, body: t.heroBody },
+    ghost: { kicker: t.ghostChat, title: t.ghostTitle, body: t.ghostBody },
+    sensitive: { kicker: t.sensitiveChat, title: t.sensitiveTitle, body: t.sensitiveBody },
+  }[mode];
+  const Icon = mode === "sensitive" ? IconLock : IconGhost;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="rise mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-10 sm:px-6">
-        <p className="kicker mb-3">dancho</p>
+        <p className="kicker mb-3 flex items-center gap-2">
+          {mode !== "kept" && <Icon width={14} height={14} />}
+          {copy.kicker}
+        </p>
         <h1 className="max-w-[16ch] text-[clamp(1.9rem,5vw,2.8rem)] leading-[1.1] font-semibold tracking-[-0.03em]">
-          {t.heroTitle}
+          {copy.title}
         </h1>
         <p className="mt-4 max-w-[52ch] text-muted">
-          {t.heroBody}
+          {copy.body}
         </p>
         <ul className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {t.examples.map((e) => (

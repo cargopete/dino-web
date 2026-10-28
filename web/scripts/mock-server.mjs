@@ -8,6 +8,8 @@ import { randomUUID } from "node:crypto";
 const PORT = Number(process.env.PORT ?? 8787);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const chats = new Map();
+// Ghost chats: never listed, never in the admin view.
+const ghosts = new Map();
 const users = new Map();
 const files = new Map();
 const MODELS = [
@@ -186,7 +188,9 @@ async function stream(req, res, chat) {
   if (ids.length && !model.vision) return json(res, 400, { error: `${model.key} cannot see images`, code: "model_cannot_see" });
   if (docIds.length > 3) return json(res, 400, { error: "at most 3 files", code: "too_many_files" });
   if (docIds.some((id) => !files.get(id)?.name)) return json(res, 400, { error: "unknown file", code: "unknown_file" });
-  if (!content && !ids.length && !docIds.length) return json(res, 400, { error: "content is empty" });
+  const texts = Array.isArray(body.texts) ? body.texts : [];
+  if (body.sensitive && !chat.id.startsWith("ghost-")) return json(res, 400, { error: "not a ghost chat", code: "sensitive_needs_ghost" });
+  if (!content && !ids.length && !docIds.length && !texts.length) return json(res, 400, { error: "content is empty" });
 
   res.writeHead(200, {
     "content-type": "text/event-stream",
@@ -205,6 +209,19 @@ async function stream(req, res, chat) {
   const user = { id: randomUUID(), role: "user", content, sources: [], created_at: now(), feedback: null, model: null, images: ids.map(fileRef), files: docIds.map(docRef), trace: null };
   chat.messages.push(user);
   send("user", bare(user));
+
+  // A sensitive message: log exactly what arrived, and answer with the stand-ins it held.
+  if (body.sensitive) {
+    console.log("sensitive message received: " + JSON.stringify({ content, texts }));
+    const all = [content, ...texts.map((t) => t.text)].join("\n");
+    const seen = [...new Set(all.match(/\b[A-Z]+_\d+\b/g) ?? [])];
+    const text = seen.length ? `I can see ${seen.join(", ")}. ${seen[0]} is noted.` : "Nothing private here.";
+    send("text", { text });
+    const reply = { id: randomUUID(), role: "assistant", content: text, sources: [], created_at: now(), feedback: null, model: model.key, images: [], trace: null };
+    chat.messages.push(reply);
+    send("done", bare(reply));
+    return res.end();
+  }
 
   await wait(300);
   send("reasoning", { text: "The user wants practical guidance. " });
@@ -428,13 +445,15 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === "POST") {
         await readJson(req);
-        const chat = { id: randomUUID(), user_id: u.id, title: "New chat", created_at: now(), updated_at: now(), messages: [] };
-        chats.set(chat.id, chat);
+        const ghost = url.searchParams.get("ghost") === "true";
+        const chat = { id: `${ghost ? "ghost-" : ""}${randomUUID()}`, user_id: u.id, title: "New chat", created_at: now(), updated_at: now(), messages: [] };
+        (ghost ? ghosts : chats).set(chat.id, chat);
+        if (ghost) console.log(`ghost chat ${chat.id} started`);
         return json(res, 200, summary(chat));
       }
     }
 
-    const chat = chats.get(parts[2]);
+    const chat = chats.get(parts[2]) ?? ghosts.get(parts[2]);
     if (!chat || chat.user_id !== u.id) return json(res, 404, { error: "chat not found" });
 
     if (parts.length === 3) {
@@ -448,6 +467,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === "DELETE") {
         chats.delete(chat.id);
+        if (ghosts.delete(chat.id)) console.log(`ghost chat ${chat.id} deleted`);
         res.writeHead(204);
         return res.end();
       }

@@ -40,9 +40,14 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
         aria-label={t.chats}
       >
         <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-4">
-          <span className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
+          {/* The chat lives in the hash, which a client-side link to / leaves alone. */}
+          <Link
+            href="/"
+            onClick={onNew}
+            className="font-mono text-sm font-medium tracking-[0.04em] text-ink transition-colors hover:text-accent"
+          >
             dancho<span className="text-rust">.</span>
-          </span>
+          </Link>
           <button
             type="button"
             onClick={onClose}

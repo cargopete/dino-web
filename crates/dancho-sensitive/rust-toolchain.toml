@@ -1,0 +1,5 @@
+# rust-lld from 1.98.1 aborts linking this crate (and burrmill's own wasm probe)
+# for wasm32; 1.95 is the toolchain burrmill measured with.
+[toolchain]
+channel = "1.95.0"
+targets = ["wasm32-unknown-unknown"]

@@ -13,29 +13,52 @@ type Props = {
   turn: Turn;
   names: Record<string, string>;
   latest?: boolean;
+  // A ghost chat's replies are not kept, so there is nothing to rate.
+  ghost?: boolean;
+  // A sensitive chat's stand-ins put back into what is shown.
+  restore?: (text: string) => string;
   // Absent while a reply is being written, so nothing can be sent twice.
   onSend?: (text: string) => void;
 };
 
-export function TurnView({ turn, names, latest, onSend }: Props) {
-  if (turn.role === "user") {
-    const text = turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
-    return (
-      <div className="flex flex-col items-end gap-2">
-        {!!turn.images?.length && <Photos images={turn.images} />}
-        {!!turn.files?.length && <FileChips files={turn.files} />}
-        {text && (
-          <div className="max-w-[85%] rounded-[10px] border border-line bg-inset px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {text}
-          </div>
-        )}
-      </div>
-    );
-  }
-  return <AssistantTurn turn={turn} names={names} latest={latest} onSend={onSend} />;
+export function TurnView({ turn, names, latest, ghost, restore, onSend }: Props) {
+  if (turn.role === "user") return <UserTurn turn={turn} />;
+  const shown = restore ? restored(turn, restore) : turn;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} />;
 }
 
-function AssistantTurn({ turn, names, latest, onSend }: Props) {
+function restored(turn: Turn, restore: (text: string) => string): Turn {
+  return {
+    ...turn,
+    parts: turn.parts.map((p) =>
+      p.kind === "text" || p.kind === "reasoning"
+        ? { ...p, text: restore(p.text) }
+        : p.kind === "tool"
+          ? { ...p, input: { ...p.input, query: p.input.query && restore(p.input.query), title: p.input.title && restore(p.input.title) } }
+          : p,
+    ),
+    suggestions: turn.suggestions?.map(restore),
+  };
+}
+
+function UserTurn({ turn }: { turn: Turn }) {
+  const { t } = useI18n();
+  const text = turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
+  return (
+    <div className="flex flex-col items-end gap-2">
+      {!!turn.images?.length && <Photos images={turn.images} />}
+      {!!turn.files?.length && <FileChips files={turn.files} />}
+      {text && (
+        <div className="max-w-[85%] rounded-[10px] border border-line bg-inset px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {text}
+        </div>
+      )}
+      {!!turn.masked && <p className="label text-faint">{t.masked(turn.masked)}</p>}
+    </div>
+  );
+}
+
+function AssistantTurn({ turn, names, latest, ghost, onSend }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -80,7 +103,7 @@ function AssistantTurn({ turn, names, latest, onSend }: Props) {
       <Sources sources={turn.sources} />
       {turn.messageId && !turn.streaming && (
         <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
-          <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />
+          {!ghost && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />}
           {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
             <div className="mt-3">
               <SaveAsPdf turn={turn} article={article} />

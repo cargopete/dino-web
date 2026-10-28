@@ -40,4 +40,13 @@ export const IconImage = (p: P) => <Svg {...p}><rect x="4" y="5" width="16" heig
 export const IconMic = (p: P) => <Svg {...p}><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></Svg>;
 export const IconDownload = (p: P) => <Svg {...p}><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" /></Svg>;
 export const IconShare = (p: P) => <Svg {...p}><path d="M12 3v12M8 7l4-4 4 4M8 10H6v11h12V10h-2" /></Svg>;
+export const IconGhost = (p: P) => (
+  <Svg {...p}>
+    <path d="M6 20v-9a6 6 0 0 1 12 0v9l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5z" />
+    <circle cx="10" cy="11" r="0.9" fill="currentColor" stroke="none" />
+    <circle cx="14" cy="11" r="0.9" fill="currentColor" stroke="none" />
+  </Svg>
+);
+export const IconCamera = (p: P) => <Svg {...p}><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></Svg>;
+export const IconLock = (p: P) => <Svg {...p}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></Svg>;
 export const IconAddSquare = (p: P) => <Svg {...p}><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M12 8.5v7M8.5 12h7" /></Svg>;

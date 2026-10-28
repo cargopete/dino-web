@@ -6,11 +6,14 @@ import { ApiError, api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { Models } from "@/lib/models";
 import { kindOf, MAX_FILE_BYTES, type FileKind } from "@/lib/files";
+import { MAX_LOCAL_BYTES } from "@/lib/sensitive";
+import type { Mode } from "@/lib/useChats";
 import { toJpeg, Unreadable } from "@/lib/photos";
 import { useDictation } from "@/lib/speech";
 import type { FileRef, ImageRef } from "@/lib/types";
-import { IconArrowUp, IconClose, IconImage, IconMic, IconStop } from "./Icons";
-import { Badge } from "./Images";
+import { CameraDialog } from "./CameraDialog";
+import { IconArrowUp, IconCamera, IconClose, IconImage, IconMic, IconStop } from "./Icons";
+import { Badge, label } from "./Images";
 import { ModelPicker } from "./ModelPicker";
 
 const MAX_PHOTOS = 4;
@@ -19,17 +22,22 @@ const ACCEPT = "image/*,.pdf,.docx,application/pdf,application/vnd.openxmlformat
 
 type Status = "uploading" | "ready" | "failed";
 type Photo = { key: number; preview: string; status: Status; ref?: ImageRef };
-type Doc = { key: number; name: string; kind: FileKind; status: Status; ref?: FileRef };
+// `file` is kept, not uploaded, in a sensitive chat, which reads it at send time.
+type Doc = { key: number; name: string; kind: FileKind | string; status: Status; ref?: FileRef; file?: File };
 
 type Props = {
   busy: boolean;
-  onSend: (text: string, images: ImageRef[], files: FileRef[]) => void;
+  onSend: (text: string, images: ImageRef[], files: FileRef[], local: File[]) => void;
   onStop: () => void;
   autoFocusKey: string;
   models: Models;
+  // Uploads for a ghost chat go to its own store, so they are deleted with it.
+  mode: Mode;
 };
 
-export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) {
+export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: Props) {
+  const ghost = mode !== "kept";
+  const sensitive = mode === "sensitive";
   const [text, setText] = useState("");
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
@@ -39,6 +47,8 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
   const { t, lang } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const [webcam, setWebcam] = useState(false);
   const seq = useRef(0);
   const live = useRef(photos);
   const dictation = useDictation(lang, setText, useCallback(() => setNote(t.micDenied), [t]));
@@ -64,7 +74,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
 
   const upload = async (key: number, file: File) => {
     try {
-      const up = await api.upload(await toJpeg(file));
+      const up = await api.upload(await toJpeg(file), ghost);
       patch(key, { status: "ready", ref: { id: up.id, url: up.url } });
     } catch (e) {
       patch(key, { status: "failed" });
@@ -77,7 +87,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
 
   const uploadDoc = async (key: number, file: File) => {
     try {
-      patchDoc(key, { status: "ready", ref: await api.uploadFile(file) });
+      patchDoc(key, { status: "ready", ref: await api.uploadFile(file, ghost) });
     } catch (e) {
       patchDoc(key, { status: "failed" });
       const status = e instanceof ApiError ? e.status : 0;
@@ -86,6 +96,12 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
   };
 
   const attach = (chosen: File[]) => {
+    if (sensitive) {
+      const notes = chosen.some((f) => f.type.startsWith("image/")) ? [t.sensitiveNoPhotos] : [];
+      notes.push(...attachLocal(chosen.filter((f) => !f.type.startsWith("image/"))));
+      setNote(notes.join(" ") || null);
+      return;
+    }
     const images = chosen.filter((f) => f.type.startsWith("image/"));
     const others = chosen.filter((f) => !f.type.startsWith("image/"));
     const notes = attachDocs(others);
@@ -129,6 +145,22 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
     return [...new Set(notes)];
   };
 
+  const attachLocal = (chosen: File[]): string[] => {
+    const notes: string[] = [];
+    const fitting = chosen.filter((f) => f.size <= MAX_LOCAL_BYTES || (notes.push(t.fileTooBig), false));
+    const room = Math.max(0, MAX_FILES - docs.length);
+    if (fitting.length > room) notes.push(t.fileLimit);
+    const added = fitting.slice(0, room).map((file) => ({
+      key: ++seq.current,
+      name: file.name,
+      kind: kindOf(file.type, file.name) ?? label(file.name),
+      status: "ready" as const,
+      file,
+    }));
+    setDocs((ds) => [...ds, ...added]);
+    return [...new Set(notes)];
+  };
+
   const removeDoc = (key: number) => {
     setDocs((ds) => ds.filter((d) => d.key !== key));
     setNote(null);
@@ -151,12 +183,13 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
   const failed = all.some((p) => p.status === "failed");
   const ready = photos.flatMap((p) => (p.status === "ready" && p.ref ? [p.ref] : []));
   const readyDocs = docs.flatMap((d) => (d.status === "ready" && d.ref ? [d.ref] : []));
-  const sendable = !busy && !uploading && !failed && (!!text.trim() || ready.length > 0 || readyDocs.length > 0);
+  const local = docs.flatMap((d) => (d.file ? [d.file] : []));
+  const sendable = !busy && !uploading && !failed && (!!text.trim() || ready.length > 0 || readyDocs.length > 0 || local.length > 0);
 
   const submit = () => {
     if (!sendable) return;
     dictation.stop();
-    onSend(text.trim(), ready, readyDocs);
+    onSend(text.trim(), ready, readyDocs, local);
     setText("");
     photos.forEach((p) => URL.revokeObjectURL(p.preview));
     setPhotos([]);
@@ -249,7 +282,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
           <input
             ref={picker}
             type="file"
-            accept={ACCEPT}
+            accept={sensitive ? undefined : ACCEPT}
             multiple
             hidden
             onChange={(e) => {
@@ -257,6 +290,31 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
               e.target.value = "";
             }}
           />
+          {/* A phone opens its own camera from `capture`; a computer ignores it, so it gets the webcam dialog. */}
+          <input
+            ref={camera}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            hidden
+            onChange={(e) => {
+              attach([...(e.target.files ?? [])]);
+              e.target.value = "";
+            }}
+          />
+          {!sensitive && (
+            <button
+              type="button"
+              onClick={() => (matchMedia("(pointer: coarse)").matches ? camera.current?.click() : setWebcam(true))}
+              disabled={photos.length >= MAX_PHOTOS}
+              aria-label={t.takePhoto}
+              title={t.takePhoto}
+              className={tool}
+            >
+              <IconCamera />
+            </button>
+          )}
+          {webcam && <CameraDialog onShot={(photo) => attach([photo])} onClose={() => setWebcam(false)} />}
           <button
             type="button"
             onClick={() => picker.current?.click()}

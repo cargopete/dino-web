@@ -109,10 +109,11 @@ async fn main() -> anyhow::Result<()> {
     if marked > 0 {
         tracing::warn!(marked, "questions left unanswered by an earlier stop");
     }
-    let swept = files.sweep().await?;
+    let swept = files.sweep(std::time::Duration::ZERO).await?;
     if swept > 0 {
         tracing::info!(swept, "removed image files whose account was deleted");
     }
+    let (ghosts, ghost_files) = ghosts(&config).await?;
     let painter = images::Painter::new(&config.native_base(), config.qwen_api_key.clone());
     let cors = match &config.auth {
         Auth::Password(password) => Some(cors(&password.app_url)?),
@@ -127,6 +128,7 @@ async fn main() -> anyhow::Result<()> {
         .with_model(config.model.clone())
         .with_claude(config.anthropic_api_key.is_some())
         .with_files(files)
+        .with_ghosts(ghosts, Some(ghost_files))
         .with_painter(painter, config.daily_images);
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {
@@ -141,6 +143,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("DANCHO_WEB_DOCGEN is not set: documents and slides are off");
         engine
     };
+    tokio::spawn(sweep_ghosts(engine.clone()));
     let app = api::router(engine.clone())
         .layer(tower::util::option_layer(cors))
         .layer(TraceLayer::new_for_http());
@@ -176,6 +179,34 @@ async fn main() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Ghost chats die with the process, so files left from a previous run are orphans.
+async fn ghosts(config: &Config) -> anyhow::Result<(sqlx::SqlitePool, images::Store)> {
+    let dir = config.ghost_files_dir();
+    if let Err(error) = std::fs::remove_dir_all(&dir)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error).with_context(|| format!("clearing {}", dir.display()));
+    }
+    let pool = db::open_ghosts().await?;
+    let files = images::Store::new(dir, pool.clone(), config.public_url.clone())?;
+    Ok((pool, files))
+}
+
+async fn sweep_ghosts(engine: Engine) {
+    let mut every = tokio::time::interval(GHOST_SWEEP);
+    loop {
+        every.tick().await;
+        match engine.sweep_ghosts(GHOST_IDLE).await {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "idle ghost chats removed"),
+            Err(error) => tracing::error!("sweeping ghost chats: {error:#}"),
+        }
+    }
+}
+
+const GHOST_SWEEP: std::time::Duration = std::time::Duration::from_secs(600);
+const GHOST_IDLE: time::Duration = time::Duration::hours(24);
 
 /// systemd's `TimeoutStopSec` must be longer, or it kills the process first.
 const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
