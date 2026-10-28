@@ -510,13 +510,12 @@ impl Engine {
 
         let mut tried = self.attempt(ask, &ask.model, tx).await?;
         if let Ending::Failed(reason) = &tried.ending
-            && self.claude
-            && ask.model != crate::models::CLAUDE
+            && let Some(backup) = crate::models::backup(&ask.model, self.claude)
             && tried.draft.untouched()
         {
-            tracing::warn!(chat = %chat.id, "{} failed, trying Claude: {reason}", ask.model);
+            tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", ask.model);
             let note = format!("{} failed: {reason}", ask.model);
-            tried = self.attempt(ask, crate::models::CLAUDE, tx).await?;
+            tried = self.attempt(ask, backup, tx).await?;
             tried.draft.recorder.note(note);
         }
         let Attempt {

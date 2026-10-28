@@ -21,7 +21,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const [memoryOpen, setMemoryOpen] = useState(false);
   const c = useChats(onUsage, me.usage.limit, setMemory);
   const models = useModels();
-  const names = Object.fromEntries(models.list.map((m) => [m.key, m.name]));
+  const names = Object.fromEntries(models.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
   const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = []) =>
     c.send(text, { model: models.current?.key, images, files, local });
   const { t, chatTitle } = useI18n();

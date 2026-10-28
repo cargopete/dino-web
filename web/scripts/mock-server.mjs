@@ -13,7 +13,8 @@ const ghosts = new Map();
 const users = new Map();
 const files = new Map();
 const MODELS = [
-  { key: "qwen3.7-plus", name: "Qwen 3.7 Plus", level: "normal", default: true, expensive: false },
+  { key: "claude-haiku-5.5", name: "Claude Haiku 5.5", level: "light", default: false, expensive: false },
+  { key: "qwen3.7-plus", name: "Qwen 3.7 Plus", level: "normal", default: true, expensive: false, backup: { key: "claude-sonnet-5.5", name: "Claude Sonnet 5.5" } },
   { key: "claude-opus-5.5", name: "Claude Opus 5.5", level: "ultra", default: false, expensive: true },
 ];
 const IMAGE_LIMIT = 10;

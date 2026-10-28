@@ -1207,10 +1207,11 @@ async fn models_photos_and_drawing() {
     let models: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         models[0],
-        json!({"key": "qwen3.7-plus", "name": "Qwen 3.7 Plus", "level": "normal", "default": true, "expensive": false})
+        json!({"key": "claude-haiku-5.5", "name": "Claude Haiku 5.5", "level": "light", "default": false, "expensive": false})
     );
-    assert_eq!(models[1]["level"], "ultra");
-    assert_eq!(models.as_array().unwrap().len(), 2);
+    assert_eq!(models[1]["backup"]["key"], "claude-sonnet-5.5");
+    assert_eq!(models[2]["level"], "ultra");
+    assert_eq!(models.as_array().unwrap().len(), 3);
 
     let (status, body) = upload_bytes(&app, None, b"<svg onload=alert(1)>").await;
     assert_eq!(
@@ -1358,10 +1359,10 @@ async fn models_photos_and_drawing() {
 }
 
 #[tokio::test]
-async fn claude_answers_when_qwen_cannot() {
+async fn sonnet_answers_when_qwen_cannot() {
     let factory = Arc::new(Factory {
         scripts: Mutex::new(VecDeque::from([
-            // Qwen is unreachable, then Claude answers.
+            // Qwen refuses, then Sonnet answers.
             vec![],
             vec![saying("From Claude.")],
         ])),
@@ -1390,10 +1391,10 @@ async fn claude_answers_when_qwen_cannot() {
     let events = sse_events(&body);
     assert!(events.iter().all(|(n, _)| n != "error"), "{body}");
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    assert_eq!(done["model"], "claude-opus-5.5");
+    assert_eq!(done["model"], "claude-sonnet-5.5");
     assert_eq!(done["content"], "From Claude.");
-    assert_eq!(*factory.models.lock().unwrap(), ["claude-opus-5.5"]);
-    assert!(factory.prompt.lock().unwrap().contains("claude-opus-5.5"));
+    assert_eq!(*factory.models.lock().unwrap(), ["claude-sonnet-5.5"]);
+    assert!(factory.prompt.lock().unwrap().contains("claude-sonnet-5.5"));
 
     // The reply finished, yet the operator still hears that Qwen ran dry.
     let (_, _, body) = call(&app, "GET", "/api/admin/usage", None, None).await;

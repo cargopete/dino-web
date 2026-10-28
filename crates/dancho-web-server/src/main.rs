@@ -62,7 +62,12 @@ impl SessionFactory for Sessions {
             config.system_prompt = system_prompt;
             config.tools = tools;
             // Chat rarely repays more; every level up costs real money here.
-            config.effort = ReasoningEffort::Medium;
+            // Light is meant to be quick.
+            config.effort = if model == "claude-haiku-5.5" {
+                ReasoningEffort::Low
+            } else {
+                ReasoningEffort::Medium
+            };
             return Ok(Box::new(AnthropicSession::new(config)?));
         }
         let mut config = QwenConfig::new(&self.api_base, profile);
