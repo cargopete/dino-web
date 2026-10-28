@@ -39,3 +39,5 @@ export const IconThumbDown = (p: P) => <Svg {...p}><path d={THUMB} transform="ro
 export const IconImage = (p: P) => <Svg {...p}><rect x="4" y="5" width="16" height="14" rx="2" /><circle cx="9" cy="10" r="1.6" /><path d="M20 16l-5-5-7 8" /></Svg>;
 export const IconMic = (p: P) => <Svg {...p}><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></Svg>;
 export const IconDownload = (p: P) => <Svg {...p}><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" /></Svg>;
+export const IconShare = (p: P) => <Svg {...p}><path d="M12 3v12M8 7l4-4 4 4M8 10H6v11h12V10h-2" /></Svg>;
+export const IconAddSquare = (p: P) => <Svg {...p}><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M12 8.5v7M8.5 12h7" /></Svg>;

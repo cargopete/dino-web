@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import type { ChatSummary, Me } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
 import { IconClose, IconPlus } from "./Icons";
+import { InstallButton } from "./InstallButton";
 
 type Props = {
   chats: ChatSummary[];
@@ -118,6 +119,7 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
         <button type="button" onClick={onMemory} aria-haspopup="dialog" className="label text-faint hover:text-ink">
           {t.memory}
         </button>
+        <InstallButton />
         {me.admin && (
           <Link href="/admin" className="label text-faint hover:text-ink">
             {t.admin}
