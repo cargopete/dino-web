@@ -148,6 +148,14 @@ const en = {
   notSaved: "Not saved",
   remembering: "Remembering",
   remembered: "Remembered",
+  install: "Add to home screen",
+  installLead: "dancho then opens from its own icon, full screen, like an app.",
+  installShare: "Tap the Share button",
+  installShareMore: "On newer iPhones it may sit under the ⋯ button first.",
+  installShareOther: "Tap the Share button in the address bar or the browser menu",
+  installAdd: "Scroll down and tap “Add to Home Screen”",
+  installConfirm: "Tap “Add”",
+  installSafari: "If that option is not there, open dancho.online in Safari and do it from there.",
 };
 
 export type Strings = typeof en;
@@ -296,6 +304,14 @@ const bg: Strings = {
   notSaved: "Не се запази",
   remembering: "Запомням",
   remembered: "Запомних",
+  install: "Добави на началния екран",
+  installLead: "Така dancho се отваря от собствена иконка, на цял екран, като приложение.",
+  installShare: "Натисни бутона „Споделяне“",
+  installShareMore: "На по-новите iPhone може първо да е под бутона ⋯.",
+  installShareOther: "Натисни бутона „Споделяне“ в адресната лента или в менюто на браузъра",
+  installAdd: "Превърти надолу и натисни „Добави към началния екран“",
+  installConfirm: "Натисни „Добави“",
+  installSafari: "Ако тази опция липсва, отвори dancho.online в Safari и го направи оттам.",
 };
 
 const STRINGS: Record<Lang, Strings> = { en, bg };

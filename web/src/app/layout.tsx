@@ -11,7 +11,7 @@ const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["lati
 export const metadata: Metadata = {
   title: "dancho",
   description: "A chat assistant that can search Google and read the pages it finds.",
-  appleWebApp: { title: "dancho", statusBarStyle: "default" },
+  appleWebApp: { capable: true, title: "dancho", statusBarStyle: "default" },
   icons: { apple: "/apple-touch-icon.png" },
 };
 
