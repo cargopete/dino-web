@@ -13,11 +13,13 @@ type Props = {
   turn: Turn;
   names: Record<string, string>;
   latest?: boolean;
+  // A ghost chat's replies are not kept, so there is nothing to rate.
+  ghost?: boolean;
   // Absent while a reply is being written, so nothing can be sent twice.
   onSend?: (text: string) => void;
 };
 
-export function TurnView({ turn, names, latest, onSend }: Props) {
+export function TurnView({ turn, names, latest, ghost, onSend }: Props) {
   if (turn.role === "user") {
     const text = turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
     return (
@@ -32,10 +34,10 @@ export function TurnView({ turn, names, latest, onSend }: Props) {
       </div>
     );
   }
-  return <AssistantTurn turn={turn} names={names} latest={latest} onSend={onSend} />;
+  return <AssistantTurn turn={turn} names={names} latest={latest} ghost={ghost} onSend={onSend} />;
 }
 
-function AssistantTurn({ turn, names, latest, onSend }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, onSend }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -80,7 +82,7 @@ function AssistantTurn({ turn, names, latest, onSend }: Props) {
       <Sources sources={turn.sources} />
       {turn.messageId && !turn.streaming && (
         <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
-          <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />
+          {!ghost && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />}
           {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
             <div className="mt-3">
               <SaveAsPdf turn={turn} article={article} />

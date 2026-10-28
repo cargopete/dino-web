@@ -27,9 +27,11 @@ type Props = {
   onStop: () => void;
   autoFocusKey: string;
   models: Models;
+  // Uploads for a ghost chat go to its own store, so they are deleted with it.
+  ghost: boolean;
 };
 
-export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) {
+export function Composer({ busy, onSend, onStop, autoFocusKey, models, ghost }: Props) {
   const [text, setText] = useState("");
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
@@ -64,7 +66,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
 
   const upload = async (key: number, file: File) => {
     try {
-      const up = await api.upload(await toJpeg(file));
+      const up = await api.upload(await toJpeg(file), ghost);
       patch(key, { status: "ready", ref: { id: up.id, url: up.url } });
     } catch (e) {
       patch(key, { status: "failed" });
@@ -77,7 +79,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models }: Props) 
 
   const uploadDoc = async (key: number, file: File) => {
     try {
-      patchDoc(key, { status: "ready", ref: await api.uploadFile(file) });
+      patchDoc(key, { status: "ready", ref: await api.uploadFile(file, ghost) });
     } catch (e) {
       patchDoc(key, { status: "failed" });
       const status = e instanceof ApiError ? e.status : 0;

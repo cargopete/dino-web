@@ -38,10 +38,18 @@ pub struct Config {
 impl Config {
     /// Photos and generated images live beside the database.
     pub fn files_dir(&self) -> std::path::PathBuf {
+        self.data_dir().join("files")
+    }
+
+    /// Ghost chats' files: beside `files`, not in it, as `files` is backed up.
+    pub fn ghost_files_dir(&self) -> std::path::PathBuf {
+        self.data_dir().join("ghost-files")
+    }
+
+    fn data_dir(&self) -> &std::path::Path {
         std::path::Path::new(&self.database)
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
-            .join("files")
     }
 
     /// The native `DashScope` host, for the image API, which compatible mode lacks.

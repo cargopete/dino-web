@@ -10,6 +10,9 @@ type Thread = { turns: Turn[]; error?: string };
 export type ListError = { kind: "load" | "start" | "rename" | "delete"; detail: string };
 export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[] };
 
+// The server's prefix for a chat it holds in memory only.
+export const isGhost = (id: string | null) => !!id?.startsWith("ghost-");
+
 const readHash = () => (typeof window === "undefined" ? null : window.location.hash.slice(1) || null);
 
 function setHash(id: string | null) {
@@ -28,6 +31,9 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [listError, setListError] = useState<ListError | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
+  // Whether the next chat started is a ghost; an open chat's own id says what it is.
+  const [ghostNext, setGhostNext] = useState(false);
+  const active = useRef<string | null>(null);
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [streaming, setStreaming] = useState<Record<string, true>>({});
   const controllers = useRef(new Map<string, AbortController>());
@@ -59,14 +65,42 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     }
   }, []);
 
+  // A ghost chat is deleted once left, and never put in the address, so back
+  // and forward cannot lead to one that has gone.
+  const open = useCallback((id: string | null) => {
+    const left = active.current;
+    if (left && left !== id && isGhost(left)) {
+      controllers.current.get(left)?.abort();
+      setThreads((all) => without(all, left));
+      void api.deleteChat(left).catch(() => {});
+    }
+    active.current = id;
+    setActiveId(id);
+  }, []);
+
   const select = useCallback(
     (id: string | null, push = true) => {
-      setActiveId(id);
+      open(id);
+      setGhostNext(false);
       if (push) setHash(id);
       if (id && !controllers.current.has(id)) void load(id);
     },
-    [load],
+    [open, load],
   );
+
+  const toggleGhost = useCallback(() => {
+    const on = active.current ? isGhost(active.current) : ghostNext;
+    select(null);
+    setGhostNext(!on);
+  }, [select, ghostNext]);
+
+  useEffect(() => {
+    const onHide = (e: PageTransitionEvent) => {
+      if (!e.persisted && isGhost(active.current)) api.deleteOnExit(active.current!);
+    };
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, []);
 
   useEffect(() => {
     api.listChats().then(setChats, (e: Error) => setListError({ kind: "load", detail: e.message }));
@@ -82,12 +116,14 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       let id = activeId;
       if (!id) {
         try {
-          const chat = await api.createChat();
+          const chat = await api.createChat(ghostNext);
           id = chat.id;
-          setChats((cs) => [chat, ...cs]);
           setThreads((all) => ({ ...all, [chat.id]: { turns: [] } }));
-          setActiveId(chat.id);
-          setHash(chat.id);
+          open(chat.id);
+          if (!ghostNext) {
+            setChats((cs) => [chat, ...cs]);
+            setHash(chat.id);
+          }
         } catch (e) {
           setListError({ kind: "start", detail: (e as Error).message });
           return;
@@ -132,12 +168,15 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         // onSettled refreshes `me`, which takes the gate back to the consent screen.
         const consent = e instanceof ApiError && e.code === "consent_required";
         const known = e instanceof ApiError && e.code ? strings.sendErrors[e.code] : undefined;
+        const gone = e instanceof ApiError && e.status === 404 && isGhost(chatId);
         patchTurn(chatId, replyKey, (t) =>
           aborted
             ? { ...settle(t), stopped: true }
             : {
                 ...settle(t),
-                error: limited
+                error: gone
+                  ? strings.ghostGone
+                  : limited
                   ? strings.dailyLimit(limit)
                   : consent
                     ? strings.consentRequired
@@ -150,7 +189,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         onSettled?.();
       }
     },
-    [activeId, patchTurn, touch, lang, t, onSettled, limit, onMemory],
+    [activeId, ghostNext, open, patchTurn, touch, lang, t, onSettled, limit, onMemory],
   );
 
   const stop = useCallback(() => {
@@ -191,6 +230,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     chats,
     listError,
     activeId,
+    ghost: activeId ? isGhost(activeId) : ghostNext,
+    toggleGhost,
     thread: activeId ? threads[activeId] : undefined,
     busy: !!(activeId && streaming[activeId]),
     select,

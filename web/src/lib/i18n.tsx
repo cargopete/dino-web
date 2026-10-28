@@ -157,6 +157,13 @@ const en = {
   installAdd: "Scroll down and tap “Add to Home Screen”",
   installConfirm: "Tap “Add”",
   installSafari: "If that option is not there, open dancho.online in Safari and do it from there.",
+  ghostChat: "Ghost chat",
+  ghostStart: "Start a ghost chat",
+  ghostLeave: "Leave the ghost chat",
+  ghostTitle: "Nothing here is kept.",
+  ghostBody:
+    "A ghost chat is not saved to your chats, the operator cannot see it, and dancho neither reads nor adds to its memory of you. It is deleted when you leave it, or a day after it was last used. Messages still go to the model to be answered, and count towards today's limit.",
+  ghostGone: "This ghost chat has ended. Start a new one.",
 };
 
 export type Strings = typeof en;
@@ -314,6 +321,13 @@ const bg: Strings = {
   installAdd: "Превърти надолу и натисни „Добави към началния екран“",
   installConfirm: "Натисни „Добави“",
   installSafari: "Ако тази опция липсва, отвори dancho.online в Safari и го направи оттам.",
+  ghostChat: "Анонимен чат",
+  ghostStart: "Започни анонимен чат",
+  ghostLeave: "Излез от анонимния чат",
+  ghostTitle: "Тук нищо не се пази.",
+  ghostBody:
+    "Анонимният чат не се записва в чатовете ти, операторът не може да го види, а dancho нито чете, нито допълва паметта си за теб. Изтрива се, когато го напуснеш, или ден след последното използване. Съобщенията все пак стигат до модела, за да получат отговор, и се броят към дневния лимит.",
+  ghostGone: "Този анонимен чат е приключил. Започни нов.",
 };
 
 const STRINGS: Record<Lang, Strings> = { en, bg };

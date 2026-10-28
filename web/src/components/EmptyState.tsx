@@ -1,18 +1,22 @@
 "use client";
 
 import { useI18n } from "@/lib/i18n";
+import { IconGhost } from "./Icons";
 
-export function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
+export function EmptyState({ onPick, ghost }: { onPick: (prompt: string) => void; ghost: boolean }) {
   const { t } = useI18n();
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="rise mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-10 sm:px-6">
-        <p className="kicker mb-3">dancho</p>
+        <p className="kicker mb-3 flex items-center gap-2">
+          {ghost && <IconGhost width={14} height={14} />}
+          {ghost ? t.ghostChat : "dancho"}
+        </p>
         <h1 className="max-w-[16ch] text-[clamp(1.9rem,5vw,2.8rem)] leading-[1.1] font-semibold tracking-[-0.03em]">
-          {t.heroTitle}
+          {ghost ? t.ghostTitle : t.heroTitle}
         </h1>
         <p className="mt-4 max-w-[52ch] text-muted">
-          {t.heroBody}
+          {ghost ? t.ghostBody : t.heroBody}
         </p>
         <ul className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {t.examples.map((e) => (

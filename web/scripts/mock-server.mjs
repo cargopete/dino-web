@@ -8,6 +8,8 @@ import { randomUUID } from "node:crypto";
 const PORT = Number(process.env.PORT ?? 8787);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const chats = new Map();
+// Ghost chats: never listed, never in the admin view.
+const ghosts = new Map();
 const users = new Map();
 const files = new Map();
 const MODELS = [
@@ -428,13 +430,15 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === "POST") {
         await readJson(req);
-        const chat = { id: randomUUID(), user_id: u.id, title: "New chat", created_at: now(), updated_at: now(), messages: [] };
-        chats.set(chat.id, chat);
+        const ghost = url.searchParams.get("ghost") === "true";
+        const chat = { id: `${ghost ? "ghost-" : ""}${randomUUID()}`, user_id: u.id, title: "New chat", created_at: now(), updated_at: now(), messages: [] };
+        (ghost ? ghosts : chats).set(chat.id, chat);
+        if (ghost) console.log(`ghost chat ${chat.id} started`);
         return json(res, 200, summary(chat));
       }
     }
 
-    const chat = chats.get(parts[2]);
+    const chat = chats.get(parts[2]) ?? ghosts.get(parts[2]);
     if (!chat || chat.user_id !== u.id) return json(res, 404, { error: "chat not found" });
 
     if (parts.length === 3) {
@@ -448,6 +452,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === "DELETE") {
         chats.delete(chat.id);
+        if (ghosts.delete(chat.id)) console.log(`ghost chat ${chat.id} deleted`);
         res.writeHead(204);
         return res.end();
       }

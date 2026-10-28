@@ -86,3 +86,26 @@ chats, messages, thumbs_up, thumbs_down }`.
 "failed", error: string | null, usage: { input_tokens, output_tokens,
 reasoning_tokens }, reasoning: string, tools: [{ id, name, input, ok, summary,
 output, duration_ms }] }`. `output` is the full text the model was given.
+
+## Ghost chats
+
+A chat that is not kept: started from the ghost button, it lives in an
+in-memory SQLite database beside the one on disk, so it reaches neither the
+backups nor the admin view, and a restart forgets it. Its photos and files sit
+in `data/ghost-files`, outside the backed-up `data/files`, cleared at startup.
+
+- No trace, no feedback, and the memory note is neither read nor written
+  (`update_memory` is not offered).
+- Never listed by `GET /api/chats`, and kept out of the address bar.
+- Deleted when the person leaves it or closes the page, and swept after 24
+  hours idle otherwise.
+- Still counted against the daily message and image limits, and still sent to
+  the model provider to be answered.
+
+| Method | Path | Note |
+|---|---|---|
+| POST | `/api/chats?ghost=true` | id starts `ghost-`; 404 `not_supported` if ghosts are off |
+| POST | `/api/uploads?ghost=true` | stored with the ghost chats |
+
+Every other chat route takes a ghost id as it is; `GET /api/chats/{id}` gains
+`ghost: boolean`.

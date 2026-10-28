@@ -444,6 +444,7 @@ async fn delete_account(
         .execute(&engine.pool)
         .await
         .map_err(anyhow::Error::from)?;
+    engine.forget_ghosts(&user).await?;
     tracing::info!(user = %user, "account deleted");
     let cleared = set_cookie(settings, "", 0);
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cleared)]).into_response())

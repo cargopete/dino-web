@@ -32,6 +32,86 @@ pub async fn open(path: &str) -> Result<SqlitePool> {
     Ok(pool)
 }
 
+/// Ghost chats: the same schema, held in memory only, so they reach neither
+/// the disk, the backups nor the admin view, and a restart forgets them.
+pub async fn open_ghosts() -> Result<SqlitePool> {
+    let options = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
+    // One connection that never closes: each in-memory connection is its own
+    // database, and it goes when the connection does.
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .min_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect_with(options)
+        .await?;
+    sqlx::migrate!("./migrations").run(&pool).await?;
+    Ok(pool)
+}
+
+pub const GHOST_PREFIX: &str = "ghost-";
+
+pub fn is_ghost(chat: &str) -> bool {
+    chat.starts_with(GHOST_PREFIX)
+}
+
+/// A ghost chat, with the stand-in user row its foreign keys need.
+pub async fn create_ghost_chat(pool: &SqlitePool, user: &str) -> Result<Chat> {
+    sqlx::query("INSERT OR IGNORE INTO users (id, name) VALUES (?, '')")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    Ok(sqlx::query_as(
+        "INSERT INTO chats (id, user_id, title) VALUES (?, ?, 'New chat') \
+         RETURNING id, title, updated_at",
+    )
+    .bind(format!("{GHOST_PREFIX}{}", new_id()))
+    .bind(user)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Deletes a ghost chat and the rows of every file in it, returning their ids
+/// so the bytes can go too. `None` if it is not this person's.
+pub async fn delete_ghost_chat(
+    pool: &SqlitePool,
+    user: &str,
+    chat: &str,
+) -> Result<Option<Vec<String>>> {
+    let files: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM files WHERE user_id = ? AND id IN (SELECT mi.file_id FROM message_images mi \
+         JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ?) RETURNING id",
+    )
+    .bind(user)
+    .bind(chat)
+    .fetch_all(pool)
+    .await?;
+    Ok(delete_chat(pool, user, chat).await?.then_some(files))
+}
+
+/// Ghost chats idle since `before`, uploads never sent by then, and the
+/// stand-in users left with neither. Returns the chats removed.
+pub async fn sweep_ghosts(pool: &SqlitePool, before: &str) -> Result<u64> {
+    let chats = sqlx::query("DELETE FROM chats WHERE updated_at < ?")
+        .bind(before)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "DELETE FROM files WHERE created_at < ? \
+         AND id NOT IN (SELECT file_id FROM message_images)",
+    )
+    .bind(before)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "DELETE FROM users WHERE NOT EXISTS (SELECT 1 FROM chats c WHERE c.user_id = users.id) \
+         AND NOT EXISTS (SELECT 1 FROM files f WHERE f.user_id = users.id)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(chats.rows_affected())
+}
+
 pub fn new_id() -> String {
     Uuid::now_v7().to_string()
 }

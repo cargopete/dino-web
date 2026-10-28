@@ -65,7 +65,14 @@ pub trait SessionFactory: Send + Sync {
 
 #[derive(Clone)]
 pub struct Engine {
+    /// Where chats live: the database on disk, or for a ghost chat the
+    /// in-memory one. See `for_chat`.
     pub pool: SqlitePool,
+    /// Accounts and allowances, always on disk.
+    pub accounts: SqlitePool,
+    ghosts: Option<Ghosts>,
+    /// Set on the engine `for_chat` gives for a ghost chat: no trace, no memory.
+    pub ghost: bool,
     pub tools: Arc<Tools>,
     pub sessions: Arc<dyn SessionFactory>,
     pub auth: Arc<Auth>,
@@ -83,6 +90,12 @@ pub struct Engine {
     pub daily_images: u32,
     busy: Arc<Mutex<HashSet<String>>>,
     draining: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct Ghosts {
+    pool: SqlitePool,
+    files: Option<Arc<Store>>,
 }
 
 /// Held for the length of a reply, so one chat never runs two at once.
@@ -223,7 +236,10 @@ enum Ending {
 impl Engine {
     pub fn new(pool: SqlitePool, tools: Tools, sessions: Arc<dyn SessionFactory>) -> Self {
         Self {
+            accounts: pool.clone(),
             pool,
+            ghosts: None,
+            ghost: false,
             tools: Arc::new(tools),
             sessions,
             auth: Arc::new(Auth::Dev),
@@ -279,6 +295,71 @@ impl Engine {
         self
     }
 
+    /// Without this, ghost chats cannot be made.
+    #[must_use]
+    pub fn with_ghosts(mut self, pool: SqlitePool, files: Option<Store>) -> Self {
+        self.ghosts = Some(Ghosts {
+            pool,
+            files: files.map(Arc::new),
+        });
+        self
+    }
+
+    /// The engine for this chat: as it is, or pointed at the ghost database
+    /// and files. `None` for a ghost chat when there are none.
+    pub fn for_chat(&self, chat: &str) -> Option<Self> {
+        self.place(db::is_ghost(chat))
+    }
+
+    pub fn place(&self, ghost: bool) -> Option<Self> {
+        if !ghost {
+            return Some(self.clone());
+        }
+        let ghosts = self.ghosts.as_ref()?;
+        Some(Self {
+            pool: ghosts.pool.clone(),
+            files: ghosts.files.clone(),
+            ghost: true,
+            ..self.clone()
+        })
+    }
+
+    /// Ghost chats idle for `idle`, and their files. Returns the chats removed.
+    pub async fn sweep_ghosts(&self, idle: time::Duration) -> anyhow::Result<u64> {
+        let Some(ghosts) = &self.ghosts else {
+            return Ok(0);
+        };
+        let before = (time::OffsetDateTime::now_utc() - idle)
+            .format(&time::format_description::well_known::Rfc3339)?;
+        let removed = db::sweep_ghosts(&ghosts.pool, &before).await?;
+        if let Some(files) = &ghosts.files {
+            files.sweep(std::time::Duration::from_secs(60)).await?;
+        }
+        Ok(removed)
+    }
+
+    /// Everything a deleted account left in ghost chats.
+    pub async fn forget_ghosts(&self, user: &str) -> anyhow::Result<()> {
+        let Some(ghosts) = &self.ghosts else {
+            return Ok(());
+        };
+        let files: Vec<String> =
+            sqlx::query_scalar("DELETE FROM files WHERE user_id = ? RETURNING id")
+                .bind(user)
+                .fetch_all(&ghosts.pool)
+                .await?;
+        sqlx::query("DELETE FROM users WHERE id = ?")
+            .bind(user)
+            .execute(&ghosts.pool)
+            .await?;
+        if let Some(store) = &ghosts.files {
+            for id in files {
+                store.remove(&id).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Prefix for image links in responses: the API's public origin, or empty.
     pub fn files_base(&self) -> &str {
         self.files.as_ref().map_or("", |store| store.base())
@@ -316,6 +397,9 @@ impl Engine {
         }
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
+        }
+        if self.ghost {
+            return tools;
         }
         tools.push(ToolDefinition {
             name: UPDATE_MEMORY.into(),
@@ -402,14 +486,14 @@ impl Engine {
 
         let mut session = match self.sessions.create(
             model,
-            system_prompt(lang, model, &db::memory(&self.pool, user).await?),
+            system_prompt(lang, model, self.memory(user).await?.as_deref()),
             self.definitions(),
         ) {
             Ok(session) => session,
             Err(error) => {
                 let trace =
                     Recorder::start("").finish(TraceEnding::Failed, Some(error.to_string()));
-                db::save_trace(&self.pool, &asked_id, None, &trace).await?;
+                self.save_trace(&asked_id, None, &trace).await?;
                 let _ = tx
                     .send(Event::Error {
                         message: error.to_string(),
@@ -465,7 +549,7 @@ impl Engine {
             let reply = self
                 .store_reply(&chat.id, (&text, &sources, suggestions), model, drawn, made)
                 .await?;
-            db::save_trace(&self.pool, &asked_id, Some(&reply.id), &trace).await?;
+            self.save_trace(&asked_id, Some(&reply.id), &trace).await?;
             if chat.title == DEFAULT_TITLE {
                 let title = title_from(content);
                 db::rename_chat(&self.pool, user, &chat.id, &title).await?;
@@ -480,12 +564,33 @@ impl Engine {
             }
             let _ = tx.send(Event::Done(reply)).await;
         } else {
-            db::save_trace(&self.pool, &asked_id, None, &trace).await?;
+            self.save_trace(&asked_id, None, &trace).await?;
             if let Ending::Failed(message) = ending {
                 let _ = tx.send(Event::Error { message }).await;
             }
         }
         Ok(())
+    }
+
+    /// The note about this person, or `None` in a ghost chat, which neither
+    /// reads nor writes it.
+    async fn memory(&self, user: &str) -> anyhow::Result<Option<String>> {
+        if self.ghost {
+            return Ok(None);
+        }
+        Ok(Some(db::memory(&self.accounts, user).await?))
+    }
+
+    async fn save_trace(
+        &self,
+        asked: &str,
+        reply: Option<&str>,
+        trace: &crate::trace::Trace,
+    ) -> anyhow::Result<()> {
+        if self.ghost {
+            return Ok(());
+        }
+        db::save_trace(&self.pool, asked, reply, trace).await
     }
 
     /// The stored text: suggestions taken off, stray scripts fixed, citations linked.
@@ -881,7 +986,7 @@ impl Engine {
         } else {
             None
         };
-        let allowed = crate::auth::take_image(&self.pool, user, self.daily_images)
+        let allowed = crate::auth::take_image(&self.accounts, user, self.daily_images)
             .await
             .map_err(|e| e.to_string())?;
         if !allowed {
@@ -893,7 +998,7 @@ impl Engine {
         let bytes = match painter.paint(prompt, source.as_deref()).await {
             Ok(bytes) => bytes,
             Err(error) => {
-                let _ = crate::auth::give_back_image(&self.pool, user).await;
+                let _ = crate::auth::give_back_image(&self.accounts, user).await;
                 return Err(error.to_string());
             }
         };
@@ -950,6 +1055,9 @@ impl Engine {
     }
 
     async fn memory_tool(&self, call: &ToolCall, user: &str) -> Result<String, String> {
+        if self.ghost {
+            return Err("nothing is remembered from a ghost chat".into());
+        }
         let note = call.arguments["memory"]
             .as_str()
             .unwrap_or_default()
@@ -960,7 +1068,7 @@ impl Engine {
                 "the note is over {MAX_MEMORY_CHARS} characters; keep only what matters"
             ));
         }
-        db::set_memory(&self.pool, user, &note)
+        db::set_memory(&self.accounts, user, &note)
             .await
             .map_err(|e| e.to_string())?;
         Ok(note)
@@ -1246,12 +1354,20 @@ fn image_done(
     }
 }
 
-fn system_prompt(lang: Lang, model: &str, memory: &str) -> String {
+fn system_prompt(lang: Lang, model: &str, memory: Option<&str>) -> String {
     let today = time::OffsetDateTime::now_utc().date();
-    let known = if memory.trim().is_empty() {
-        "nothing yet".to_owned()
-    } else {
-        format!("\n<memory>\n{}\n</memory>", memory.trim())
+    let remembering = match memory.map(str::trim) {
+        None => GHOST_RULE.to_owned(),
+        Some(memory) => {
+            let known = if memory.is_empty() {
+                "nothing yet".to_owned()
+            } else {
+                format!("\n<memory>\n{memory}\n</memory>")
+            };
+            format!(
+                "What you remember about this person, a note they can see and edit: {known}\n{MEMORY_RULE}"
+            )
+        }
     };
     format!(
         "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions, \
@@ -1284,16 +1400,21 @@ fn system_prompt(lang: Lang, model: &str, memory: &str) -> String {
          steps, end the reply with one line listing two to four short replies they could tap, \
          in their language, like <suggestions>Only there | Return trip | Any airport</suggestions>. \
          Each is what the person would say, at most a few words. Leave it out otherwise.\n\n\
-         What you remember about this person, a note they can see and edit: {known}\n\
-         When they tell you something lasting about themselves that would help later (where \
-         they live, family, diet, interests, how they like answers), call update_memory with \
-         the whole note rewritten to include it, short and factual, and say in a few words \
-         that you will remember. If they ask you to forget something, rewrite the note \
-         without it. Do not store passwords, card or ID numbers, health or other sensitive \
-         details unless they ask you to.",
+         {remembering}",
         lang.reply_rule()
     )
 }
+
+const MEMORY_RULE: &str = "When they tell you something lasting about themselves that would help \
+     later (where they live, family, diet, interests, how they like answers), call update_memory \
+     with the whole note rewritten to include it, short and factual, and say in a few words that \
+     you will remember. If they ask you to forget something, rewrite the note without it. Do not \
+     store passwords, card or ID numbers, health or other sensitive details unless they ask you to.";
+
+const GHOST_RULE: &str = "This is a ghost chat: it is not saved to the person's history, the \
+     operator cannot see it, and it is deleted when they leave. You know nothing about them from \
+     earlier chats and remember nothing from this one. If asked to remember something, say that \
+     a ghost chat cannot.";
 
 fn title_from(content: &str) -> String {
     const MAX: usize = 60;

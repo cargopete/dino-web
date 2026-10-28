@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use axum::Json;
 use axum::Router;
 use axum::extract::Path;
+use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -114,14 +115,37 @@ async fn list_chats(
     Ok(Json(db::list_chats(&engine.pool, &user).await?))
 }
 
+#[derive(Deserialize, Default)]
+struct Ghostly {
+    #[serde(default)]
+    ghost: bool,
+}
+
 async fn create_chat(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
+    Query(query): Query<Ghostly>,
 ) -> ApiResult<(StatusCode, Json<db::Chat>)> {
-    Ok((
-        StatusCode::CREATED,
-        Json(db::create_chat(&engine.pool, &user).await?),
-    ))
+    let chat = if query.ghost {
+        let place = engine.place(true).ok_or_else(no_ghosts)?;
+        db::create_ghost_chat(&place.pool, &user).await?
+    } else {
+        db::create_chat(&engine.pool, &user).await?
+    };
+    Ok((StatusCode::CREATED, Json(chat)))
+}
+
+fn no_ghosts() -> ApiError {
+    ApiError::coded(
+        StatusCode::NOT_FOUND,
+        "not_supported",
+        "ghost chats are not available",
+    )
+}
+
+/// The engine for a chat's own database; an unknown ghost is just not found.
+fn place(engine: &Engine, chat: &str) -> ApiResult<Engine> {
+    engine.for_chat(chat).ok_or_else(ApiError::not_found)
 }
 
 async fn get_chat(
@@ -129,6 +153,7 @@ async fn get_chat(
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    let engine = place(&engine, &id)?;
     let chat = db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
@@ -139,6 +164,7 @@ async fn get_chat(
         "updated_at": chat.updated_at,
         "messages": messages,
         "answering": engine.is_answering(&chat.id),
+        "ghost": engine.ghost,
     })))
 }
 
@@ -159,6 +185,7 @@ async fn rename_chat(
             "a title is 1 to {MAX_TITLE_CHARS} characters"
         )));
     }
+    let engine = place(&engine, &id)?;
     let chat = db::rename_chat(&engine.pool, &user, &id, &title)
         .await?
         .ok_or_else(ApiError::not_found)?;
@@ -170,11 +197,23 @@ async fn delete_chat(
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    if db::delete_chat(&engine.pool, &user, &id).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::not_found())
+    let engine = place(&engine, &id)?;
+    if !engine.ghost {
+        return if db::delete_chat(&engine.pool, &user, &id).await? {
+            Ok(StatusCode::NO_CONTENT)
+        } else {
+            Err(ApiError::not_found())
+        };
     }
+    let files = db::delete_ghost_chat(&engine.pool, &user, &id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    if let Some(store) = &engine.files {
+        for file in files {
+            store.remove(&file).await?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -214,6 +253,8 @@ async fn send_message(
     Path(id): Path<String>,
     Json(body): Json<NewMessage>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>> {
+    let accounts = engine;
+    let engine = place(&accounts, &id)?;
     let content = body.content.trim().to_owned();
     if content.is_empty() && body.images.is_empty() && body.files.is_empty() {
         return Err(ApiError::bad_request("the message is empty"));
@@ -272,7 +313,7 @@ async fn send_message(
     let chat = db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    if !auth::consented(&engine, &user).await? {
+    if !auth::consented(&accounts, &user).await? {
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
             "consent_required",
@@ -280,7 +321,7 @@ async fn send_message(
         ));
     }
     let busy = claim(&engine, &chat.id)?;
-    if !auth::take_message(&engine.pool, &user, engine.daily_limit).await? {
+    if !auth::take_message(&engine.accounts, &user, engine.daily_limit).await? {
         return Err(ApiError::coded(
             StatusCode::TOO_MANY_REQUESTS,
             "daily_limit",
@@ -408,9 +449,11 @@ async fn attachments(engine: &Engine, user: &str, ids: &[String]) -> ApiResult<V
 async fn upload(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
+    Query(query): Query<Ghostly>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let engine = engine.place(query.ghost).ok_or_else(no_ghosts)?;
     let Some(files) = &engine.files else {
         return Err(ApiError::bad_request("photos are not available"));
     };
@@ -485,16 +528,24 @@ async fn file(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
-    axum::extract::Query(query): axum::extract::Query<FileQuery>,
+    Query(query): Query<FileQuery>,
 ) -> ApiResult<Response> {
     let Some(files) = &engine.files else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
     };
-    let file = files.load(&id).await?;
+    let mut file = files.load(&id).await?;
+    let mut ghost = false;
+    if file.is_none()
+        && let Some(files) = engine.place(true).and_then(|g| g.files)
+    {
+        file = files.load(&id).await?;
+        ghost = true;
+    }
     let allowed = match &file {
         Some(file) if file.user_id == user => true,
-        Some(_) => crate::admin::is_admin(&engine, &user).await?,
-        None => false,
+        // The operator sees saved chats' files, never a ghost chat's.
+        Some(_) if !ghost => crate::admin::is_admin(&engine, &user).await?,
+        _ => false,
     };
     let Some(file) = file.filter(|_| allowed) else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));

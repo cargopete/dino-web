@@ -7,7 +7,7 @@ import { useChats } from "@/lib/useChats";
 import type { FileRef, ImageRef, Me } from "@/lib/types";
 import { Composer } from "./Composer";
 import { EmptyState } from "./EmptyState";
-import { IconMenu, IconPlus } from "./Icons";
+import { IconGhost, IconMenu, IconPlus } from "./Icons";
 import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
 import { Sidebar } from "./Sidebar";
@@ -27,7 +27,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
   const found = c.chats.find((x) => x.id === c.activeId);
-  const title = found ? chatTitle(found.title) : t.newChat;
+  const title = c.ghost ? t.ghostChat : found ? chatTitle(found.title) : t.newChat;
   const turns = c.thread?.turns ?? [];
   const close = <T extends unknown[]>(fn: (...a: T) => void) => (...a: T) => {
     setDrawer(false);
@@ -61,7 +61,20 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           >
             <IconMenu />
           </button>
-          <p className="min-w-0 flex-1 truncate text-[0.95rem] font-medium">{title}</p>
+          <p className="flex min-w-0 flex-1 items-center gap-2 text-[0.95rem] font-medium">
+            {c.ghost && <IconGhost width={16} height={16} className="shrink-0 text-accent" />}
+            <span className="truncate">{title}</span>
+          </p>
+          <button
+            type="button"
+            onClick={close(c.toggleGhost)}
+            aria-pressed={c.ghost}
+            aria-label={c.ghost ? t.ghostLeave : t.ghostStart}
+            title={c.ghost ? t.ghostLeave : t.ghostStart}
+            className={`grid size-9 place-items-center rounded-[6px] transition hover:text-ink ${c.ghost ? "text-accent" : "text-muted"}`}
+          >
+            <IconGhost />
+          </button>
           <button
             type="button"
             onClick={() => c.select(null)}
@@ -87,13 +100,21 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} names={names} busy={c.busy} onSend={(text) => void send(text)} />
+          <Thread turns={turns} names={names} busy={c.busy} ghost={c.ghost} onSend={(text) => void send(text)} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : (
-          <EmptyState onPick={(prompt) => void send(prompt)} />
+          <EmptyState ghost={c.ghost} onPick={(prompt) => void send(prompt)} />
         )}
-        <Composer busy={c.busy} onSend={send} onStop={c.stop} autoFocusKey={c.activeId ?? "new"} models={models} />
+        <Composer
+          key={c.ghost ? "ghost" : "kept"}
+          busy={c.busy}
+          onSend={send}
+          onStop={c.stop}
+          autoFocusKey={c.activeId ?? "new"}
+          models={models}
+          ghost={c.ghost}
+        />
       </main>
     </div>
   );
