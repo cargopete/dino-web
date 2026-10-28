@@ -34,7 +34,8 @@ export function ModelPicker({ models, current, needsVision, onPick }: Props) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`${t.model}: ${current.name}`}
-        className="flex h-8 max-w-full min-w-0 items-center gap-1 rounded-[6px] px-2 text-muted transition-colors hover:bg-inset hover:text-ink"
+        title={current.expensive ? t.expensive : undefined}
+        className={`flex h-8 max-w-full min-w-0 items-center gap-1 rounded-[6px] px-2 transition-colors hover:bg-inset ${current.expensive ? "text-warn" : "text-muted hover:text-ink"}`}
       >
         <span className="label min-w-0 truncate">{current.name}</span>
         <IconChevron width={13} height={13} className={`shrink-0 transition-transform ${open ? "-rotate-90" : "rotate-90"}`} />
@@ -61,7 +62,10 @@ export function ModelPicker({ models, current, needsVision, onPick }: Props) {
                 }}
                 className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-sm text-ink hover:bg-inset disabled:text-faint disabled:hover:bg-transparent"
               >
-                <span className="min-w-0 flex-1 truncate">{m.name}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{m.name}</span>
+                  {m.expensive && <span className="text-xs text-warn">{t.expensive}</span>}
+                </span>
                 {m.vision && <span className="label shrink-0 text-faint">{t.seesPhotos}</span>}
                 <IconCheck width={14} height={14} className={`shrink-0 text-accent ${on ? "" : "invisible"}`} />
               </button>

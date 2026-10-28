@@ -20,8 +20,12 @@ use std::sync::Arc;
 use anyhow::Context;
 use dancho_model::ModelError;
 use dancho_model::ModelSession;
+use dancho_model::anthropic::AnthropicConfig;
+use dancho_model::anthropic::AnthropicSession;
 use dancho_model::qwen::QwenConfig;
 use dancho_model::qwen::QwenSession;
+use dancho_protocol::ProviderKind;
+use dancho_protocol::ReasoningEffort;
 use dancho_protocol::ToolDefinition;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -34,12 +38,13 @@ use crate::config::Config;
 use crate::tools::Tools;
 use crate::tools::search::Serper;
 
-struct Qwen {
+struct Sessions {
     api_base: String,
     api_key: String,
+    anthropic_key: Option<String>,
 }
 
-impl SessionFactory for Qwen {
+impl SessionFactory for Sessions {
     fn create(
         &self,
         model: &str,
@@ -48,6 +53,18 @@ impl SessionFactory for Qwen {
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         let profile = dancho_model::builtin_profile(model)
             .ok_or_else(|| ModelError::Configuration(format!("unknown model {model}")))?;
+        if profile.provider == ProviderKind::Anthropic {
+            let key = self
+                .anthropic_key
+                .clone()
+                .ok_or_else(|| ModelError::Configuration("ANTHROPIC_API_KEY is not set".into()))?;
+            let mut config = AnthropicConfig::new(key, profile);
+            config.system_prompt = system_prompt;
+            config.tools = tools;
+            // Chat rarely repays more; every level up costs real money here.
+            config.effort = ReasoningEffort::Medium;
+            return Ok(Box::new(AnthropicSession::new(config)?));
+        }
         let mut config = QwenConfig::new(&self.api_base, profile);
         config.api_key = Some(self.api_key.clone());
         config.system_prompt = system_prompt;
@@ -72,15 +89,16 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("SERPER_API_KEY is not set: web_search is off");
     }
     let tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
-    if !models::is_offered(&config.model) {
+    if !models::is_offered(&config.model, config.anthropic_api_key.is_some()) {
         anyhow::bail!(
             "DANCHO_WEB_MODEL={} is not one of the offered models",
             config.model
         );
     }
-    let sessions = Arc::new(Qwen {
+    let sessions = Arc::new(Sessions {
         api_base: config.api_base.clone(),
         api_key: config.qwen_api_key.clone(),
+        anthropic_key: config.anthropic_api_key.clone(),
     });
     let files = images::Store::new(config.files_dir(), pool.clone(), config.public_url.clone())?;
     let interrupted = crate::trace::Recorder::start("").finish(
@@ -107,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
         .with_auth(config.auth.clone(), config.daily_limit)
         .with_admins(config.admins.clone())
         .with_model(config.model.clone())
+        .with_claude(config.anthropic_api_key.is_some())
         .with_files(files)
         .with_painter(painter, config.daily_images);
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)

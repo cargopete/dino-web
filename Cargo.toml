@@ -9,9 +9,9 @@ publish = false
 repository = "https://github.com/cargopete/dancho-web"
 
 [workspace.dependencies]
-# Pinned to the rename commit until danchoai tags a release.
-dancho-model = { git = "ssh://git@github.com/cargopete/danchoai.git", rev = "e125877ed345a816bc76cf36b090555062f3bb5d" }
-dancho-protocol = { git = "ssh://git@github.com/cargopete/danchoai.git", rev = "e125877ed345a816bc76cf36b090555062f3bb5d" }
+# The agent is now Dino; the old names are kept here so the code need not change.
+dancho-model = { package = "dino-model", git = "ssh://git@github.com/cargopete/dino.git", rev = "a311a7e0457f2799515e02be852c03131c381a64" }
+dancho-protocol = { package = "dino-protocol", git = "ssh://git@github.com/cargopete/dino.git", rev = "a311a7e0457f2799515e02be852c03131c381a64" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

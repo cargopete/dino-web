@@ -19,7 +19,7 @@ export type Message = {
 
 export type FileRef = { id: string; url: string; name: string; media_type: string };
 
-export type Model = { key: string; name: string; vision: boolean; default: boolean };
+export type Model = { key: string; name: string; vision: boolean; default: boolean; expensive?: boolean };
 
 export type Upload = { id: string; url: string; media_type: string };
 

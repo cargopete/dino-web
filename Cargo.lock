@@ -375,31 +375,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dancho-model"
-version = "0.1.0"
-source = "git+ssh://git@github.com/cargopete/danchoai.git?rev=e125877ed345a816bc76cf36b090555062f3bb5d#e125877ed345a816bc76cf36b090555062f3bb5d"
-dependencies = [
- "async-stream",
- "dancho-protocol",
- "futures-core",
- "futures-util",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "dancho-protocol"
-version = "0.1.0"
-source = "git+ssh://git@github.com/cargopete/danchoai.git?rev=e125877ed345a816bc76cf36b090555062f3bb5d#e125877ed345a816bc76cf36b090555062f3bb5d"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "dancho-web-server"
 version = "0.1.0"
 dependencies = [
@@ -407,8 +382,8 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
- "dancho-model",
- "dancho-protocol",
+ "dino-model",
+ "dino-protocol",
  "futures-util",
  "getrandom 0.3.4",
  "html2text",
@@ -467,6 +442,31 @@ dependencies = [
  "block-buffer 0.12.1",
  "const-oid 0.10.2",
  "crypto-common 0.2.2",
+]
+
+[[package]]
+name = "dino-model"
+version = "0.1.0"
+source = "git+ssh://git@github.com/cargopete/dino.git?rev=a311a7e0457f2799515e02be852c03131c381a64#a311a7e0457f2799515e02be852c03131c381a64"
+dependencies = [
+ "async-stream",
+ "dino-protocol",
+ "futures-core",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "dino-protocol"
+version = "0.1.0"
+source = "git+ssh://git@github.com/cargopete/dino.git?rev=a311a7e0457f2799515e02be852c03131c381a64#a311a7e0457f2799515e02be852c03131c381a64"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
