@@ -145,7 +145,7 @@ function Usage({ usage }: { usage: PlanUsage | string | null }) {
         <div role="alert" className="mb-4 rounded-[10px] border border-rust bg-wash-rust px-4 py-3 text-sm">
           <p className="label mb-1 text-rust">Token Plan quota exhausted</p>
           <p className="text-ink">
-            A reply failed for lack of quota at {when(q.at)}: <span className="font-mono text-[0.8rem]">{q.error}</span>
+            Qwen refused for lack of quota at {when(q.at)}: <span className="font-mono text-[0.8rem]">{q.error}</span>
           </p>
         </div>
       )}

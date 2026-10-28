@@ -96,9 +96,11 @@ impl SessionFactory for Factory {
         *self.prompt.lock().unwrap() = system_prompt;
         *self.tools_offered.lock().unwrap() = tools.into_iter().map(|t| t.name).collect();
         let turns: VecDeque<_> = self.scripts.lock().unwrap().pop_front().unwrap().into();
-        // An empty script stands for a provider that cannot be reached at all.
+        // An empty script stands for a provider that refuses the account.
         if turns.is_empty() {
-            return Err(ModelError::Configuration("the model is unreachable".into()));
+            return Err(ModelError::Account(
+                "the model is unreachable: insufficient_quota".into(),
+            ));
         }
         self.models.lock().unwrap().push(model.to_owned());
         Ok(Box::new(Scripted {
@@ -1392,6 +1394,17 @@ async fn claude_answers_when_qwen_cannot() {
     assert_eq!(done["content"], "From Claude.");
     assert_eq!(*factory.models.lock().unwrap(), ["claude-opus-5.5"]);
     assert!(factory.prompt.lock().unwrap().contains("claude-opus-5.5"));
+
+    // The reply finished, yet the operator still hears that Qwen ran dry.
+    let (_, _, body) = call(&app, "GET", "/api/admin/usage", None, None).await;
+    let usage: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        usage["quota_exhausted"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("qwen3.7-plus failed"),
+        "{usage}"
+    );
 }
 
 /// A stand-in for docgen.py: keeps the outline it was given, writes a placeholder.
