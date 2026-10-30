@@ -509,13 +509,16 @@ impl Engine {
         let _ = tx.send(Event::User(asked)).await;
 
         let mut tried = self.attempt(ask, &ask.model, tx).await?;
-        if let Ending::Failed(reason) = &tried.ending
-            && let Some(backup) = crate::models::backup(&ask.model, self.claude)
+        let mut notes = Vec::new();
+        while let Ending::Failed(reason) = &tried.ending
+            && let Some(backup) = crate::models::backup(&tried.model, self.claude)
             && tried.draft.untouched()
         {
-            tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", ask.model);
-            let note = format!("{} failed: {reason}", ask.model);
+            tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", tried.model);
+            notes.push(format!("{} failed: {reason}", tried.model));
             tried = self.attempt(ask, backup, tx).await?;
+        }
+        for note in notes {
             tried.draft.recorder.note(note);
         }
         let Attempt {
