@@ -20,6 +20,8 @@ pub struct Config {
     pub anthropic_api_key: Option<String>,
     /// Absent means Normal is Qwen instead of Kimi.
     pub moonshot_api_key: Option<String>,
+    /// A Discord webhook told when every model is out of allowance.
+    pub alert_webhook: Option<String>,
     /// Absent means `web_search` is not offered to the model at all.
     pub serper_api_key: Option<String>,
     pub auth: Auth,
@@ -122,6 +124,7 @@ impl Config {
             qwen_api_key,
             anthropic_api_key: non_empty("ANTHROPIC_API_KEY"),
             moonshot_api_key,
+            alert_webhook: non_empty("DANCHO_WEB_ALERT_WEBHOOK"),
             serper_api_key: non_empty("SERPER_API_KEY"),
             auth: auth_from_env()?,
             daily_limit,

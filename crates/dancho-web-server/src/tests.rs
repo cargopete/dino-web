@@ -1452,6 +1452,68 @@ async fn qwen_then_sonnet_answer_when_kimi_cannot() {
     }
 }
 
+#[tokio::test]
+async fn running_dry_everywhere_warns_and_posts_once() {
+    let posts = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = posts.clone();
+    let hook = Router::new().route(
+        "/hook",
+        axum::routing::post(move |body: String| {
+            let seen = seen.clone();
+            async move {
+                seen.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&body).unwrap());
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, hook).await.unwrap() });
+
+    // Kimi, Qwen and Sonnet all refuse, twice over.
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from(vec![vec![]; 6])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory)
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true)
+        .with_alerter(crate::alert::Alerter::new(format!("http://{addr}/hook")));
+    let app = api::router(engine);
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for _ in 0..2 {
+        let (_, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/chats/{chat}/messages"),
+            None,
+            Some(json!({"content": "hi"})),
+        )
+        .await;
+        let events = sse_events(&body);
+        let error = &events.iter().find(|(n, _)| n == "error").unwrap().1;
+        assert_eq!(error["code"], "allowance_spent", "{body}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let posts = posts.lock().unwrap();
+    assert_eq!(posts.len(), 1, "one post per hour, not per question");
+    let text = posts[0]["content"].as_str().unwrap();
+    for model in ["kimi-k3.1-pro", "qwen3.7-plus", "claude-sonnet-5.5"] {
+        assert!(text.contains(model), "{text}");
+    }
+}
+
 /// A stand-in for docgen.py: keeps the outline it was given, writes a placeholder.
 fn fake_docgen() -> (crate::docs::DocGen, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("dancho-docgen-{}", db::new_id()));

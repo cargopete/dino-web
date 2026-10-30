@@ -1,4 +1,5 @@
 mod admin;
+mod alert;
 mod api;
 mod auth;
 mod chat;
@@ -155,6 +156,10 @@ async fn main() -> anyhow::Result<()> {
         .with_files(files)
         .with_ghosts(ghosts, Some(ghost_files))
         .with_painter(painter, config.daily_images);
+    let engine = match config.alert_webhook.clone() {
+        Some(webhook) => engine.with_alerter(alert::Alerter::new(webhook)),
+        None => engine,
+    };
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {
         engine.with_extractor(extractor)
