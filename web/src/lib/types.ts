@@ -47,7 +47,7 @@ export type StreamEvent =
   | { event: "memory"; data: { memory: string } }
   | { event: "title"; data: { title: string } }
   | { event: "done"; data: Message }
-  | { event: "error"; data: { message: string } };
+  | { event: "error"; data: { message: string; code?: string } };
 
 export type Me = {
   id: string;

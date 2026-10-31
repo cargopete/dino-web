@@ -81,7 +81,7 @@ function AssistantTurn({ turn, names, latest, ghost, onSend }: Props) {
       )}
       {turn.error && (
         <div role="alert" className="mt-3 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm">
-          <span className="label mr-2 text-rust">{t.replyFailed}</span>
+          <span className="label mr-2 text-rust">{turn.spent ? t.allowanceSpent : t.replyFailed}</span>
           <span className="text-ink">{turn.error}</span>
         </div>
       )}

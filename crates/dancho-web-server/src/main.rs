@@ -1,4 +1,5 @@
 mod admin;
+mod alert;
 mod api;
 mod auth;
 mod chat;
@@ -42,6 +43,18 @@ struct Sessions {
     api_base: String,
     api_key: String,
     anthropic_key: Option<String>,
+    moonshot_key: Option<String>,
+}
+
+impl Sessions {
+    fn new(config: &Config) -> Self {
+        Self {
+            api_base: config.api_base.clone(),
+            api_key: config.qwen_api_key.clone(),
+            anthropic_key: config.anthropic_api_key.clone(),
+            moonshot_key: config.moonshot_api_key.clone(),
+        }
+    }
 }
 
 impl SessionFactory for Sessions {
@@ -51,7 +64,7 @@ impl SessionFactory for Sessions {
         system_prompt: String,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
-        let profile = dancho_model::builtin_profile(model)
+        let profile = models::profile(model)
             .ok_or_else(|| ModelError::Configuration(format!("unknown model {model}")))?;
         if profile.provider == ProviderKind::Anthropic {
             let key = self
@@ -70,8 +83,19 @@ impl SessionFactory for Sessions {
             };
             return Ok(Box::new(AnthropicSession::new(config)?));
         }
-        let mut config = QwenConfig::new(&self.api_base, profile);
-        config.api_key = Some(self.api_key.clone());
+        let mut config = if model == models::KIMI {
+            let key = self
+                .moonshot_key
+                .clone()
+                .ok_or_else(|| ModelError::Configuration("MOONSHOT_API_KEY is not set".into()))?;
+            let mut config = QwenConfig::new(models::MOONSHOT_API_BASE, profile);
+            config.api_key = Some(key);
+            config
+        } else {
+            let mut config = QwenConfig::new(&self.api_base, profile);
+            config.api_key = Some(self.api_key.clone());
+            config
+        };
         config.system_prompt = system_prompt;
         config.tools = tools;
         Ok(Box::new(QwenSession::new(config)?))
@@ -94,17 +118,14 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("SERPER_API_KEY is not set: web_search is off");
     }
     let tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
-    if !models::is_offered(&config.model, config.anthropic_api_key.is_some()) {
+    let claude = config.anthropic_api_key.is_some();
+    if !models::is_offered(&config.model, &config.model, claude) {
         anyhow::bail!(
             "DANCHO_WEB_MODEL={} is not one of the offered models",
             config.model
         );
     }
-    let sessions = Arc::new(Sessions {
-        api_base: config.api_base.clone(),
-        api_key: config.qwen_api_key.clone(),
-        anthropic_key: config.anthropic_api_key.clone(),
-    });
+    let sessions = Arc::new(Sessions::new(&config));
     let files = images::Store::new(config.files_dir(), pool.clone(), config.public_url.clone())?;
     let interrupted = crate::trace::Recorder::start("").finish(
         crate::trace::Ending::Failed,
@@ -131,10 +152,14 @@ async fn main() -> anyhow::Result<()> {
         .with_auth(config.auth.clone(), config.daily_limit)
         .with_admins(config.admins.clone())
         .with_model(config.model.clone())
-        .with_claude(config.anthropic_api_key.is_some())
+        .with_claude(claude)
         .with_files(files)
         .with_ghosts(ghosts, Some(ghost_files))
         .with_painter(painter, config.daily_images);
+    let engine = match config.alert_webhook.clone() {
+        Some(webhook) => engine.with_alerter(alert::Alerter::new(webhook)),
+        None => engine,
+    };
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {
         engine.with_extractor(extractor)

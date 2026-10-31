@@ -23,6 +23,8 @@ export type Turn = {
   // How many private details a sensitive chat masked in this message.
   masked?: number;
   error?: string;
+  /** Every model is out of money or quota. */
+  spent?: boolean;
   // The stored message, once there is one: feedback needs it.
   messageId?: string;
   feedback?: Feedback | null;
@@ -134,7 +136,7 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
       };
     }
     case "error":
-      return { ...turn, error: ev.data.message, streaming: false };
+      return { ...turn, error: ev.data.message, spent: ev.data.code === "allowance_spent", streaming: false };
     default:
       return turn;
   }

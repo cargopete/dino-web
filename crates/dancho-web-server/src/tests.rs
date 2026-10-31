@@ -104,7 +104,7 @@ impl SessionFactory for Factory {
         }
         self.models.lock().unwrap().push(model.to_owned());
         Ok(Box::new(Scripted {
-            profile: dancho_model::builtin_profile(model).unwrap(),
+            profile: crate::models::profile(model).unwrap(),
             turns,
             inputs: self.inputs.clone(),
             restored: self.restored.clone(),
@@ -1406,6 +1406,112 @@ async fn sonnet_answers_when_qwen_cannot() {
             .contains("qwen3.7-plus failed"),
         "{usage}"
     );
+}
+
+#[tokio::test]
+async fn qwen_then_sonnet_answer_when_kimi_cannot() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([
+            vec![],
+            vec![],
+            vec![saying("From Claude.")],
+        ])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true);
+    let app = api::router(engine);
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["model"], "claude-sonnet-5.5");
+    assert_eq!(*factory.models.lock().unwrap(), ["claude-sonnet-5.5"]);
+
+    let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
+    for failed in ["kimi-k3.1-pro failed", "qwen3.7-plus failed"] {
+        assert!(body.contains(failed), "{failed}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn running_dry_everywhere_warns_and_posts_once() {
+    let posts = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = posts.clone();
+    let hook = Router::new().route(
+        "/hook",
+        axum::routing::post(move |body: String| {
+            let seen = seen.clone();
+            async move {
+                seen.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&body).unwrap());
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, hook).await.unwrap() });
+
+    // Kimi, Qwen and Sonnet all refuse, twice over.
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from(vec![vec![]; 6])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory)
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true)
+        .with_alerter(crate::alert::Alerter::new(format!("http://{addr}/hook")));
+    let app = api::router(engine);
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for _ in 0..2 {
+        let (_, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/chats/{chat}/messages"),
+            None,
+            Some(json!({"content": "hi"})),
+        )
+        .await;
+        let events = sse_events(&body);
+        let error = &events.iter().find(|(n, _)| n == "error").unwrap().1;
+        assert_eq!(error["code"], "allowance_spent", "{body}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let posts = posts.lock().unwrap();
+    assert_eq!(posts.len(), 1, "one post per hour, not per question");
+    let text = posts[0]["content"].as_str().unwrap();
+    for model in ["kimi-k3.1-pro", "qwen3.7-plus", "claude-sonnet-5.5"] {
+        assert!(text.contains(model), "{text}");
+    }
 }
 
 /// A stand-in for docgen.py: keeps the outline it was given, writes a placeholder.

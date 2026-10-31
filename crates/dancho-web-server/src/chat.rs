@@ -90,6 +90,7 @@ pub struct Engine {
     pub daily_images: u32,
     busy: Arc<Mutex<HashSet<String>>>,
     draining: Arc<AtomicBool>,
+    alerter: Option<Arc<crate::alert::Alerter>>,
 }
 
 #[derive(Clone)]
@@ -221,6 +222,9 @@ pub enum Event {
     Done(Message),
     Error {
         message: String,
+        /// `allowance_spent` when every model refused for want of money or quota.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
 }
 
@@ -257,6 +261,26 @@ enum Ending {
     Failed(String),
 }
 
+impl Ending {
+    fn reason(&self) -> &str {
+        match self {
+            Self::Failed(reason) => reason,
+            _ => "",
+        }
+    }
+}
+
+fn allowance_spent(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Dancho has used up its allowance for now. The admin has been told; try again later."
+        }
+        Lang::Bg => {
+            "Данчо изчерпа лимита си засега. Администраторът е уведомен; опитай пак по-късно."
+        }
+    }
+}
+
 impl Engine {
     pub fn new(pool: SqlitePool, tools: Tools, sessions: Arc<dyn SessionFactory>) -> Self {
         Self {
@@ -279,6 +303,7 @@ impl Engine {
             daily_images: u32::MAX,
             busy: Arc::default(),
             draining: Arc::default(),
+            alerter: None,
         }
     }
 
@@ -316,6 +341,12 @@ impl Engine {
     pub fn with_painter(mut self, painter: Painter, daily_images: u32) -> Self {
         self.painter = Some(Arc::new(painter));
         self.daily_images = daily_images;
+        self
+    }
+
+    #[must_use]
+    pub fn with_alerter(mut self, alerter: crate::alert::Alerter) -> Self {
+        self.alerter = Some(Arc::new(alerter));
         self
     }
 
@@ -486,6 +517,7 @@ impl Engine {
             let _ = tx
                 .send(Event::Error {
                     message: "the reply could not be saved".into(),
+                    code: None,
                 })
                 .await;
         }
@@ -509,15 +541,32 @@ impl Engine {
         let _ = tx.send(Event::User(asked)).await;
 
         let mut tried = self.attempt(ask, &ask.model, tx).await?;
-        if let Ending::Failed(reason) = &tried.ending
-            && let Some(backup) = crate::models::backup(&ask.model, self.claude)
+        let mut notes = Vec::new();
+        while let Ending::Failed(reason) = &tried.ending
+            && let Some(backup) = crate::models::backup(&tried.model, self.claude)
             && tried.draft.untouched()
         {
-            tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", ask.model);
-            let note = format!("{} failed: {reason}", ask.model);
+            tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", tried.model);
+            notes.push(format!("{} failed: {reason}", tried.model));
             tried = self.attempt(ask, backup, tx).await?;
+        }
+        let spent = self.out_of_allowance(&chat.id, &notes, &tried);
+        for note in notes {
             tried.draft.recorder.note(note);
         }
+        let failure = |message: String| {
+            if spent {
+                Event::Error {
+                    message: allowance_spent(lang).into(),
+                    code: Some("allowance_spent".into()),
+                }
+            } else {
+                Event::Error {
+                    message,
+                    code: None,
+                }
+            }
+        };
         let Attempt {
             model,
             mut session,
@@ -561,20 +610,40 @@ impl Engine {
                 let _ = tx.send(Event::Title { title }).await;
             }
             if let Ending::Failed(message) = &ending {
-                let _ = tx
-                    .send(Event::Error {
-                        message: message.clone(),
-                    })
-                    .await;
+                let _ = tx.send(failure(message.clone())).await;
             }
             let _ = tx.send(Event::Done(reply)).await;
         } else {
             self.save_trace(&asked_id, None, &trace).await?;
             if let Ending::Failed(message) = ending {
-                let _ = tx.send(Event::Error { message }).await;
+                let _ = tx.send(failure(message)).await;
             }
         }
         Ok(())
+    }
+
+    /// Whether every model in the chain refused for want of money or quota,
+    /// with nothing shown. If so, the webhook hears of it.
+    fn out_of_allowance(&self, chat: &str, notes: &[String], last: &Attempt) -> bool {
+        let last_note = format!("{} failed: {}", last.model, last.ending.reason());
+        let spent = last.draft.untouched()
+            && matches!(last.ending, Ending::Failed(_))
+            && notes
+                .iter()
+                .chain([&last_note])
+                .all(|note| crate::alert::spent(note));
+        if spent {
+            tracing::error!(chat = %chat, "every model is out of allowance");
+            if let Some(alerter) = &self.alerter {
+                let mut text = String::from("Dancho is out of allowance: every model refused.");
+                for note in notes.iter().chain([&last_note]) {
+                    text.push_str("\n- ");
+                    text.extend(note.chars().take(300));
+                }
+                alerter.send(&text);
+            }
+        }
+        spent
     }
 
     /// One model's go at the reply. A session that cannot be made is a failed
