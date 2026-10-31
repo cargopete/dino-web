@@ -95,6 +95,8 @@ impl SessionFactory for Sessions {
                 .moonshot_key
                 .clone()
                 .ok_or_else(|| ModelError::Configuration("MOONSHOT_API_KEY is not set".into()))?;
+            let mut profile = profile;
+            profile.provider_model = models::KIMI_HIGHSPEED.into();
             let mut config = QwenConfig::new(models::MOONSHOT_API_BASE, profile);
             config.api_key = Some(key);
             // Halves a reply (15 s against 28-34 s measured); chat rarely needs more.

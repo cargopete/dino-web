@@ -11,6 +11,10 @@ pub const DEFAULT: &str = "qwen3.7-plus";
 /// Paid per token on Moonshot's API. The Kimi Code subscription is licensed
 /// only for coding agents, so it cannot serve this.
 pub const KIMI: &str = "kimi-k3.1-pro";
+/// What Normal asks Moonshot for: the same model served two to four times
+/// faster, at twice the price (measured 2026-10-31: 10 s to the first word
+/// instead of 41 s on a long Bulgarian answer).
+pub const KIMI_HIGHSPEED: &str = "kimi-k3.1-pro-highspeed";
 pub const MOONSHOT_API_BASE: &str = "https://api.moonshot.ai/v1";
 
 /// Paid per token from Chief's own account, unlike the flat-rate plan.
