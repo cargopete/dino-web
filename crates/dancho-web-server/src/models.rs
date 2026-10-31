@@ -33,17 +33,38 @@ const NAMES: [(&str, &str); 5] = [
     (BACKUP, "Claude Sonnet 5.5"),
 ];
 
+/// Other Token Plan models Normal may run on, chosen with `DANCHO_WEB_MODEL`,
+/// for measuring them against Kimi. Not all of them read photos.
+const PLAN: [(&str, &str); 4] = [
+    ("qwen3.8-max", "Qwen 3.8 Max"),
+    ("qwen3.7-max", "Qwen 3.7 Max"),
+    ("deepseek-v4-pro", "DeepSeek V4 Pro"),
+    ("glm-5.3", "GLM 5.3"),
+];
+
 fn name(key: &str) -> &'static str {
-    NAMES.iter().find(|n| n.0 == key).map_or("", |n| n.1)
+    NAMES
+        .iter()
+        .chain(&PLAN)
+        .find(|n| n.0 == key)
+        .map_or("", |n| n.1)
+}
+
+fn on_plan(key: &str) -> bool {
+    key == DEFAULT || PLAN.iter().any(|p| p.0 == key)
 }
 
 pub fn profile(key: &str) -> Option<ModelProfile> {
     dancho_model::builtin_profile(key)
 }
 
-/// Normal is `normal`, which is either [`KIMI`] or [`DEFAULT`].
+/// Normal is `normal`: [`KIMI`], or a Token Plan model, [`DEFAULT`] unless named.
 fn levels(normal: &str) -> [(&'static str, Level); 3] {
-    let normal = if normal == KIMI { KIMI } else { DEFAULT };
+    let normal = [KIMI]
+        .into_iter()
+        .chain(PLAN.iter().map(|p| p.0))
+        .find(|&key| key == normal)
+        .unwrap_or(DEFAULT);
     [
         (LIGHT, Level::Light),
         (normal, Level::Normal),
@@ -100,7 +121,7 @@ pub fn offered(normal: &str, claude: bool, qwen: bool) -> Vec<Choice> {
 }
 
 fn available(key: &str, claude: bool, qwen: bool) -> bool {
-    (claude || !is_claude(key)) && (qwen || key != DEFAULT)
+    (claude || !is_claude(key)) && (qwen || !on_plan(key))
 }
 
 pub fn is_offered(key: &str, normal: &str, claude: bool, qwen: bool) -> bool {
@@ -111,7 +132,7 @@ pub fn is_offered(key: &str, normal: &str, claude: bool, qwen: bool) -> bool {
 /// Normal; Qwen only when there is no Anthropic key.
 pub fn backup(key: &str, claude: bool, qwen: bool) -> Option<&'static str> {
     match key {
-        KIMI | DEFAULT if claude => Some(BACKUP),
+        _ if claude && (key == KIMI || on_plan(key)) => Some(BACKUP),
         KIMI if qwen => Some(DEFAULT),
         _ => None,
     }
@@ -184,6 +205,23 @@ mod tests {
             offered(DEFAULT, true, false)
                 .iter()
                 .all(|c| c.key != DEFAULT)
+        );
+    }
+
+    #[test]
+    fn any_token_plan_model_can_be_normal() {
+        for (key, _) in PLAN {
+            assert!(profile(key).is_some(), "{key}");
+            assert!(is_offered(key, key, true, true), "{key}");
+            assert!(
+                !is_offered(key, key, true, false),
+                "{key} needs the Qwen key"
+            );
+            assert_eq!(backup(key, true, true), Some(BACKUP));
+        }
+        assert!(
+            !is_offered("glm-5.3", KIMI, true, true),
+            "only the one named"
         );
     }
 }
