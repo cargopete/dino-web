@@ -959,16 +959,25 @@ impl Engine {
         // is shown while it works but not kept, unless the answer turns out empty.
         let mut narration = String::new();
         for round in 0..=MAX_TOOL_ROUNDS {
-            let mut stream = match session.next(input).await {
-                Ok(stream) => stream,
-                Err(error) => return Ending::Failed(error.to_string()),
+            // Stop closes `tx`; a model thinking in silence must still hear it.
+            let mut stream = tokio::select! {
+                next = session.next(input) => match next {
+                    Ok(stream) => stream,
+                    Err(error) => return Ending::Failed(error.to_string()),
+                },
+                () = tx.closed() => return Ending::Cancelled,
             };
             let mut calls: Vec<ToolCall> = Vec::new();
             let mut stop = None;
             let round_start = draft.text.len();
             // Text from before a tool call and the answer after it are separate paragraphs.
             let mut needs_break = !draft.text.is_empty();
-            while let Some(event) = stream.next().await {
+            loop {
+                let event = tokio::select! {
+                    event = stream.next() => event,
+                    () = tx.closed() => return Ending::Cancelled,
+                };
+                let Some(event) = event else { break };
                 let event = match event {
                     Ok(event) => event,
                     Err(error) => return Ending::Failed(error.to_string()),

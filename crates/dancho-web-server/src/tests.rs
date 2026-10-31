@@ -2568,3 +2568,79 @@ async fn health_names_the_release_and_commit() {
     assert_eq!(health["version"], release.trim());
     assert!(!health["commit"].as_str().unwrap().is_empty());
 }
+
+/// A model that says one thing and then thinks forever.
+struct Hanging;
+
+impl SessionFactory for Hanging {
+    fn create(
+        &self,
+        model: &str,
+        _: String,
+        _: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        Ok(Box::new(HangingSession(
+            crate::models::profile(model).unwrap(),
+        )))
+    }
+}
+
+struct HangingSession(ModelProfile);
+
+impl ModelSession for HangingSession {
+    fn profile(&self) -> &ModelProfile {
+        &self.0
+    }
+
+    fn next(&mut self, _: TurnInput) -> ModelFuture<'_, ModelEventStream> {
+        Box::pin(async {
+            let first = futures_util::stream::iter([Ok::<_, ModelError>(ModelEvent::TextDelta {
+                text: "Thinking".into(),
+            })]);
+            let stream: ModelEventStream = Box::pin(futures_util::StreamExt::chain(
+                first,
+                futures_util::stream::pending(),
+            ));
+            Ok(stream)
+        })
+    }
+
+    fn export_state(&self) -> Result<SessionState, ModelError> {
+        Err(ModelError::Configuration("not kept".into()))
+    }
+
+    fn restore_state(&mut self, _: &SessionState) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn stop_ends_a_silent_reply_and_frees_the_chat() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), Arc::new(Hanging)));
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/api/chats/{chat}/messages"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"content": "hi"}).to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let started = std::time::Instant::now();
+    let (status, _, _) = call(&app, "POST", &format!("/api/chats/{chat}/stop"), None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(saved["answering"], false, "{saved}");
+    assert_eq!(
+        saved["messages"][1]["content"], "Thinking",
+        "kept what streamed"
+    );
+}
