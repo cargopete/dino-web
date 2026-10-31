@@ -609,10 +609,7 @@ async fn accounts_sessions_limits_and_isolation() {
     let (status, _, body) = call(&app, "GET", "/api/me", Some(&alice), None).await;
     assert_eq!(status, StatusCode::OK);
     let me: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        me["usage"],
-        json!({ "used": 0, "limit": 1, "images_used": 0, "images_limit": u32::MAX })
-    );
+    assert_eq!(me["usage"], json!({ "used": 0, "limit": 1 }));
 
     let (_, _, body) = call(&app, "POST", "/api/chats", Some(&alice), Some(json!({}))).await;
     let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
@@ -1116,32 +1113,6 @@ async fn traces_feedback_admin_and_deleting_an_account() {
     assert!(!body.contains("carol"));
 }
 
-/// A stand-in for Alibaba's image API: answers with a link to a PNG it serves.
-async fn fake_painter(requests: Arc<Mutex<Vec<Value>>>) -> String {
-    let png: &'static [u8] = b"\x89PNG\r\n\x1a\nfake-png-body";
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = Router::new()
-        .route(
-            "/generate",
-            axum::routing::post(move |body: String| {
-                let requests = requests.clone();
-                async move {
-                    requests
-                        .lock()
-                        .unwrap()
-                        .push(serde_json::from_str(&body).unwrap());
-                    axum::Json(json!({ "output": { "choices": [{ "message": { "content": [
-                        { "type": "image", "image": format!("http://{addr}/out.png") }
-                    ]}}]}}))
-                }
-            }),
-        )
-        .route("/out.png", axum::routing::get(move || async move { png }));
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{addr}/generate")
-}
-
 async fn upload_bytes(
     app: &Router,
     cookie: Option<&str>,
@@ -1190,26 +1161,11 @@ fn saying(text: &str) -> Vec<ModelEvent> {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn models_photos_and_drawing() {
-    let image_requests: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let painter = crate::images::Painter::with_endpoint(
-        fake_painter(image_requests.clone()).await,
-        "k".into(),
-    );
+async fn models_photos_and_old_drawings() {
     let factory = Arc::new(Factory {
         scripts: Mutex::new(VecDeque::from([
             // 1: photo to a model that can see.
             vec![saying("A red bicycle.")],
-            // 2: draw, then draw again past the allowance, then answer.
-            vec![
-                calling(
-                    "d1",
-                    "edit_image",
-                    json!({ "prompt": "make it blue", "image": "PHOTO" }),
-                ),
-                calling("d2", "generate_image", json!({ "prompt": "a cat" })),
-                saying("Here it is."),
-            ],
             // 3: Ultra, same chat.
             vec![saying("Still here.")],
         ])),
@@ -1221,13 +1177,12 @@ async fn models_photos_and_drawing() {
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
-    let store =
-        crate::images::Store::new(dir, pool.clone(), Some("https://api.example".into())).unwrap();
+    let public = Some("https://api.example".to_owned());
+    let store = crate::images::Store::new(dir.clone(), pool.clone(), public.clone()).unwrap();
     let app = api::router(
         Engine::new(pool.clone(), Tools::new(None), factory.clone())
             .with_claude(true)
-            .with_files(store)
-            .with_painter(painter, 1),
+            .with_files(store),
     );
 
     let (_, _, body) = call(&app, "GET", "/api/models", None, None).await;
@@ -1289,52 +1244,46 @@ async fn models_photos_and_drawing() {
         assert_eq!(images[0].media_type, "image/png");
     }
 
-    // 2: edit the photo, then a second drawing is past the allowance of one.
-    {
-        let mut scripts = factory.scripts.lock().unwrap();
-        if let ModelEvent::ToolCallCompleted { call } = &mut scripts[0][0][0] {
-            call.arguments["image"] = json!(photo_id);
-        }
-    }
-    let (_, _, body) = send(json!({"content": "make it blue then draw a cat"})).await;
-    let events = sse_events(&body);
-    let drawn: Vec<&Value> = events
-        .iter()
-        .filter(|(n, _)| n == "image")
-        .map(|(_, d)| d)
-        .collect();
-    assert_eq!(drawn.len(), 1);
-    assert_eq!(drawn[0]["prompt"], "make it blue");
-    let summaries: Vec<&Value> = events
-        .iter()
-        .filter(|(n, _)| n == "tool_done")
-        .map(|(_, d)| &d["summary"])
-        .collect();
-    assert_eq!(summaries[0], "edited");
     assert!(
-        summaries[1]
-            .as_str()
+        !factory
+            .tools_offered
+            .lock()
             .unwrap()
-            .contains("allowance of 1 images is used up"),
-        "{summaries:?}"
+            .iter()
+            .any(|t| t.ends_with("_image"))
     );
-    let first_request = image_requests.lock().unwrap()[0].clone();
-    assert!(
-        first_request["input"]["messages"][0]["content"][0]["image"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/png;base64,")
-    );
-    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    let drawn_id = done["images"][0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(drawn_id, drawn[0]["id"].as_str().unwrap());
 
-    // The drawing is stored here, not on the image service's expiring link.
+    // 2: a picture drawn before drawing was removed is still shown and served.
+    let old = crate::images::Store::new(dir, pool.clone(), public).unwrap();
+    let drawn = old
+        .save(
+            db::LOCAL_USER,
+            "generated",
+            "image/png",
+            b"\x89PNG\r\n\x1a\nold-cat",
+            Some("a cat"),
+        )
+        .await
+        .unwrap();
+    let reply = db::add_message(
+        &pool,
+        &chat,
+        "assistant",
+        "Here it is.",
+        &[],
+        Some("qwen3.7-plus"),
+    )
+    .await
+    .unwrap();
+    db::link_images(&pool, &reply.id, std::slice::from_ref(&drawn))
+        .await
+        .unwrap();
+    let drawn_id = drawn.id;
     let (status, headers, body) =
         call(&app, "GET", &format!("/api/files/{drawn_id}"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "image/png");
-    assert!(body.contains("fake-png-body"));
+    assert!(body.contains("old-cat"));
     assert_eq!(headers["content-disposition"], "inline");
     let (_, headers, _) = call(
         &app,
@@ -1366,22 +1315,20 @@ async fn models_photos_and_drawing() {
     assert_eq!(restored.model_key, "claude-opus-5.5");
     assert_eq!(
         *factory.models.lock().unwrap(),
-        ["qwen3.7-plus", "qwen3.7-plus", "claude-opus-5.5"]
+        ["qwen3.7-plus", "claude-opus-5.5"]
     );
 
     let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
     let stored: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(stored["messages"][0]["images"][0]["id"], photo_id.as_str());
-    assert_eq!(stored["messages"][3]["images"][0]["id"], drawn_id.as_str());
-
-    let (_, _, body) = call(&app, "GET", "/api/me", None, None).await;
+    assert_eq!(stored["messages"][2]["images"][0]["id"], drawn_id.as_str());
     assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap()["usage"]["images_used"],
-        1
+        stored["messages"][2]["images"][0]["url"],
+        format!("https://api.example/api/files/{drawn_id}")
     );
+
     let (_, _, body) = call(&app, "GET", "/api/admin/usage", None, None).await;
     let usage: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(usage["images"]["today"], 1);
     assert_eq!(usage["quota_exhausted"], Value::Null);
 }
 
@@ -2645,5 +2592,28 @@ async fn stop_ends_a_silent_reply_and_frees_the_chat() {
     assert_eq!(
         saved["messages"][1]["content"], "Thinking",
         "kept what streamed"
+    );
+}
+
+#[test]
+fn qwen_without_its_key_is_a_configuration_error() {
+    let sessions = crate::Sessions {
+        api_base: "http://127.0.0.1:9".into(),
+        api_key: None,
+        anthropic_key: Some("a".into()),
+        moonshot_key: Some("m".into()),
+    };
+    let error = sessions
+        .create(crate::models::DEFAULT, String::new(), Vec::new())
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&error, ModelError::Configuration(m) if m.contains("QWEN_API_KEY")),
+        "{error}"
+    );
+    assert!(
+        sessions
+            .create(crate::models::KIMI, String::new(), Vec::new())
+            .is_ok()
     );
 }

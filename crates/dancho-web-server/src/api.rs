@@ -318,7 +318,7 @@ async fn send_message(
     }
     let content = body.content.trim().to_owned();
     let model = body.model.unwrap_or_else(|| engine.default_model.clone());
-    if !crate::models::is_offered(&model, &engine.default_model, engine.claude) {
+    if !crate::models::is_offered(&model, &engine.default_model, engine.claude, engine.qwen) {
         return Err(ApiError::coded(
             StatusCode::BAD_REQUEST,
             "unknown_model",
@@ -496,7 +496,11 @@ async fn feedback(
 }
 
 async fn models(State(engine): State<Engine>, _: CurrentUser) -> Json<Vec<crate::models::Choice>> {
-    Json(crate::models::offered(&engine.default_model, engine.claude))
+    Json(crate::models::offered(
+        &engine.default_model,
+        engine.claude,
+        engine.qwen,
+    ))
 }
 
 /// Photos the sender uploaded, read back from disk in the order given.

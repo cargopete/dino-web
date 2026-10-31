@@ -72,7 +72,7 @@ function AssistantTurn({ turn, names, latest, ghost, onSend }: Props) {
       {turn.parts.map((p, i) => {
         if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? withoutSuggestions(p.text) : p.text} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;
-        if (p.kind === "image") return <GeneratedImage key={p.id} url={p.url} prompt={p.prompt} />;
+        if (p.kind === "image") return <GeneratedImage key={p.id} url={p.url} />;
         if (p.kind === "file") return <FileCard key={p.id} file={p} />;
         return <ToolRow key={p.id} tool={p} />;
       })}

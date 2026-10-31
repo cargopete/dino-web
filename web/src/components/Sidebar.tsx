@@ -97,7 +97,7 @@ type AccountProps = { me: Me; onSignOut: () => void; onDeleteAccount: () => void
 
 function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
   const { t } = useI18n();
-  const { used, limit, images_used, images_limit } = me.usage;
+  const { used, limit } = me.usage;
   return (
     <div className="flex flex-col gap-2 border-t border-line px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]" aria-label={t.account}>
       {me.username && (
@@ -116,11 +116,6 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
       <p className={`label ${used >= limit ? "text-rust" : "text-faint"}`}>
         {limit < 4_000_000_000 ? t.usage(used, limit) : t.footer}
       </p>
-      {images_limit !== undefined && (
-        <p className={`label -mt-1.5 ${images_used >= images_limit ? "text-rust" : "text-faint"}`}>
-          {t.imageUsage(images_used, images_limit)}
-        </p>
-      )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <button type="button" onClick={onMemory} aria-haspopup="dialog" className="label text-faint hover:text-ink">
           {t.memory}

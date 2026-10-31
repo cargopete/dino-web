@@ -16,7 +16,8 @@ pub struct Config {
     pub database: String,
     pub model: String,
     pub api_base: String,
-    pub qwen_api_key: String,
+    /// Absent means Qwen is not available, so Normal needs Kimi.
+    pub qwen_api_key: Option<String>,
     /// Absent means Claude is not offered.
     pub anthropic_api_key: Option<String>,
     /// Absent means Normal is Qwen instead of Kimi.
@@ -31,7 +32,6 @@ pub struct Config {
     pub daily_limit: u32,
     /// Usernames allowed into the admin view.
     pub admins: Vec<String>,
-    pub daily_images: u32,
     /// Where the API is reached from the browser, for absolute file links.
     /// Absent means links are relative, as in development behind the rewrite.
     pub public_url: Option<String>,
@@ -42,7 +42,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// Photos and generated images live beside the database.
+    /// Photos and generated files live beside the database.
     pub fn files_dir(&self) -> std::path::PathBuf {
         self.data_dir().join("files")
     }
@@ -56,14 +56,6 @@ impl Config {
         std::path::Path::new(&self.database)
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
-    }
-
-    /// The native `DashScope` host, for the image API, which compatible mode lacks.
-    pub fn native_base(&self) -> String {
-        self.api_base
-            .trim_end_matches('/')
-            .trim_end_matches("/compatible-mode/v1")
-            .to_owned()
     }
 }
 
@@ -93,7 +85,7 @@ impl Password {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let qwen_api_key = non_empty("QWEN_API_KEY").context("QWEN_API_KEY is not set")?;
+        let qwen_api_key = non_empty("QWEN_API_KEY");
         let addr = non_empty("DANCHO_WEB_ADDR").unwrap_or_else(|| DEFAULT_ADDR.into());
         let moonshot_api_key = non_empty("MOONSHOT_API_KEY");
         let normal = if moonshot_api_key.is_some() {
@@ -105,12 +97,9 @@ impl Config {
         if crate::models::profile(&model).is_none() {
             bail!("DANCHO_WEB_MODEL={model} is not a known dancho model profile");
         }
-        let daily_images = match non_empty("DANCHO_WEB_DAILY_IMAGES") {
-            Some(raw) => raw
-                .parse()
-                .with_context(|| format!("DANCHO_WEB_DAILY_IMAGES={raw} is not a count"))?,
-            None => 10,
-        };
+        if model == crate::models::DEFAULT && qwen_api_key.is_none() {
+            bail!("{model} needs QWEN_API_KEY; set it, or MOONSHOT_API_KEY to run Normal on Kimi");
+        }
         let daily_limit = match non_empty("DANCHO_WEB_DAILY_LIMIT") {
             Some(raw) => raw
                 .parse()
@@ -148,7 +137,6 @@ impl Config {
                         .collect()
                 })
                 .unwrap_or_default(),
-            daily_images,
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
             extract: non_empty("DANCHO_WEB_EXTRACT"),
             public_url: non_empty("DANCHO_WEB_PUBLIC_URL")

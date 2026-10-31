@@ -1,5 +1,5 @@
 // A stand-in for dancho-web-server that speaks RFC-0001 to RFC-0004's /api, in memory.
-// Prompts containing "fail" end in an error event; "slow" doubles the delays; "draw" generates an image;
+// Prompts containing "fail" end in an error event; "slow" doubles the delays;
 // "remember" or "запомни" updates the memory note.
 // One session for the whole process: it starts signed in as an admin with no consent.
 import http from "node:http";
@@ -17,7 +17,6 @@ const MODELS = [
   { key: "qwen3.7-plus", name: "Qwen 3.7 Plus", level: "normal", default: true, expensive: false, backup: { key: "claude-sonnet-5.5", name: "Claude Sonnet 5.5" } },
   { key: "claude-opus-5.5", name: "Claude Opus 5.5", level: "ultra", default: false, expensive: true },
 ];
-const IMAGE_LIMIT = 10;
 const MEMORY_LIMIT = 2000;
 const DOC_TYPES = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
 const memories = new Map();
@@ -31,7 +30,8 @@ function sniff(buf) {
   return null;
 }
 
-function drawn(prompt) {
+// Pictures drawn before drawing was removed still show in old chats.
+function oldDrawing(prompt) {
   const id = randomUUID();
   const label = prompt.replace(/[<&>"]/g, "").slice(0, 40);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#cd8560"/><stop offset="1" stop-color="#1f6c9f"/></linearGradient></defs><rect width="1024" height="1024" fill="url(#g)"/><circle cx="700" cy="330" r="140" fill="#ece9e3" opacity="0.85"/><path d="M0 780 L300 520 L560 760 L760 600 L1024 820 V1024 H0Z" fill="#171614" opacity="0.8"/><text x="64" y="960" font-family="monospace" font-size="40" fill="#ece9e3">${label}</text></svg>`;
@@ -56,8 +56,6 @@ const me = (u) => ({
   usage: {
     used: [...chats.values()].filter((c) => c.user_id === u.id).flatMap((c) => c.messages).filter((m) => m.role === "user").length,
     limit: 50,
-    images_used: [...files.values()].filter((f) => f.generated).length,
-    images_limit: IMAGE_LIMIT,
   },
   consent: u.consent,
   admin: u.admin,
@@ -86,7 +84,7 @@ function seed() {
       created_at: now(),
       feedback: { rating: -1, comment: "It said 14, it was 8." },
       model: "qwen3.7-plus",
-      images: [],
+      images: [fileRef(oldDrawing("Sofia under cloud"))],
       trace: trace({ query: "Sofia weather tomorrow" }, "finished"),
     },
     { id: randomUUID(), role: "user", content: "And Plovdiv?", sources: [], created_at: now(), feedback: null, model: null, images: [], trace: trace({ query: "Plovdiv weather" }, "failed") },
@@ -225,19 +223,6 @@ async function stream(req, res, chat) {
   await wait(250);
   send("reasoning", { text: "A search will give current sources to cite." });
 
-  const images = [];
-  if (/draw|нарисувай/i.test(content)) {
-    const toolId = randomUUID();
-    const prompt = content.slice(0, 120);
-    const edit = ids.length > 0;
-    send("tool", { id: toolId, name: edit ? "edit_image" : "generate_image", input: edit ? { prompt, image: ids[0] } : { prompt } });
-    await wait(1500);
-    const id = drawn(prompt);
-    images.push(fileRef(id));
-    send("image", { ...fileRef(id), prompt });
-    send("tool_done", { id: toolId, ok: true, summary: edit ? "edited the image" : "drew a 1024×1024 picture" });
-  }
-
   if (/remember|запомни/i.test(content)) {
     const toolId = randomUUID();
     const owner = chat.user_id;
@@ -297,7 +282,7 @@ async function stream(req, res, chat) {
     created_at: now(),
     feedback: null,
     model: model.key,
-    images,
+    images: [],
     trace: trace({ query: content.slice(0, 80) }, "finished"),
   };
   chat.messages.push(reply);
@@ -417,11 +402,9 @@ const server = http.createServer(async (req, res) => {
           const mine = replies.filter((r) => r.model === m.key);
           return { model: m.key, replies: mine.length, input_tokens: mine.length * 3120, output_tokens: mine.length * 412 };
         }).filter((r) => r.replies);
-        const drawnCount = [...files.values()].filter((f) => f.generated).length;
         return json(res, 200, {
           serper: { balance: 2499 },
           qwen: { today: rows, month: rows.map((r) => ({ ...r, replies: r.replies + 40, input_tokens: r.input_tokens + 120_000, output_tokens: r.output_tokens + 18_000 })) },
-          images: { today: drawnCount, month: drawnCount + 7 },
           quota_exhausted: process.env.MOCK_QUOTA ? { at: now(), error: "Free allocated quota exceeded." } : null,
           console_url: "https://bailian.console.aliyun.com/",
         });

@@ -6,7 +6,7 @@ export type Part =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string }
   | { kind: "tool"; id: string; name: string; input: ToolInput; status: ToolStatus; summary?: string }
-  | { kind: "image"; id: string; url: string; prompt?: string }
+  | { kind: "image"; id: string; url: string }
   | ({ kind: "file" } & FileRef);
 
 export type Turn = {
@@ -107,8 +107,6 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
       };
     case "sources":
       return { ...turn, sources: mergeSources(turn.sources, ev.data.sources) };
-    case "image":
-      return { ...turn, parts: [...turn.parts, { kind: "image", ...ev.data }] };
     case "file":
       return { ...turn, parts: [...turn.parts, { kind: "file", ...ev.data }] };
     case "done": {

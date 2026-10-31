@@ -1,7 +1,7 @@
 import { useI18n, type Strings } from "@/lib/i18n";
 import type { Part } from "@/lib/thread";
 import { hostOf } from "@/lib/url";
-import { IconCheck, IconCross, IconImage, IconPage, IconSearch } from "./Icons";
+import { IconCheck, IconCross, IconPage, IconSearch } from "./Icons";
 
 type Tool = Extract<Part, { kind: "tool" }>;
 
@@ -12,12 +12,6 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   }
   if (tool.name === "web_fetch") {
     return { verb: running ? t.reading : t.read, object: tool.input.url ? hostOf(tool.input.url) : "" };
-  }
-  if (tool.name === "generate_image") {
-    return { verb: running ? t.drawing : t.drew, object: tool.input.prompt ?? "" };
-  }
-  if (tool.name === "edit_image") {
-    return { verb: running ? t.editingImage : t.editedImage, object: tool.input.prompt ?? "" };
   }
   if (tool.name === "make_document") {
     return { verb: running ? t.writingDocument : t.wroteDocument, object: tool.input.title ?? "" };
@@ -34,10 +28,10 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
 export function ToolRow({ tool }: { tool: Tool }) {
   const { t } = useI18n();
   const { verb, object } = describe(tool, t);
-  const Glyph = tool.name === "web_search" ? IconSearch : tool.name.endsWith("_image") ? IconImage : IconPage;
+  const Glyph = tool.name === "web_search" ? IconSearch : IconPage;
   const quoted = tool.name !== "web_fetch";
   return (
-    <div className="flex min-w-0 items-center gap-2.5 py-1 text-sm text-muted" title={tool.input.url ?? tool.input.query ?? tool.input.prompt}>
+    <div className="flex min-w-0 items-center gap-2.5 py-1 text-sm text-muted" title={tool.input.url ?? tool.input.query}>
       <Glyph width={15} height={15} className="shrink-0 text-faint" />
       <span className="min-w-0 truncate">
         {verb}

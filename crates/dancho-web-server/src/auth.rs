@@ -160,34 +160,6 @@ pub async fn take_message(pool: &SqlitePool, user: &str, limit: u32) -> anyhow::
     Ok(taken.is_some())
 }
 
-/// Counts one image against today's allowance. `false` once it is spent.
-pub async fn take_image(pool: &SqlitePool, user: &str, limit: u32) -> anyhow::Result<bool> {
-    sqlx::query("INSERT INTO usage (user_id, day) VALUES (?, date('now')) ON CONFLICT DO NOTHING")
-        .bind(user)
-        .execute(pool)
-        .await?;
-    let taken: Option<i64> = sqlx::query_scalar(
-        "UPDATE usage SET images = images + 1 \
-         WHERE user_id = ? AND day = date('now') AND images < ? RETURNING images",
-    )
-    .bind(user)
-    .bind(limit)
-    .fetch_optional(pool)
-    .await?;
-    Ok(taken.is_some())
-}
-
-/// A drawing that failed is not charged.
-pub async fn give_back_image(pool: &SqlitePool, user: &str) -> anyhow::Result<()> {
-    sqlx::query(
-        "UPDATE usage SET images = images - 1 WHERE user_id = ? AND day = date('now') AND images > 0",
-    )
-    .bind(user)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiError> {
     let row: Option<(String, Option<String>)> =
         sqlx::query_as("SELECT name, username FROM users WHERE id = ?")
@@ -204,14 +176,13 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
     let admin = username
         .as_ref()
         .is_some_and(|name| engine.admins.contains(name));
-    let (today, images_today): (i64, i64) = sqlx::query_as(
-        "SELECT messages, images FROM usage WHERE user_id = ? AND day = date('now')",
-    )
-    .bind(user)
-    .fetch_optional(&engine.pool)
-    .await
-    .map_err(anyhow::Error::from)?
-    .unwrap_or((0, 0));
+    let today: i64 =
+        sqlx::query_scalar("SELECT messages FROM usage WHERE user_id = ? AND day = date('now')")
+            .bind(user)
+            .fetch_optional(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?
+            .unwrap_or(0);
     Ok(json!({
         "id": user,
         "name": name,
@@ -221,8 +192,6 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
         "usage": {
             "used": today,
             "limit": engine.daily_limit,
-            "images_used": images_today,
-            "images_limit": engine.daily_images,
         },
     }))
 }
