@@ -30,7 +30,6 @@ use crate::db::Message;
 use crate::db::Source;
 use crate::images::FileRef;
 use crate::images::ImageRef;
-use crate::images::Painter;
 use crate::images::Store;
 use crate::lang::Lang;
 use crate::reply_text;
@@ -87,11 +86,11 @@ pub struct Engine {
     pub default_model: String,
     /// Whether Claude may be picked; it needs its own key.
     pub claude: bool,
+    /// Whether Qwen may answer; it needs its own key.
+    pub qwen: bool,
     pub files: Option<Arc<Store>>,
-    pub painter: Option<Arc<Painter>>,
     pub docgen: Option<Arc<crate::docs::DocGen>>,
     pub extractor: Option<Arc<crate::docs::Extractor>>,
-    pub daily_images: u32,
     research_budget: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
     pub live: Arc<crate::live::Live>,
@@ -118,13 +117,12 @@ impl Drop for Busy {
     }
 }
 
-/// The reply as it is written: its text, sources, images and trace.
+/// The reply as it is written: its text, sources, files and trace.
 struct Draft {
     user: String,
     chat: String,
     text: String,
     sources: Vec<Source>,
-    images: Vec<ImageRef>,
     files: Vec<FileRef>,
     searches: usize,
     fetches: usize,
@@ -193,9 +191,6 @@ pub struct TextIn {
     pub text: String,
 }
 
-const GENERATE_IMAGE: &str = "generate_image";
-const EDIT_IMAGE: &str = "edit_image";
-const MAX_IMAGE_PROMPT: usize = 2_000;
 const MAKE_DOCUMENT: &str = "make_document";
 const UPDATE_MEMORY: &str = "update_memory";
 pub const MAX_MEMORY_CHARS: usize = 2_000;
@@ -230,11 +225,6 @@ pub enum Event {
     Title {
         title: String,
     },
-    Image {
-        id: String,
-        url: String,
-        prompt: String,
-    },
     File(FileRef),
     Memory {
         memory: String,
@@ -258,7 +248,6 @@ impl Event {
             Self::ToolDone { .. } => "tool_done",
             Self::Sources { .. } => "sources",
             Self::Title { .. } => "title",
-            Self::Image { .. } => "image",
             Self::File(_) => "file",
             Self::Memory { .. } => "memory",
             Self::Done(_) => "done",
@@ -316,11 +305,10 @@ impl Engine {
             admins: Arc::default(),
             default_model: crate::models::DEFAULT.into(),
             claude: false,
+            qwen: true,
             files: None,
-            painter: None,
             docgen: None,
             extractor: None,
-            daily_images: u32::MAX,
             research_budget: RESEARCH_BUDGET,
             busy: Arc::default(),
             live: Arc::default(),
@@ -343,6 +331,12 @@ impl Engine {
     }
 
     #[must_use]
+    pub fn with_qwen(mut self, qwen: bool) -> Self {
+        self.qwen = qwen;
+        self
+    }
+
+    #[must_use]
     pub fn with_files(mut self, store: Store) -> Self {
         self.files = Some(Arc::new(store));
         self
@@ -357,13 +351,6 @@ impl Engine {
     #[must_use]
     pub fn with_docgen(mut self, docgen: crate::docs::DocGen) -> Self {
         self.docgen = Some(Arc::new(docgen));
-        self
-    }
-
-    #[must_use]
-    pub fn with_painter(mut self, painter: Painter, daily_images: u32) -> Self {
-        self.painter = Some(Arc::new(painter));
-        self.daily_images = daily_images;
         self
     }
 
@@ -458,34 +445,6 @@ impl Engine {
 
     fn definitions(&self) -> Vec<ToolDefinition> {
         let mut tools = self.tools.definitions();
-        if self.painter.is_some() && self.files.is_some() {
-            tools.push(ToolDefinition {
-                name: GENERATE_IMAGE.into(),
-                description: "Draw a new picture from a description, when the user asks for \
-                              an image, illustration, logo, card or similar. Describe it in \
-                              detail, in English or the user's language."
-                    .into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": { "prompt": { "type": "string" } },
-                    "required": ["prompt"]
-                }),
-            });
-            tools.push(ToolDefinition {
-                name: EDIT_IMAGE.into(),
-                description: "Change a photo the user sent, or a picture you drew earlier \
-                              in this chat, as the prompt says. `image` is its id."
-                    .into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "prompt": { "type": "string" },
-                        "image": { "type": "string" }
-                    },
-                    "required": ["prompt", "image"]
-                }),
-            });
-        }
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
         }
@@ -579,7 +538,7 @@ impl Engine {
         let mut tried = self.attempt(ask, &asked_id, &ask.model, tx).await?;
         let mut notes = Vec::new();
         while let Ending::Failed(reason) = &tried.ending
-            && let Some(backup) = crate::models::backup(&tried.model, self.claude)
+            && let Some(backup) = crate::models::backup(&tried.model, self.claude, self.qwen)
             && tried.draft.untouched()
         {
             tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", tried.model);
@@ -613,7 +572,6 @@ impl Engine {
         let Draft {
             text,
             sources,
-            images: drawn,
             files: made,
             mut recorder,
             ..
@@ -628,13 +586,9 @@ impl Engine {
             Ending::Failed(message) => recorder.finish(TraceEnding::Failed, Some(message.clone())),
         };
 
-        if !text.is_empty()
-            || !drawn.is_empty()
-            || !made.is_empty()
-            || matches!(ending, Ending::Finished)
-        {
+        if !text.is_empty() || !made.is_empty() || matches!(ending, Ending::Finished) {
             let reply = self
-                .store_reply(&chat.id, (&text, &sources, suggestions), model, drawn, made)
+                .store_reply(&chat.id, (&text, &sources, suggestions), model, made)
                 .await?;
             if let (Ending::Finished, Some(session)) = (&ending, session.as_mut()) {
                 self.save_history(session.as_mut(), &chat.id, &reply.id)
@@ -697,7 +651,6 @@ impl Engine {
             chat: ask.chat.id.clone(),
             text: String::new(),
             sources: Vec::new(),
-            images: Vec::new(),
             files: Vec::new(),
             searches: 0,
             fetches: 0,
@@ -905,26 +858,26 @@ impl Engine {
         Ok(asked)
     }
 
-    /// The reply as a message, with what it drew and made linked to it.
+    /// The reply as a message, with what it made linked to it.
     async fn store_reply(
         &self,
         chat: &str,
         (text, sources, suggestions): (&str, &[Source], Vec<String>),
         model: &str,
-        drawn: Vec<ImageRef>,
         made: Vec<FileRef>,
     ) -> anyhow::Result<Message> {
         let mut reply =
             db::add_message(&self.pool, chat, "assistant", text, sources, Some(model)).await?;
         db::set_suggestions(&self.pool, &reply.id, &suggestions).await?;
         reply.suggestions = suggestions;
-        let mut linked = drawn.clone();
-        linked.extend(made.iter().map(|f| ImageRef {
-            id: f.id.clone(),
-            url: f.url.clone(),
-        }));
+        let linked: Vec<ImageRef> = made
+            .iter()
+            .map(|f| ImageRef {
+                id: f.id.clone(),
+                url: f.url.clone(),
+            })
+            .collect();
         db::link_images(&self.pool, &reply.id, &linked).await?;
-        reply.images = drawn;
         reply.files = made;
         Ok(reply)
     }
@@ -1075,18 +1028,14 @@ impl Engine {
         let late = draft.out_of_time();
         let refused = refusals(calls, draft, late);
         let (user, chat) = (draft.user.as_str(), draft.chat.as_str());
-        let drawn: Vec<String> = draft.images.iter().map(|i| i.id.clone()).collect();
-        let outcomes = join_all(calls.iter().zip(refused).map(|(call, refused)| {
-            let drawn = &drawn;
-            async move {
-                let started = Instant::now();
-                let outcome = if let Some(reason) = refused {
-                    Outcome::Tool(tools::Raw::Failed(reason.into()))
-                } else {
-                    self.run_one(call, user, chat, drawn, lang).await
-                };
-                (outcome, started.elapsed())
-            }
+        let outcomes = join_all(calls.iter().zip(refused).map(|(call, refused)| async move {
+            let started = Instant::now();
+            let outcome = if let Some(reason) = refused {
+                Outcome::Tool(tools::Raw::Failed(reason.into()))
+            } else {
+                self.run_one(call, user, chat, lang).await
+            };
+            (outcome, started.elapsed())
         }))
         .await;
         let out_of_time = draft.out_of_time();
@@ -1094,18 +1043,17 @@ impl Engine {
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
             let mut made = None;
             let mut remembered = None;
-            let (mut done, image) = match outcome {
-                Outcome::Tool(raw) => (tools::finish(raw, &mut draft.sources, lang), None),
-                Outcome::Image(result) => image_done(call, result, lang),
+            let mut done = match outcome {
+                Outcome::Tool(raw) => tools::finish(raw, &mut draft.sources, lang),
                 Outcome::Memory(result) => {
                     let (done, note) = memory_done(result, lang);
                     remembered = note;
-                    (done, None)
+                    done
                 }
                 Outcome::File(result) => {
                     let (done, file) = file_done(result, lang);
                     made = file;
-                    (done, None)
+                    done
                 }
             };
             if last_round || out_of_time {
@@ -1131,16 +1079,6 @@ impl Engine {
                 draft.files.push(file.clone());
                 tx.send(Event::File(file)).await.ok()?;
             }
-            if let Some((image, prompt)) = image {
-                draft.images.push(image.clone());
-                tx.send(Event::Image {
-                    id: image.id,
-                    url: image.url,
-                    prompt,
-                })
-                .await
-                .ok()?;
-            }
             tx.send(Event::ToolDone {
                 id: call.id.clone(),
                 ok: !done.output.is_error,
@@ -1163,91 +1101,23 @@ impl Engine {
         Some(results)
     }
 
-    async fn run_one(
-        &self,
-        call: &ToolCall,
-        user: &str,
-        chat: &str,
-        drawn: &[String],
-        lang: Lang,
-    ) -> Outcome {
-        if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
-            Outcome::Image(self.image_tool(call, user, chat, drawn).await)
-        } else if call.name == UPDATE_MEMORY {
+    async fn run_one(&self, call: &ToolCall, user: &str, chat: &str, lang: Lang) -> Outcome {
+        if call.name == UPDATE_MEMORY {
             Outcome::Memory(self.memory_tool(call, user).await)
         } else if matches!(call.name.as_str(), MAKE_DOCUMENT | MAKE_SLIDES) {
-            Outcome::File(self.document_tool(call, user, chat, drawn).await)
+            Outcome::File(self.document_tool(call, user, chat).await)
         } else {
             Outcome::Tool(self.tools.run(call, lang).await)
         }
     }
 
-    /// Draws or edits one picture, stores it, and spends one from the allowance.
-    async fn image_tool(
-        &self,
-        call: &ToolCall,
-        user: &str,
-        chat: &str,
-        drawn: &[String],
-    ) -> Result<(ImageRef, String), String> {
-        let (Some(painter), Some(files)) = (&self.painter, &self.files) else {
-            return Err("drawing is not available".into());
-        };
-        let prompt = call.arguments["prompt"].as_str().unwrap_or_default().trim();
-        if prompt.is_empty() || prompt.chars().count() > MAX_IMAGE_PROMPT {
-            return Err(format!("a prompt is 1 to {MAX_IMAGE_PROMPT} characters"));
-        }
-        let source = if call.name == EDIT_IMAGE {
-            let id = call.arguments["image"].as_str().unwrap_or_default();
-            Some(self.editable(files, user, chat, drawn, id).await?)
-        } else {
-            None
-        };
-        let allowed = crate::auth::take_image(&self.accounts, user, self.daily_images)
-            .await
-            .map_err(|e| e.to_string())?;
-        if !allowed {
-            return Err(format!(
-                "today's allowance of {} images is used up; it resets at midnight UTC",
-                self.daily_images
-            ));
-        }
-        let bytes = match painter.paint(prompt, source.as_deref()).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                let _ = crate::auth::give_back_image(&self.accounts, user).await;
-                return Err(error.to_string());
-            }
-        };
-        let image = files
-            .save(user, "generated", "image/png", &bytes, Some(prompt))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok((image, prompt.to_owned()))
-    }
-
-    /// A data URL for an image this person may edit here: one they sent in this
-    /// chat, or one drawn in this chat or in this reply.
-    async fn editable(
-        &self,
-        files: &Store,
-        user: &str,
-        chat: &str,
-        drawn: &[String],
-        id: &str,
-    ) -> Result<String, String> {
-        let file = self.image_in_chat(files, user, chat, drawn, id).await?;
-        Ok(crate::images::data_url(&file.media_type, &file.bytes))
-    }
-
-    /// An image this person may use here: one they sent in this chat, or one
-    /// drawn in this chat or in this reply. Documents never, only pictures.
+    /// An image this person may use here: one in this chat, which they sent
+    /// or which was drawn there earlier. Documents never, only pictures.
     async fn image_in_chat(
         &self,
         files: &Store,
         user: &str,
         chat: &str,
-        drawn: &[String],
         id: &str,
     ) -> Result<crate::images::StoredFile, String> {
         let in_chat: Option<String> = sqlx::query_scalar(
@@ -1259,7 +1129,7 @@ impl Engine {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
-        if in_chat.is_none() && !drawn.iter().any(|d| d == id) {
+        if in_chat.is_none() {
             return Err(format!("there is no image {id} in this chat"));
         }
         let file = files
@@ -1298,7 +1168,6 @@ impl Engine {
         call: &ToolCall,
         user: &str,
         chat: &str,
-        drawn: &[String],
     ) -> Result<FileRef, String> {
         let (Some(docgen), Some(files)) = (&self.docgen, &self.files) else {
             return Err("documents are not available".into());
@@ -1325,7 +1194,7 @@ impl Engine {
         }
         for item in items.iter_mut() {
             if let Some(id) = item["image"].as_str().map(str::to_owned) {
-                self.image_in_chat(files, user, chat, drawn, &id).await?;
+                self.image_in_chat(files, user, chat, &id).await?;
                 item[image_key] = json!(files.path(&id).to_string_lossy());
             }
         }
@@ -1388,7 +1257,7 @@ fn restore_with(
 }
 
 /// What the model is sent for this message: the text, and any photos with
-/// their ids, so it can name one to `edit_image`.
+/// their ids, so it can put one in a document.
 fn model_input(
     content: &str,
     images: &[Attachment],
@@ -1441,10 +1310,7 @@ fn model_input(
     }
     let ids: Vec<&str> = images.iter().map(|a| a.image.id.as_str()).collect();
     TurnInput::UserWithImages {
-        content: format!(
-            "{content}\n\n[Photos attached, by id: {}. `edit_image` can take one.]",
-            ids.join(", ")
-        ),
+        content: format!("{content}\n\n[Photos attached, by id: {}.]", ids.join(", ")),
         images: images
             .iter()
             .map(|a| dancho_protocol::Image {
@@ -1483,7 +1349,6 @@ fn refusals(calls: &[ToolCall], draft: &mut Draft, late: bool) -> Vec<Option<&'s
 
 enum Outcome {
     Tool(tools::Raw),
-    Image(Result<(ImageRef, String), String>),
     File(Result<FileRef, String>),
     Memory(Result<String, String>),
 }
@@ -1535,7 +1400,7 @@ fn file_done(result: Result<FileRef, String>, lang: Lang) -> (tools::Done, Optio
 }
 
 fn document_definitions() -> [ToolDefinition; 2] {
-    let image = json!({ "type": "string", "description": "id of a photo the user sent or a picture drawn in this chat" });
+    let image = json!({ "type": "string", "description": "id of a picture in this chat" });
     [
         ToolDefinition {
             name: MAKE_DOCUMENT.into(),
@@ -1571,8 +1436,7 @@ fn document_definitions() -> [ToolDefinition; 2] {
             name: MAKE_SLIDES.into(),
             description: "Make a PowerPoint presentation (.pptx) the user can download. A \
                           title slide, then one entry per slide: a short title, 3 to 6 short \
-                          bullets, optional speaker notes and an optional picture. Draw \
-                          pictures first with generate_image if the deck should have them."
+                          bullets, optional speaker notes and an optional picture."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1597,35 +1461,6 @@ fn document_definitions() -> [ToolDefinition; 2] {
             }),
         },
     ]
-}
-
-fn image_done(
-    call: &ToolCall,
-    result: Result<(ImageRef, String), String>,
-    lang: Lang,
-) -> (tools::Done, Option<(ImageRef, String)>) {
-    match result {
-        Ok((image, prompt)) => (
-            tools::Done {
-                output: dancho_protocol::ToolOutput::success(format!(
-                    "Image {} is drawn and already shown to the user in your reply. Say a \
-                     line about it if useful; do not paste a link to it.",
-                    image.id
-                )),
-                summary: lang.drew(call.name == EDIT_IMAGE),
-                new_sources: Vec::new(),
-            },
-            Some((image, prompt)),
-        ),
-        Err(message) => (
-            tools::Done {
-                summary: message.clone(),
-                output: dancho_protocol::ToolOutput::error(message),
-                new_sources: Vec::new(),
-            },
-            None,
-        ),
-    }
 }
 
 fn system_prompt(lang: Lang, model: &str, memory: Option<&str>, sensitive: bool) -> String {

@@ -48,7 +48,7 @@ use crate::tools::search::Serper;
 
 struct Sessions {
     api_base: String,
-    api_key: String,
+    api_key: Option<String>,
     anthropic_key: Option<String>,
     moonshot_key: Option<String>,
 }
@@ -101,8 +101,12 @@ impl SessionFactory for Sessions {
             config.reasoning_effort = Some(ReasoningEffort::Low);
             config
         } else {
+            let key = self
+                .api_key
+                .clone()
+                .ok_or_else(|| ModelError::Configuration("QWEN_API_KEY is not set".into()))?;
             let mut config = QwenConfig::new(&self.api_base, profile);
-            config.api_key = Some(self.api_key.clone());
+            config.api_key = Some(key);
             config
         };
         config.system_prompt = system_prompt;
@@ -128,7 +132,8 @@ async fn main() -> anyhow::Result<()> {
     }
     let tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
     let claude = config.anthropic_api_key.is_some();
-    if !models::is_offered(&config.model, &config.model, claude) {
+    let qwen = config.qwen_api_key.is_some();
+    if !models::is_offered(&config.model, &config.model, claude, qwen) {
         anyhow::bail!(
             "DANCHO_WEB_MODEL={} is not one of the offered models",
             config.model
@@ -149,7 +154,6 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(swept, "removed image files whose account was deleted");
     }
     let (ghosts, ghost_files) = ghosts(&config).await?;
-    let painter = images::Painter::new(&config.native_base(), config.qwen_api_key.clone());
     let cors = match &config.auth {
         Auth::Password(password) => Some(cors(&password.app_url)?),
         Auth::Dev => {
@@ -162,9 +166,9 @@ async fn main() -> anyhow::Result<()> {
         .with_admins(config.admins.clone())
         .with_model(config.model.clone())
         .with_claude(claude)
+        .with_qwen(qwen)
         .with_files(files)
-        .with_ghosts(ghosts, Some(ghost_files))
-        .with_painter(painter, config.daily_images);
+        .with_ghosts(ghosts, Some(ghost_files));
     let engine = with_alerts(engine, &config);
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {

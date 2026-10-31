@@ -149,12 +149,11 @@ function Usage({ usage }: { usage: PlanUsage | string | null }) {
           </p>
         </div>
       )}
-      <div className="grid gap-4 sm:grid-cols-[auto_auto_auto_1fr]">
+      <div className="grid gap-4 sm:grid-cols-[auto_auto_1fr]">
         {usage.moonshot && (
           <Stat label="Moonshot balance" value={usage.moonshot.balance === null ? "unknown" : `$${usage.moonshot.balance.toFixed(2)}`} />
         )}
         <Stat label="Serper balance" value={usage.serper ? num(usage.serper.balance) : "unknown"} />
-        <Stat label="Images" value={`${num(usage.images.today)} today · ${num(usage.images.month)} month`} />
         <div className="flex flex-col justify-end sm:items-end">
           <a href={usage.console_url} target="_blank" rel="noopener noreferrer" className="text-sm text-accent underline-offset-4 hover:underline">
             Exact remaining Token Plan balance (Alibaba console)

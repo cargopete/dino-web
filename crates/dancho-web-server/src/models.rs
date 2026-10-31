@@ -1,6 +1,6 @@
 //! The three levels a person may pick: Light on Claude Haiku, Normal on Kimi
 //! (or the Token Plan without a Moonshot key), and Ultra on Claude Opus. The
-//! Claude ones, and Qwen's backup, need an Anthropic key.
+//! Claude ones, and Qwen's backup, need an Anthropic key; Qwen needs its own.
 
 use dancho_protocol::ModelProfile;
 use serde::Serialize;
@@ -77,17 +77,17 @@ fn is_claude(key: &str) -> bool {
     profile(key).is_some_and(|p| p.provider == dancho_protocol::ProviderKind::Anthropic)
 }
 
-pub fn offered(normal: &str, claude: bool) -> Vec<Choice> {
+pub fn offered(normal: &str, claude: bool, qwen: bool) -> Vec<Choice> {
     levels(normal)
         .into_iter()
-        .filter(|&(key, _)| claude || !is_claude(key))
+        .filter(|&(key, _)| available(key, claude, qwen))
         .map(|(key, level)| Choice {
             key,
             name: name(key),
             level,
             default: level == Level::Normal,
             expensive: key == CLAUDE,
-            backup: backup(key, claude).map(|key| Backup {
+            backup: backup(key, claude, qwen).map(|key| Backup {
                 key,
                 name: name(key),
             }),
@@ -95,16 +95,20 @@ pub fn offered(normal: &str, claude: bool) -> Vec<Choice> {
         .collect()
 }
 
-pub fn is_offered(key: &str, normal: &str, claude: bool) -> bool {
-    (claude || !is_claude(key)) && levels(normal).iter().any(|&(offered, _)| offered == key)
+fn available(key: &str, claude: bool, qwen: bool) -> bool {
+    (claude || !is_claude(key)) && (qwen || key != DEFAULT)
+}
+
+pub fn is_offered(key: &str, normal: &str, claude: bool, qwen: bool) -> bool {
+    available(key, claude, qwen) && levels(normal).iter().any(|&(offered, _)| offered == key)
 }
 
 /// The model that takes over when `key` fails, if any. Sonnet backs up
 /// Normal; Qwen only when there is no Anthropic key.
-pub fn backup(key: &str, claude: bool) -> Option<&'static str> {
+pub fn backup(key: &str, claude: bool, qwen: bool) -> Option<&'static str> {
     match key {
         KIMI | DEFAULT if claude => Some(BACKUP),
-        KIMI => Some(DEFAULT),
+        KIMI if qwen => Some(DEFAULT),
         _ => None,
     }
 }
@@ -120,25 +124,25 @@ mod tests {
         for key in NAMES.iter().map(|n| n.0) {
             assert!(profile(key).unwrap().image_input, "{key}");
         }
-        let list = offered(DEFAULT, false);
+        let list = offered(DEFAULT, false, true);
         assert_eq!(list.len(), 1);
         assert!(list[0].default && list[0].level == Level::Normal);
     }
 
     #[test]
     fn claude_levels_and_backup_need_a_key() {
-        assert!(!is_offered(CLAUDE, DEFAULT, false));
-        assert!(!is_offered(LIGHT, DEFAULT, false));
-        assert!(is_offered(CLAUDE, DEFAULT, true));
+        assert!(!is_offered(CLAUDE, DEFAULT, false, true));
+        assert!(!is_offered(LIGHT, DEFAULT, false, true));
+        assert!(is_offered(CLAUDE, DEFAULT, true, true));
         assert!(
-            !is_offered(BACKUP, DEFAULT, true),
+            !is_offered(BACKUP, DEFAULT, true, true),
             "the backup is not a level"
         );
-        assert!(!is_offered("qwen3.8-max", DEFAULT, true));
-        assert_eq!(backup(DEFAULT, false), None);
-        assert_eq!(backup(DEFAULT, true), Some(BACKUP));
-        assert_eq!(backup(CLAUDE, true), None);
-        let list = offered(DEFAULT, true);
+        assert!(!is_offered("qwen3.8-max", DEFAULT, true, true));
+        assert_eq!(backup(DEFAULT, false, true), None);
+        assert_eq!(backup(DEFAULT, true, true), Some(BACKUP));
+        assert_eq!(backup(CLAUDE, true, true), None);
+        let list = offered(DEFAULT, true, true);
         let levels: Vec<Level> = list.iter().map(|c| c.level).collect();
         assert_eq!(levels, [Level::Light, Level::Normal, Level::Ultra]);
         assert_eq!(list.iter().filter(|c| c.expensive).count(), 1);
@@ -148,15 +152,34 @@ mod tests {
 
     #[test]
     fn kimi_is_normal_with_sonnet_behind_it() {
-        assert_eq!(backup(KIMI, true), Some(BACKUP));
-        assert_eq!(backup(BACKUP, true), None);
-        let list = offered(KIMI, false);
+        assert_eq!(backup(KIMI, true, true), Some(BACKUP));
+        assert_eq!(backup(BACKUP, true, true), None);
+        let list = offered(KIMI, false, true);
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].key, list[0].level), (KIMI, Level::Normal));
         assert_eq!(list[0].backup.as_ref().unwrap().key, DEFAULT);
-        assert!(is_offered(KIMI, KIMI, false));
-        assert!(!is_offered(DEFAULT, KIMI, true), "Qwen is only the backup");
-        assert!(!is_offered(KIMI, DEFAULT, true));
+        assert!(is_offered(KIMI, KIMI, false, true));
+        assert!(
+            !is_offered(DEFAULT, KIMI, true, true),
+            "Qwen is only the backup"
+        );
+        assert!(!is_offered(KIMI, DEFAULT, true, true));
         assert_eq!(profile(KIMI).unwrap().provider_model, KIMI);
+    }
+
+    #[test]
+    fn without_a_qwen_key_kimi_stands_alone() {
+        assert!(!is_offered(DEFAULT, DEFAULT, true, false));
+        assert!(is_offered(KIMI, KIMI, true, false));
+        assert_eq!(backup(KIMI, false, false), None);
+        assert_eq!(backup(KIMI, true, false), Some(BACKUP));
+        let list = offered(KIMI, false, false);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].backup.is_none());
+        assert!(
+            offered(DEFAULT, true, false)
+                .iter()
+                .all(|c| c.key != DEFAULT)
+        );
     }
 }

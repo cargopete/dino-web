@@ -23,9 +23,9 @@ export function Photos({ images }: { images: ImageRef[] }) {
   );
 }
 
-export function GeneratedImage({ url, prompt }: { url: string; prompt?: string }) {
+export function GeneratedImage({ url }: { url: string }) {
   const { t } = useI18n();
-  const label = prompt || t.generatedImage;
+  const label = t.generatedImage;
   return (
     <figure className="my-3">
       <a href={url} target="_blank" rel="noopener noreferrer" className="block">

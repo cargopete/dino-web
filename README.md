@@ -13,7 +13,7 @@ The server needs SSH access to the private `cargopete/danchoai` repository for
 its git dependencies.
 
 ```sh
-cp .env.example .env           # fill in QWEN_API_KEY and SERPER_API_KEY
+cp .env.example .env           # fill in the model keys and SERPER_API_KEY
 set -a; source .env; set +a
 cargo run                      # API on 127.0.0.1:8787
 

@@ -310,17 +310,6 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
         now.year(),
         u8::from(now.month())
     );
-    let images = |since: String| {
-        let pool = engine.pool.clone();
-        async move {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM files WHERE kind = 'generated' AND created_at >= ?",
-            )
-            .bind(since)
-            .fetch_one(&pool)
-            .await
-        }
-    };
     let week = format!("{}T00:00:00Z", (now - time::Duration::days(7)).date());
     let exhausted = last_spent(&engine, &week).await?;
     let serper = match engine.tools.balance().await {
@@ -337,10 +326,6 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
         "models": {
             "today": model_usage(&engine, &today).await?,
             "month": model_usage(&engine, &month).await?,
-        },
-        "images": {
-            "today": images(today.clone()).await.map_err(anyhow::Error::from)?,
-            "month": images(month.clone()).await.map_err(anyhow::Error::from)?,
         },
         "quota_exhausted": exhausted,
         "console_url": CONSOLE_URL,

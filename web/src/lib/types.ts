@@ -24,7 +24,7 @@ export type Model = { key: string; name: string; level: Level; default: boolean;
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { query?: string; url?: string; prompt?: string; image?: string; title?: string };
+export type ToolInput = { query?: string; url?: string; title?: string };
 
 export type Rating = 1 | -1;
 
@@ -42,7 +42,6 @@ export type StreamEvent =
   | { event: "tool"; data: { id: string; name: string; input: ToolInput } }
   | { event: "tool_done"; data: { id: string; ok: boolean; summary: string } }
   | { event: "sources"; data: { sources: Source[] } }
-  | { event: "image"; data: ImageRef & { prompt: string } }
   | { event: "file"; data: FileRef }
   | { event: "memory"; data: { memory: string } }
   | { event: "title"; data: { title: string } }
@@ -53,7 +52,7 @@ export type Me = {
   id: string;
   name: string;
   username: string | null;
-  usage: { used: number; limit: number; images_used: number; images_limit: number };
+  usage: { used: number; limit: number };
   consent: Consent;
   admin: boolean;
 };
@@ -119,7 +118,6 @@ export type PlanUsage = {
   serper: { balance: number } | null;
   moonshot: { balance: number | null } | null;
   models: { today: ModelUsage[]; month: ModelUsage[] };
-  images: { today: number; month: number };
   quota_exhausted: { at: string; error: string } | null;
   console_url: string;
 };
