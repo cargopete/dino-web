@@ -93,6 +93,8 @@ impl SessionFactory for Sessions {
                 .ok_or_else(|| ModelError::Configuration("MOONSHOT_API_KEY is not set".into()))?;
             let mut config = QwenConfig::new(models::MOONSHOT_API_BASE, profile);
             config.api_key = Some(key);
+            // Halves a reply (15 s against 28-34 s measured); chat rarely needs more.
+            config.reasoning_effort = Some(ReasoningEffort::Low);
             config
         } else {
             let mut config = QwenConfig::new(&self.api_base, profile);

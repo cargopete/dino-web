@@ -33,18 +33,8 @@ fn name(key: &str) -> &'static str {
     NAMES.iter().find(|n| n.0 == key).map_or("", |n| n.1)
 }
 
-/// The pinned dino has no Kimi profile, so it is built here from Qwen's.
 pub fn profile(key: &str) -> Option<ModelProfile> {
-    if key != KIMI {
-        return dancho_model::builtin_profile(key);
-    }
-    let mut profile = dancho_model::builtin_profile(DEFAULT)?;
-    profile.key = KIMI.into();
-    profile.provider_model = KIMI.into();
-    profile.display_name = "Kimi K3.1 Pro (Moonshot)".into();
-    profile.context_window_tokens = Some(1_048_576);
-    profile.image_input = true;
-    Some(profile)
+    dancho_model::builtin_profile(key)
 }
 
 /// Normal is `normal`, which is either [`KIMI`] or [`DEFAULT`].
