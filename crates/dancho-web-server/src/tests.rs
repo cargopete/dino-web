@@ -1359,6 +1359,48 @@ async fn models_photos_and_drawing() {
 }
 
 #[tokio::test]
+async fn a_reply_finishes_and_is_saved_after_the_browser_leaves() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("Still here.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The phone locks: the response is dropped before a byte is read.
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/api/chats/{chat}/messages"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"content": "hi"}).to_string()))
+        .unwrap();
+    drop(app.clone().oneshot(request).await.unwrap());
+
+    let mut saved = Value::Null;
+    for _ in 0..100 {
+        let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+        saved = serde_json::from_str(&body).unwrap();
+        if saved["answering"] == false && saved["messages"].as_array().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(saved["messages"][1]["content"], "Still here.", "{saved}");
+    let (status, _, _) = call(&app, "GET", &format!("/api/chats/{chat}/live"), None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "nothing left to follow");
+    let (status, _, _) = call(&app, "POST", &format!("/api/chats/{chat}/stop"), None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
 async fn sonnet_answers_when_qwen_cannot() {
     let factory = Arc::new(Factory {
         scripts: Mutex::new(VecDeque::from([

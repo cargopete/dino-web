@@ -8,6 +8,7 @@ mod db;
 mod docs;
 mod images;
 mod lang;
+mod live;
 mod models;
 mod reply_text;
 mod tools;

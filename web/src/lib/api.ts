@@ -63,6 +63,7 @@ export const api = {
       body: file,
       headers: { "content-type": file.type || "application/octet-stream", "x-filename": encodeURIComponent(file.name) },
     }),
+  stopReply: (id: string) => call<void>(`/chats/${id}/stop`, { method: "POST" }),
   memory: () => call<{ memory: string }>("/me/memory"),
   setMemory: (memory: string) => call<{ memory: string }>("/me/memory", { method: "PUT", body: JSON.stringify({ memory }) }),
   admin: {
@@ -84,6 +85,27 @@ export type Outgoing = {
   sensitive?: boolean;
   texts?: { name: string; text: string }[];
 };
+
+// The reply being written in a chat, from its start. Ends at once when none is,
+// so the caller reads the saved chat instead.
+export async function* followReply(id: string, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  const res = await fetch(`${BASE}/api/chats/${id}/live`, { credentials: "include", headers: { accept: "text/event-stream" }, signal });
+  if (res.status === 204) return;
+  if (!res.ok || !res.body) throw await toError(res);
+  yield* events(res.body);
+}
+
+async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamEvent> {
+  for await (const raw of readSse(body)) {
+    let data: unknown;
+    try {
+      data = JSON.parse(raw.data);
+    } catch {
+      continue;
+    }
+    yield { event: raw.event, data } as StreamEvent;
+  }
+}
 
 export async function* sendMessage(
   id: string,
@@ -107,14 +129,6 @@ export async function* sendMessage(
     signal,
   });
   if (!res.ok || !res.body) throw await toError(res);
-  for await (const raw of readSse(res.body)) {
-    let data: unknown;
-    try {
-      data = JSON.parse(raw.data);
-    } catch {
-      continue;
-    }
-    yield { event: raw.event, data } as StreamEvent;
-  }
+  yield* events(res.body);
 }
 
