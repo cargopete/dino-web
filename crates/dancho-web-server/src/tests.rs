@@ -2617,3 +2617,51 @@ fn qwen_without_its_key_is_a_configuration_error() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn admin_usage_adds_up_spend_per_user() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    sqlx::query("INSERT INTO users (id, name, username) VALUES ('u1', '', 'carol')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (user, model, input) in [
+        ("u1", crate::models::KIMI, 500_000),
+        ("u1", "claude-haiku-5.5", 1_000_000),
+        (db::LOCAL_USER, crate::models::KIMI, 250_000),
+        (db::LOCAL_USER, crate::models::DEFAULT, 1_000_000),
+    ] {
+        let chat = db::create_chat(&pool, user).await.unwrap().id;
+        let asked = db::add_message(&pool, &chat, "user", "?", &[], None)
+            .await
+            .unwrap();
+        let mut recorder = crate::trace::Recorder::start(model);
+        recorder.usage(&dancho_protocol::TokenUsage {
+            input_tokens: input,
+            ..Default::default()
+        });
+        let trace = recorder.finish(crate::trace::Ending::Finished, None);
+        db::save_trace(&pool, &asked.id, None, &trace)
+            .await
+            .unwrap();
+    }
+    let app = api::router(Engine::new(pool, Tools::new(None), scripted(Vec::new())));
+    let (_, body) = send(&app, "GET", "/api/admin/usage", None).await;
+    let usage: Value = serde_json::from_str(&body).unwrap();
+    // Kimi at $4 and Haiku at $0.10 a million in; Qwen's flat plan adds nothing.
+    for period in ["today", "month"] {
+        let users = &usage["users"][period];
+        assert_eq!(users[0]["name"], "carol", "{usage}");
+        assert_eq!(users[0]["replies"], 2);
+        assert!(
+            (users[0]["usd"].as_f64().unwrap() - 2.10).abs() < 1e-9,
+            "{users}"
+        );
+        assert_eq!(users[1]["name"], "Local");
+        assert_eq!(users[1]["replies"], 2);
+        assert!(
+            (users[1]["usd"].as_f64().unwrap() - 1.00).abs() < 1e-9,
+            "{users}"
+        );
+    }
+}

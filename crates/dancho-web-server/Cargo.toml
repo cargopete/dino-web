@@ -30,6 +30,7 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7"] }
+jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

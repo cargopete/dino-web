@@ -1,0 +1,480 @@
+//! What the paid models cost, posted to the alert webhook every morning.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::civil::Time;
+use jiff::tz::TimeZone;
+use sqlx::FromRow;
+use sqlx::SqlitePool;
+
+use crate::alert::Alerter;
+use crate::balance::Moonshot;
+use crate::prices::Cost;
+
+/// Late by at most this much after the hour set.
+const EVERY: Duration = Duration::from_mins(5);
+
+/// One user's replies on one model, priced.
+#[derive(Debug, Clone)]
+pub struct Spend {
+    pub model: String,
+    pub user: String,
+    pub replies: i64,
+    /// None for a model with no price.
+    pub cost: Option<Cost>,
+}
+
+impl Spend {
+    fn billed(&self) -> f64 {
+        self.cost
+            .filter(|cost| cost.billed)
+            .map_or(0.0, |cost| cost.usd)
+    }
+}
+
+#[derive(FromRow)]
+struct Sums {
+    model: String,
+    user: String,
+    replies: i64,
+    input_tokens: i64,
+    cached_input_tokens: i64,
+    output_tokens: i64,
+}
+
+/// Replies started from `since` until `until`, or until now, at today's prices.
+/// Ghost chats keep no traces, so they are never here.
+pub async fn spend(
+    pool: &SqlitePool,
+    since: &str,
+    until: Option<&str>,
+) -> anyhow::Result<Vec<Spend>> {
+    let rows: Vec<Sums> = sqlx::query_as(
+        "SELECT json_extract(t.trace, '$.model') AS model, \
+         coalesce(u.username, u.name) AS user, count(*) AS replies, \
+         coalesce(sum(json_extract(t.trace, '$.usage.input_tokens')), 0) AS input_tokens, \
+         coalesce(sum(json_extract(t.trace, '$.usage.cached_input_tokens')), 0) AS cached_input_tokens, \
+         coalesce(sum(json_extract(t.trace, '$.usage.output_tokens')), 0) AS output_tokens \
+         FROM traces t JOIN messages m ON m.id = t.user_message_id \
+         JOIN chats c ON c.id = m.chat_id JOIN users u ON u.id = c.user_id \
+         WHERE json_extract(t.trace, '$.started_at') >= ? \
+         AND (? IS NULL OR json_extract(t.trace, '$.started_at') < ?) \
+         AND json_extract(t.trace, '$.model') != '' \
+         GROUP BY json_extract(t.trace, '$.model'), u.id",
+    )
+    .bind(since)
+    .bind(until)
+    .bind(until)
+    .fetch_all(pool)
+    .await?;
+    let count = |n: i64| u64::try_from(n).unwrap_or(0);
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let usage = crate::trace::Usage {
+                input_tokens: count(row.input_tokens),
+                cached_input_tokens: count(row.cached_input_tokens),
+                output_tokens: count(row.output_tokens),
+                reasoning_tokens: 0,
+            };
+            Spend {
+                cost: crate::prices::cost(&row.model, &usage),
+                model: row.model,
+                user: row.user,
+                replies: row.replies,
+            }
+        })
+        .collect())
+}
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Total {
+    pub name: String,
+    pub replies: i64,
+    /// Billed USD only: the flat-rate plan adds nothing here.
+    pub usd: f64,
+}
+
+/// Summed by `key`, dearest first.
+pub fn totals(spend: &[Spend], key: impl Fn(&Spend) -> &str) -> Vec<Total> {
+    let mut totals: Vec<Total> = Vec::new();
+    for row in spend {
+        let name = key(row);
+        let total = if let Some(found) = totals.iter_mut().find(|t| t.name == name) {
+            found
+        } else {
+            totals.push(Total {
+                name: name.to_owned(),
+                replies: 0,
+                usd: 0.0,
+            });
+            totals.last_mut().expect("just pushed")
+        };
+        total.replies += row.replies;
+        total.usd += row.billed();
+    }
+    totals.sort_by(|a, b| b.usd.total_cmp(&a.usd).then(b.replies.cmp(&a.replies)));
+    totals
+}
+
+fn usd(n: f64) -> String {
+    if n > 0.0 && n < 0.1 {
+        format!("${n:.3}")
+    } else {
+        format!("${n:.2}")
+    }
+}
+
+/// Not `Sum`, which makes nothing -0.0 and prints it as "$-0.00".
+fn sum<'a>(spend: impl Iterator<Item = &'a Spend>) -> f64 {
+    spend.fold(0.0, |total, s| total + s.billed())
+}
+
+fn listed(totals: &[Total]) -> String {
+    totals
+        .iter()
+        .filter(|t| t.usd > 0.0)
+        .map(|t| format!("{} {}", t.name, usd(t.usd)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Balance {
+    /// Normal does not run on Kimi.
+    NoMoonshot,
+    Unread,
+    Usd(f64),
+}
+
+/// The message for `day`.
+#[allow(clippy::cast_precision_loss)]
+pub fn compose(day: Date, yesterday: &[Spend], month: &[Spend], moonshot: Balance) -> String {
+    let billed = sum(yesterday.iter());
+    let replies: i64 = yesterday.iter().map(|s| s.replies).sum();
+    let paid: i64 = yesterday
+        .iter()
+        .filter(|s| s.cost.is_some_and(|c| c.billed))
+        .map(|s| s.replies)
+        .sum();
+    let mut text = format!(
+        "**Dancho spend, {}**: {} over {replies} {}",
+        day.strftime("%a %-d %b"),
+        usd(billed),
+        if replies == 1 { "reply" } else { "replies" },
+    );
+    if paid > 0 {
+        let _ = write!(text, " ({paid} paid, {} each)", usd(billed / paid as f64));
+    }
+    let by_model = listed(&totals(yesterday, |s| &s.model));
+    if !by_model.is_empty() {
+        let _ = write!(text, "\nModels: {by_model}");
+    }
+    let by_user = listed(&totals(yesterday, |s| &s.user));
+    if !by_user.is_empty() {
+        let _ = write!(text, "\nUsers: {by_user}");
+    }
+    let name = day.strftime("%B");
+    let month_billed = sum(month.iter());
+    let _ = write!(text, "\n{name} to date: {}", usd(month_billed));
+    match moonshot {
+        Balance::NoMoonshot => {}
+        Balance::Unread => text.push_str("\nMoonshot balance: could not be read"),
+        Balance::Usd(balance) => {
+            let kimi = sum(month.iter().filter(|s| s.model == crate::models::KIMI));
+            let rate = kimi / f64::from(day.day());
+            let _ = write!(text, "\nMoonshot: {} left", usd(balance));
+            if rate > 0.0 {
+                let _ = write!(text, ", about {:.0} days at {name}'s rate", balance / rate);
+            }
+        }
+    }
+    text.push_str("\nGhost chats keep no traces and are not counted.");
+    text
+}
+
+pub struct DailyReport {
+    pool: SqlitePool,
+    moonshot: Option<Arc<Moonshot>>,
+    alerter: Alerter,
+    at: Time,
+    zone: TimeZone,
+}
+
+impl DailyReport {
+    pub fn new(
+        pool: SqlitePool,
+        moonshot: Option<Arc<Moonshot>>,
+        alerter: Alerter,
+        at: Time,
+        zone: TimeZone,
+    ) -> Self {
+        Self {
+            pool,
+            moonshot,
+            alerter,
+            at,
+            zone,
+        }
+    }
+
+    fn start(&self, day: Date) -> anyhow::Result<String> {
+        Ok(day.to_zoned(self.zone.clone())?.timestamp().to_string())
+    }
+
+    /// Posts the report on yesterday once `at` has passed today, unless that
+    /// day was already posted. Whether it posted.
+    pub async fn tick(&self, now: Timestamp) -> anyhow::Result<bool> {
+        let local = now.to_zoned(self.zone.clone());
+        if local.time() < self.at {
+            return Ok(false);
+        }
+        let today = local.date();
+        let day = today.yesterday()?;
+        let key = day.to_string();
+        let done: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cost_reports WHERE day = ?)")
+                .bind(&key)
+                .fetch_one(&self.pool)
+                .await?;
+        if done {
+            return Ok(false);
+        }
+        let (from, until) = (self.start(day)?, self.start(today)?);
+        let yesterday = spend(&self.pool, &from, Some(&until)).await?;
+        let month = spend(&self.pool, &self.start(day.first_of_month())?, Some(&until)).await?;
+        let moonshot = match &self.moonshot {
+            Some(moonshot) => moonshot
+                .balance()
+                .await
+                .map_or(Balance::Unread, Balance::Usd),
+            None => Balance::NoMoonshot,
+        };
+        let text = compose(day, &yesterday, &month, moonshot);
+        let claimed = sqlx::query("INSERT OR IGNORE INTO cost_reports (day) VALUES (?)")
+            .bind(&key)
+            .execute(&self.pool)
+            .await?;
+        if claimed.rows_affected() == 0 {
+            return Ok(false);
+        }
+        if let Err(error) = self.alerter.deliver(&text).await {
+            sqlx::query("DELETE FROM cost_reports WHERE day = ?")
+                .bind(&key)
+                .execute(&self.pool)
+                .await?;
+            return Err(error.into());
+        }
+        Ok(true)
+    }
+
+    pub async fn watch(self) {
+        let mut every = tokio::time::interval(EVERY);
+        loop {
+            every.tick().await;
+            match self.tick(Timestamp::now()).await {
+                Ok(true) => tracing::info!("posted the daily cost report"),
+                Ok(false) => {}
+                Err(error) => tracing::warn!("the daily cost report did not post: {error:#}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use jiff::civil::date;
+    use jiff::civil::time;
+
+    use super::*;
+
+    fn priced(model: &str, user: &str, replies: i64, usd: f64) -> Spend {
+        Spend {
+            model: model.into(),
+            user: user.into(),
+            replies,
+            cost: Some(Cost {
+                usd,
+                billed: model != crate::models::DEFAULT,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_report_adds_up() {
+        let yesterday = [
+            priced("kimi-k3.1-pro", "pepe", 30, 1.20),
+            priced("kimi-k3.1-pro", "mama", 10, 0.40),
+            priced("claude-opus-5.5", "pepe", 2, 0.50),
+            priced("qwen3.7-plus", "mama", 8, 0.03),
+        ];
+        let mut month = yesterday.to_vec();
+        month.push(priced("kimi-k3.1-pro", "mama", 100, 10.40));
+        let text = compose(date(2026, 10, 30), &yesterday, &month, Balance::Usd(36.0));
+        // Kimi: 12.00 over 30 days is 0.40 a day, so 36.00 lasts 90.
+        assert_eq!(
+            text,
+            "**Dancho spend, Fri 30 Oct**: $2.10 over 50 replies (42 paid, $0.050 each)\n\
+             Models: kimi-k3.1-pro $1.60, claude-opus-5.5 $0.50\n\
+             Users: pepe $1.70, mama $0.40\n\
+             October to date: $12.50\n\
+             Moonshot: $36.00 left, about 90 days at October's rate\n\
+             Ghost chats keep no traces and are not counted."
+        );
+    }
+
+    #[test]
+    fn a_quiet_day_says_so_plainly() {
+        let text = compose(date(2026, 11, 1), &[], &[], Balance::Unread);
+        assert_eq!(
+            text,
+            "**Dancho spend, Sun 1 Nov**: $0.00 over 0 replies\n\
+             November to date: $0.00\n\
+             Moonshot balance: could not be read\n\
+             Ghost chats keep no traces and are not counted."
+        );
+    }
+
+    async fn serve(app: axum::Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    async fn reply(pool: &SqlitePool, chat: &str, model: &str, at: &str, input: u64) {
+        let asked = crate::db::add_message(pool, chat, "user", "?", &[], None)
+            .await
+            .unwrap();
+        let mut recorder = crate::trace::Recorder::start(model);
+        recorder.usage(&dancho_protocol::TokenUsage {
+            input_tokens: input,
+            ..Default::default()
+        });
+        let mut trace = recorder.finish(crate::trace::Ending::Finished, None);
+        trace.started_at = at.into();
+        crate::db::save_trace(pool, &asked.id, None, &trace)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn posts_once_a_day_after_the_hour_and_across_a_restart() {
+        let pool = crate::db::open_ghosts().await.unwrap();
+        sqlx::query("INSERT INTO users (id, name, username) VALUES ('u1', '', 'carol')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let chat = crate::db::create_chat(&pool, "u1").await.unwrap().id;
+        // Sofia is UTC+3 until 25 October, then UTC+2: 29 October began at 22:00 UTC on the 28th.
+        reply(
+            &pool,
+            &chat,
+            "kimi-k3.1-pro",
+            "2026-10-28T21:59:59Z",
+            1_000_000,
+        )
+        .await;
+        reply(
+            &pool,
+            &chat,
+            "kimi-k3.1-pro",
+            "2026-10-28T22:00:00Z",
+            250_000,
+        )
+        .await;
+        reply(
+            &pool,
+            &chat,
+            "kimi-k3.1-pro",
+            "2026-10-29T21:59:59Z",
+            250_000,
+        )
+        .await;
+        reply(
+            &pool,
+            &chat,
+            "kimi-k3.1-pro",
+            "2026-10-29T22:00:00Z",
+            1_000_000,
+        )
+        .await;
+
+        let posts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let webhook = serve(axum::Router::new().route(
+            "/hook",
+            axum::routing::post({
+                let posts = posts.clone();
+                move |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                    posts
+                        .lock()
+                        .unwrap()
+                        .push(body["content"].as_str().unwrap().to_owned());
+                }
+            }),
+        ))
+        .await;
+        let report = || {
+            DailyReport::new(
+                pool.clone(),
+                None,
+                Alerter::new(format!("{webhook}/hook")),
+                time(9, 0, 0, 0),
+                TimeZone::get("Europe/Sofia").unwrap(),
+            )
+        };
+        let at = |when: &str| when.parse::<Timestamp>().unwrap();
+
+        let first = report();
+        assert!(
+            !first.tick(at("2026-10-30T06:59:00Z")).await.unwrap(),
+            "08:59 in Sofia"
+        );
+        assert!(first.tick(at("2026-10-30T07:00:00Z")).await.unwrap());
+        assert!(!first.tick(at("2026-10-30T09:30:00Z")).await.unwrap());
+        let restarted = report();
+        assert!(!restarted.tick(at("2026-10-30T15:00:00Z")).await.unwrap());
+        assert!(restarted.tick(at("2026-10-31T07:01:00Z")).await.unwrap());
+
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        // 500K input at $4 a million on the 29th; the month runs from the 1st.
+        assert!(
+            posts[0].starts_with(
+                "**Dancho spend, Thu 29 Oct**: $2.00 over 2 replies (2 paid, $1.00 each)\n\
+                 Models: kimi-k3.1-pro $2.00\nUsers: carol $2.00\nOctober to date: $6.00\n"
+            ),
+            "{}",
+            posts[0]
+        );
+        assert!(
+            posts[1].contains("Fri 30 Oct**: $4.00 over 1 reply"),
+            "{}",
+            posts[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_post_is_tried_again() {
+        let pool = crate::db::open_ghosts().await.unwrap();
+        let report = DailyReport::new(
+            pool,
+            None,
+            Alerter::new("http://127.0.0.1:9/hook".into()),
+            time(9, 0, 0, 0),
+            TimeZone::UTC,
+        );
+        let now = "2026-10-30T10:00:00Z".parse().unwrap();
+        assert!(report.tick(now).await.is_err());
+        assert!(
+            report.tick(now).await.is_err(),
+            "the day was not marked done"
+        );
+    }
+}

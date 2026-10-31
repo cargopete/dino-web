@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Cost, ModelUsage, PlanUsage, Trace, TraceTool } from "@/lib/types";
+import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Cost, ModelUsage, PlanUsage, Trace, TraceTool, UserUsage } from "@/lib/types";
 import { IconChevron } from "./Icons";
 import { Markdown } from "./Markdown";
 
@@ -163,6 +163,8 @@ function Usage({ usage }: { usage: PlanUsage | string | null }) {
       <div className="mt-5 grid gap-6 lg:grid-cols-2">
         <ModelTable title="Today" rows={usage.models.today} />
         <ModelTable title="This month" rows={usage.models.month} />
+        <UserTable title="Today by user" rows={usage.users.today} />
+        <UserTable title="This month by user" rows={usage.users.month} />
       </div>
     </section>
   );
@@ -209,6 +211,38 @@ function ModelTable({ title, rows }: { title: string; rows: ModelUsage[] }) {
                   <td className={`${td} font-mono`} title={r.cost && !r.cost.billed ? "Flat-rate Token Plan: list price, not billed" : undefined}>
                     {costCell(r.cost)}
                   </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="text-sm text-muted">No replies.</p>
+      )}
+    </div>
+  );
+}
+
+function UserTable({ title, rows }: { title: string; rows: UserUsage[] }) {
+  return (
+    <div className="min-w-0">
+      <p className="kicker mb-2">{title}</p>
+      {rows.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-sm">
+            <thead>
+              <tr>
+                {["User", "Replies", "Spent"].map((h) => (
+                  <th key={h} className={th}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.name}>
+                  <td className={td}>{r.name}</td>
+                  <td className={`${td} font-mono`}>{num(r.replies)}</td>
+                  <td className={`${td} font-mono`}>{usd(r.usd)}</td>
                 </tr>
               ))}
             </tbody>

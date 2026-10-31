@@ -9,6 +9,8 @@ const DEFAULT_ADDR: &str = "127.0.0.1:8787";
 const DEFAULT_DB: &str = "data/dancho-web.sqlite";
 const DEFAULT_DAILY_LIMIT: u32 = 50;
 const DEFAULT_LOW_BALANCE: f64 = 5.0;
+const DEFAULT_REPORT_AT: &str = "09:00";
+const DEFAULT_REPORT_TZ: &str = "Europe/Sofia";
 
 #[derive(Clone)]
 pub struct Config {
@@ -26,6 +28,9 @@ pub struct Config {
     pub alert_webhook: Option<String>,
     /// USD below which the webhook hears that Moonshot needs topping up.
     pub moonshot_low_balance: f64,
+    /// When the webhook hears what yesterday cost, in `report_zone`.
+    pub report_at: jiff::civil::Time,
+    pub report_zone: jiff::tz::TimeZone,
     /// Absent means `web_search` is not offered to the model at all.
     pub serper_api_key: Option<String>,
     pub auth: Auth,
@@ -114,7 +119,17 @@ impl Config {
                 .with_context(|| format!("DANCHO_WEB_MOONSHOT_LOW_BALANCE={raw} is not USD"))?,
             None => DEFAULT_LOW_BALANCE,
         };
+        let report_at =
+            non_empty("DANCHO_WEB_COST_REPORT_AT").unwrap_or_else(|| DEFAULT_REPORT_AT.into());
+        let report_zone =
+            non_empty("DANCHO_WEB_COST_REPORT_TZ").unwrap_or_else(|| DEFAULT_REPORT_TZ.into());
         Ok(Self {
+            report_at: report_at.parse().with_context(|| {
+                format!("DANCHO_WEB_COST_REPORT_AT={report_at} is not a time of day")
+            })?,
+            report_zone: jiff::tz::TimeZone::get(&report_zone).with_context(|| {
+                format!("DANCHO_WEB_COST_REPORT_TZ={report_zone} is not a time zone")
+            })?,
             addr: addr
                 .parse()
                 .with_context(|| format!("DANCHO_WEB_ADDR={addr} is not an address"))?,
