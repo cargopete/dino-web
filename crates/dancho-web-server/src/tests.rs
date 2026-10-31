@@ -1427,6 +1427,84 @@ async fn a_reply_finishes_and_is_saved_after_the_browser_leaves() {
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
+fn refusing(text: &str) -> Vec<ModelEvent> {
+    let mut round = saying(text);
+    *round.last_mut().unwrap() = ModelEvent::Finished {
+        reason: StopReason::Refusal,
+    };
+    round
+}
+
+#[tokio::test]
+async fn replies_that_did_not_finish_stay_in_the_conversation() {
+    let factory = scripted(vec![
+        vec![refusing("Take one after breakfast.")],
+        // Nothing kept from either model.
+        vec![refusing("")],
+        vec![refusing("")],
+        vec![saying("Wait two hours.")],
+        vec![refusing("You're welcome.")],
+        vec![saying("Anything else?")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let chat = new_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    let ask = |content: &str, model: Option<&str>| {
+        let mut body = json!({ "content": content });
+        if let Some(model) = model {
+            body["model"] = json!(model);
+        }
+        send(&app, "POST", &uri, Some(body))
+    };
+    let restored = || factory.restored.lock().unwrap().clone().unwrap();
+
+    ask("How do I take the pill?", None).await;
+    ask("Is it safe?", None).await;
+    assert_eq!(
+        restored().payload,
+        json!([
+            { "role": "user", "content": "How do I take the pill?" },
+            { "role": "assistant", "content": "Take one after breakfast." },
+        ])
+    );
+    ask("And after I take it?", None).await;
+    assert_eq!(
+        restored().payload,
+        json!([
+            { "role": "user", "content": "How do I take the pill?" },
+            { "role": "assistant", "content": "Take one after breakfast." },
+            { "role": "user", "content": "Is it safe?" },
+            { "role": "assistant", "content": "(no reply)" },
+        ])
+    );
+
+    // The history saved after that reply covers it, so nothing comes twice.
+    ask("Thanks", None).await;
+    let saved = restored().payload;
+    assert!(
+        saved
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["content"] == "turn"),
+        "{saved}"
+    );
+
+    // Claude gets the failed reply too, in its own shape.
+    ask("One more thing", Some("claude-opus-5.5")).await;
+    let handed = restored();
+    assert_eq!(handed.provider, ProviderKind::Anthropic);
+    let messages = handed.payload.as_array().unwrap();
+    assert_eq!(
+        messages[messages.len() - 2..],
+        [
+            json!({ "role": "user", "content": [{ "type": "text", "text": "Thanks" }] }),
+            json!({ "role": "assistant", "content": [{ "type": "text", "text": "You're welcome." }] }),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn sonnet_answers_when_qwen_cannot() {
     let factory = Arc::new(Factory {

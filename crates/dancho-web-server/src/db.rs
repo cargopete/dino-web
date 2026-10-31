@@ -323,25 +323,46 @@ pub async fn add_message(
     Ok(row.into())
 }
 
-pub async fn load_state(pool: &SqlitePool, chat: &str) -> Result<Option<String>> {
+/// The saved model history, and the `seq` of the last message it covers.
+pub async fn load_state(pool: &SqlitePool, chat: &str) -> Result<Option<(String, i64)>> {
     Ok(
-        sqlx::query_scalar("SELECT state FROM chat_state WHERE chat_id = ?")
+        sqlx::query_as("SELECT state, through_seq FROM chat_state WHERE chat_id = ?")
             .bind(chat)
             .fetch_optional(pool)
             .await?,
     )
 }
 
-pub async fn save_state(pool: &SqlitePool, chat: &str, state: &str) -> Result<()> {
+/// `through` is the message id of the last message the history covers.
+pub async fn save_state(pool: &SqlitePool, chat: &str, state: &str, through: &str) -> Result<()> {
     sqlx::query(
-        "INSERT INTO chat_state (chat_id, state) VALUES (?, ?) \
-         ON CONFLICT(chat_id) DO UPDATE SET state = excluded.state",
+        "INSERT INTO chat_state (chat_id, state, through_seq) \
+         VALUES (?, ?, (SELECT seq FROM messages WHERE id = ?)) \
+         ON CONFLICT(chat_id) DO UPDATE SET state = excluded.state, through_seq = excluded.through_seq",
     )
     .bind(chat)
     .bind(state)
+    .bind(through)
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Role and text of the chat's messages after `seq`, leaving out `except`.
+pub async fn transcript_after(
+    pool: &SqlitePool,
+    chat: &str,
+    seq: i64,
+    except: &str,
+) -> Result<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT role, content FROM messages WHERE chat_id = ? AND seq > ? AND id <> ? ORDER BY seq",
+    )
+    .bind(chat)
+    .bind(seq)
+    .bind(except)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn save_trace(

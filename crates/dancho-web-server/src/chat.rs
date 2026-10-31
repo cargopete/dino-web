@@ -10,6 +10,7 @@ use dancho_model::ModelError;
 use dancho_model::ModelSession;
 use dancho_model::SessionState;
 use dancho_protocol::ModelEvent;
+use dancho_protocol::ProviderKind;
 use dancho_protocol::StopReason;
 use dancho_protocol::ToolCall;
 use dancho_protocol::ToolDefinition;
@@ -275,7 +276,7 @@ impl Event {
 
 enum Ending {
     Finished,
-    /// The browser went away; keep what streamed, but not the model's history.
+    /// The person stopped it; keep what streamed.
     Cancelled,
     Failed(String),
 }
@@ -575,7 +576,7 @@ impl Engine {
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
 
-        let mut tried = self.attempt(ask, &ask.model, tx).await?;
+        let mut tried = self.attempt(ask, &asked_id, &ask.model, tx).await?;
         let mut notes = Vec::new();
         while let Ending::Failed(reason) = &tried.ending
             && let Some(backup) = crate::models::backup(&tried.model, self.claude)
@@ -583,7 +584,7 @@ impl Engine {
         {
             tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", tried.model);
             notes.push(format!("{} failed: {reason}", tried.model));
-            tried = self.attempt(ask, backup, tx).await?;
+            tried = self.attempt(ask, &asked_id, backup, tx).await?;
         }
         let spent = self.out_of_allowance(&chat.id, &notes, &tried);
         for note in notes {
@@ -627,9 +628,6 @@ impl Engine {
             Ending::Failed(message) => recorder.finish(TraceEnding::Failed, Some(message.clone())),
         };
 
-        if let (Ending::Finished, Some(session)) = (&ending, session.as_mut()) {
-            self.save_history(session.as_mut(), &chat.id).await?;
-        }
         if !text.is_empty()
             || !drawn.is_empty()
             || !made.is_empty()
@@ -638,6 +636,10 @@ impl Engine {
             let reply = self
                 .store_reply(&chat.id, (&text, &sources, suggestions), model, drawn, made)
                 .await?;
+            if let (Ending::Finished, Some(session)) = (&ending, session.as_mut()) {
+                self.save_history(session.as_mut(), &chat.id, &reply.id)
+                    .await?;
+            }
             self.save_trace(&asked_id, Some(&reply.id), &trace).await?;
             if chat.title == DEFAULT_TITLE {
                 let title = title_from(content);
@@ -686,6 +688,7 @@ impl Engine {
     async fn attempt(
         &self,
         ask: &Ask,
+        asked: &str,
         model: &str,
         tx: &mpsc::Sender<Event>,
     ) -> anyhow::Result<Attempt> {
@@ -715,7 +718,7 @@ impl Engine {
                 });
             }
         };
-        self.restore(session.as_mut(), &ask.chat.id).await?;
+        self.restore(session.as_mut(), &ask.chat.id, asked).await?;
         let input = model_input(&ask.content, &ask.images, &ask.documents, &ask.texts);
         let ending = self
             .run_turns(session.as_mut(), input, ask.lang, tx, &mut draft)
@@ -839,19 +842,42 @@ impl Engine {
     }
 
     /// Puts the chat's saved history into a new session, translated when the
-    /// chat moves between Qwen and Claude. Anything that will not translate
-    /// starts afresh, and says so.
-    async fn restore(&self, session: &mut dyn ModelSession, chat: &str) -> anyhow::Result<()> {
-        let Some(saved) = db::load_state(&self.pool, chat).await? else {
+    /// chat moves between Qwen and Claude, with the messages it does not cover
+    /// added as plain text. A history that will not translate is rebuilt from
+    /// the messages alone. `asked` is the question being answered now.
+    async fn restore(
+        &self,
+        session: &mut dyn ModelSession,
+        chat: &str,
+        asked: &str,
+    ) -> anyhow::Result<()> {
+        if let Some((saved, through)) = db::load_state(&self.pool, chat).await? {
+            let missing = db::transcript_after(&self.pool, chat, through, asked).await?;
+            let profile = session.profile().clone();
+            let restored = serde_json::from_str::<SessionState>(&saved)
+                .map_err(|error| error.to_string())
+                .and_then(|state| {
+                    dancho_model::fallback::hand_over(&state, &profile).map_err(|e| e.to_string())
+                })
+                .and_then(|state| restore_with(session, state, &missing));
+            match restored {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    tracing::warn!(chat = %chat, "rebuilding the model history from the messages: {error}");
+                }
+            }
+        }
+        let transcript = db::transcript_after(&self.pool, chat, 0, asked).await?;
+        if transcript.is_empty() {
             return Ok(());
-        };
-        let profile = session.profile().clone();
-        let restored = serde_json::from_str::<SessionState>(&saved)
-            .map_err(|error| error.to_string())
-            .and_then(|state| {
-                dancho_model::fallback::hand_over(&state, &profile).map_err(|e| e.to_string())
-            })
-            .and_then(|state| session.restore_state(&state).map_err(|e| e.to_string()));
+        }
+        let restored = session
+            .export_state()
+            .map_err(|e| e.to_string())
+            .and_then(|mut fresh| {
+                fresh.payload = json!([]);
+                restore_with(session, fresh, &transcript)
+            });
         if let Err(error) = restored {
             tracing::warn!(chat = %chat, "starting the model history afresh: {error}");
         }
@@ -904,11 +930,18 @@ impl Engine {
     }
 
     /// Only a finished reply's history is kept: a stopped one would leave the
-    /// model mid-thought.
-    async fn save_history(&self, session: &mut dyn ModelSession, chat: &str) -> anyhow::Result<()> {
+    /// model mid-thought. `restore` adds the others back as text.
+    async fn save_history(
+        &self,
+        session: &mut dyn ModelSession,
+        chat: &str,
+        reply: &str,
+    ) -> anyhow::Result<()> {
         let _ = session.elide_tool_results(KEEP_RECENT_RESULTS);
         match session.export_state() {
-            Ok(state) => db::save_state(&self.pool, chat, &serde_json::to_string(&state)?).await?,
+            Ok(state) => {
+                db::save_state(&self.pool, chat, &serde_json::to_string(&state)?, reply).await?;
+            }
             Err(error) => tracing::warn!(chat = %chat, "history not saved: {error}"),
         }
         Ok(())
@@ -1307,6 +1340,44 @@ impl Engine {
     }
 }
 
+/// Restores `state` with `messages` added at its end, each question followed
+/// by its answer, or by a stand-in where none was kept.
+fn restore_with(
+    session: &mut dyn ModelSession,
+    mut state: SessionState,
+    messages: &[(String, String)],
+) -> Result<(), String> {
+    let mut turns: Vec<(&str, &str)> = Vec::new();
+    for (role, content) in messages {
+        if role == "user" && turns.last().is_some_and(|(last, _)| *last == "user") {
+            turns.push(("assistant", "(no reply)"));
+        }
+        let text = if content.trim().is_empty() {
+            "(no text)"
+        } else {
+            content
+        };
+        turns.push((role, text));
+    }
+    if turns.last().is_some_and(|(last, _)| *last == "user") {
+        turns.push(("assistant", "(no reply)"));
+    }
+    let history = state
+        .payload
+        .as_array_mut()
+        .ok_or("the saved history is not a list")?;
+    for (role, text) in turns {
+        history.push(match state.provider {
+            ProviderKind::Qwen => json!({ "role": role, "content": text }),
+            ProviderKind::Anthropic => {
+                json!({ "role": role, "content": [{ "type": "text", "text": text }] })
+            }
+            ProviderKind::OpenAi => return Err("an OpenAI history cannot take messages".into()),
+        });
+    }
+    session.restore_state(&state).map_err(|e| e.to_string())
+}
+
 /// What the model is sent for this message: the text, and any photos with
 /// their ids, so it can name one to `edit_image`.
 fn model_input(
@@ -1594,6 +1665,8 @@ fn system_prompt(lang: Lang, model: &str, memory: Option<&str>, sensitive: bool)
          with their numbers, like [1](https://example.com), right after the claim they \
          support. A page you read has a number too: it is at the start of the page's text. \
          Never invent a source or a number.\n\n\
+         If the person refers to something you cannot see in this conversation, say that you \
+         cannot see it and ask them to say it again; never guess what it was about.\n\n\
          {}\n\n\
          People read this on a phone. Answer the question first, in a few short paragraphs \
          or a list; use at most one table unless asked for more, and few emoji or none. \
