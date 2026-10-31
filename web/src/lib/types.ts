@@ -114,10 +114,14 @@ export type ModelUsage = {
   cost: Cost | null;
 };
 
+// `usd` is billed spend only; Token Plan replies count as replies but add nothing.
+export type UserUsage = { name: string; replies: number; usd: number };
+
 export type PlanUsage = {
   serper: { balance: number } | null;
   moonshot: { balance: number | null } | null;
   models: { today: ModelUsage[]; month: ModelUsage[] };
+  users: { today: UserUsage[]; month: UserUsage[] };
   quota_exhausted: { at: string; error: string } | null;
   console_url: string;
 };

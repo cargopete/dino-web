@@ -320,12 +320,17 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
         Some(moonshot) => json!({ "balance": moonshot.balance().await }),
         None => Value::Null,
     };
+    let users = |spend: Vec<crate::report::Spend>| crate::report::totals(&spend, |s| &s.user);
     Ok(Json(json!({
         "serper": serper,
         "moonshot": moonshot,
         "models": {
             "today": model_usage(&engine, &today).await?,
             "month": model_usage(&engine, &month).await?,
+        },
+        "users": {
+            "today": users(crate::report::spend(&engine.pool, &today, None).await?),
+            "month": users(crate::report::spend(&engine.pool, &month, None).await?),
         },
         "quota_exhausted": exhausted,
         "console_url": CONSOLE_URL,

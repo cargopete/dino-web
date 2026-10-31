@@ -55,11 +55,7 @@ impl Alerter {
 
     /// Posts in the background, for a caller that keeps its own schedule.
     pub fn post(&self, text: &str) {
-        let request = self
-            .client
-            .post(&self.webhook)
-            .timeout(Duration::from_secs(15))
-            .json(&json!({ "content": text }));
+        let request = self.request(text);
         tokio::spawn(async move {
             match request
                 .send()
@@ -70,6 +66,19 @@ impl Alerter {
                 Err(error) => tracing::warn!("an alert did not send: {error}"),
             }
         });
+    }
+
+    /// Posts and waits, for a caller that must know it arrived.
+    pub async fn deliver(&self, text: &str) -> reqwest::Result<()> {
+        self.request(text).send().await?.error_for_status()?;
+        Ok(())
+    }
+
+    fn request(&self, text: &str) -> reqwest::RequestBuilder {
+        self.client
+            .post(&self.webhook)
+            .timeout(Duration::from_secs(15))
+            .json(&json!({ "content": text }))
     }
 }
 

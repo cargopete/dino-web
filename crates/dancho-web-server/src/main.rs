@@ -13,6 +13,7 @@ mod live;
 mod models;
 mod prices;
 mod reply_text;
+mod report;
 mod tools;
 mod trace;
 
@@ -222,13 +223,14 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The outage alert, and the Moonshot balance with its low-balance warning.
+/// The outage alert, the Moonshot balance with its low-balance warning, and
+/// the daily cost report.
 fn with_alerts(engine: Engine, config: &Config) -> Engine {
     let engine = match config.alert_webhook.clone() {
         Some(webhook) => engine.with_alerter(alert::Alerter::new(webhook)),
         None => engine,
     };
-    match config.moonshot_api_key.clone() {
+    let engine = match config.moonshot_api_key.clone() {
         Some(key) => {
             let moonshot = Arc::new(balance::Moonshot::new(
                 key,
@@ -245,7 +247,18 @@ fn with_alerts(engine: Engine, config: &Config) -> Engine {
             engine.with_moonshot(moonshot)
         }
         None => engine,
+    };
+    if let Some(webhook) = config.alert_webhook.clone() {
+        let daily = report::DailyReport::new(
+            engine.pool.clone(),
+            engine.moonshot.clone(),
+            alert::Alerter::new(webhook),
+            config.report_at,
+            config.report_zone.clone(),
+        );
+        tokio::spawn(daily.watch());
     }
+    engine
 }
 
 /// Ghost chats die with the process, so files left from a previous run are orphans.
