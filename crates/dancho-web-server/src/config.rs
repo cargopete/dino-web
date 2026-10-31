@@ -8,6 +8,7 @@ const DEFAULT_API_BASE: &str = "https://dashscope-intl.aliyuncs.com/compatible-m
 const DEFAULT_ADDR: &str = "127.0.0.1:8787";
 const DEFAULT_DB: &str = "data/dancho-web.sqlite";
 const DEFAULT_DAILY_LIMIT: u32 = 50;
+const DEFAULT_LOW_BALANCE: f64 = 5.0;
 
 #[derive(Clone)]
 pub struct Config {
@@ -22,6 +23,8 @@ pub struct Config {
     pub moonshot_api_key: Option<String>,
     /// A Discord webhook told when every model is out of allowance.
     pub alert_webhook: Option<String>,
+    /// USD below which the webhook hears that Moonshot needs topping up.
+    pub moonshot_low_balance: f64,
     /// Absent means `web_search` is not offered to the model at all.
     pub serper_api_key: Option<String>,
     pub auth: Auth,
@@ -114,6 +117,14 @@ impl Config {
                 .with_context(|| format!("DANCHO_WEB_DAILY_LIMIT={raw} is not a count"))?,
             None => DEFAULT_DAILY_LIMIT,
         };
+        let moonshot_low_balance = match non_empty("DANCHO_WEB_MOONSHOT_LOW_BALANCE") {
+            Some(raw) => raw
+                .parse()
+                .ok()
+                .filter(|usd: &f64| usd.is_finite() && *usd >= 0.0)
+                .with_context(|| format!("DANCHO_WEB_MOONSHOT_LOW_BALANCE={raw} is not USD"))?,
+            None => DEFAULT_LOW_BALANCE,
+        };
         Ok(Self {
             addr: addr
                 .parse()
@@ -125,6 +136,7 @@ impl Config {
             anthropic_api_key: non_empty("ANTHROPIC_API_KEY"),
             moonshot_api_key,
             alert_webhook: non_empty("DANCHO_WEB_ALERT_WEBHOOK"),
+            moonshot_low_balance,
             serper_api_key: non_empty("SERPER_API_KEY"),
             auth: auth_from_env()?,
             daily_limit,

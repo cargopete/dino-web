@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, ModelUsage, PlanUsage, Trace, TraceTool } from "@/lib/types";
+import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Cost, ModelUsage, PlanUsage, Trace, TraceTool } from "@/lib/types";
 import { IconChevron } from "./Icons";
 import { Markdown } from "./Markdown";
 
@@ -143,13 +143,16 @@ function Usage({ usage }: { usage: PlanUsage | string | null }) {
     <section className="mb-10" aria-label="Plan usage">
       {q && (
         <div role="alert" className="mb-4 rounded-[10px] border border-rust bg-wash-rust px-4 py-3 text-sm">
-          <p className="label mb-1 text-rust">Token Plan quota exhausted</p>
+          <p className="label mb-1 text-rust">A model ran out of allowance</p>
           <p className="text-ink">
-            Qwen refused for lack of quota at {when(q.at)}: <span className="font-mono text-[0.8rem]">{q.error}</span>
+            Refused for lack of balance or quota at {when(q.at)}: <span className="font-mono text-[0.8rem]">{q.error}</span>
           </p>
         </div>
       )}
-      <div className="grid gap-4 sm:grid-cols-[auto_auto_1fr]">
+      <div className="grid gap-4 sm:grid-cols-[auto_auto_auto_1fr]">
+        {usage.moonshot && (
+          <Stat label="Moonshot balance" value={usage.moonshot.balance === null ? "unknown" : `$${usage.moonshot.balance.toFixed(2)}`} />
+        )}
         <Stat label="Serper balance" value={usage.serper ? num(usage.serper.balance) : "unknown"} />
         <Stat label="Images" value={`${num(usage.images.today)} today · ${num(usage.images.month)} month`} />
         <div className="flex flex-col justify-end sm:items-end">
@@ -159,8 +162,8 @@ function Usage({ usage }: { usage: PlanUsage | string | null }) {
         </div>
       </div>
       <div className="mt-5 grid gap-6 lg:grid-cols-2">
-        <ModelTable title="Qwen today" rows={usage.qwen.today} />
-        <ModelTable title="Qwen this month" rows={usage.qwen.month} />
+        <ModelTable title="Today" rows={usage.models.today} />
+        <ModelTable title="This month" rows={usage.models.month} />
       </div>
     </section>
   );
@@ -173,16 +176,25 @@ const Stat = ({ label, value }: { label: string; value: string }) => (
   </div>
 );
 
+const usd = (n: number) => `$${n < 1 ? n.toFixed(4) : n.toFixed(2)}`;
+
+// The Token Plan's figure is what its tokens would cost, not what was paid.
+const costCell = (cost: Cost | null | undefined) =>
+  !cost ? "unpriced" : cost.billed ? usd(cost.usd) : `${usd(cost.usd)} list`;
+
 function ModelTable({ title, rows }: { title: string; rows: ModelUsage[] }) {
+  const spent = rows.reduce((sum, r) => sum + (r.cost?.billed ? r.cost.usd : 0), 0);
   return (
     <div className="min-w-0">
-      <p className="kicker mb-2">{title}</p>
+      <p className="kicker mb-2">
+        {title} · {usd(spent)} spent
+      </p>
       {rows.length ? (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-sm">
             <thead>
               <tr>
-                {["Model", "Replies", "Input", "Output"].map((h) => (
+                {["Model", "Replies", "Input", "Cached", "Output", "Cost"].map((h) => (
                   <th key={h} className={th}>{h}</th>
                 ))}
               </tr>
@@ -193,7 +205,11 @@ function ModelTable({ title, rows }: { title: string; rows: ModelUsage[] }) {
                   <td className={`${td} font-mono`}>{r.model}</td>
                   <td className={`${td} font-mono`}>{num(r.replies)}</td>
                   <td className={`${td} font-mono`}>{num(r.input_tokens)}</td>
+                  <td className={`${td} font-mono`}>{num(r.cached_input_tokens)}</td>
                   <td className={`${td} font-mono`}>{num(r.output_tokens)}</td>
+                  <td className={`${td} font-mono`} title={r.cost && !r.cost.billed ? "Flat-rate Token Plan: list price, not billed" : undefined}>
+                    {costCell(r.cost)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -341,8 +357,10 @@ function TraceView({ trace, orphan }: { trace: Trace; orphan: boolean }) {
         <dd className="text-ink">{when(trace.started_at)}, took {ms(trace.duration_ms)}</dd>
         <dt className="text-faint">tokens</dt>
         <dd className="text-ink">
-          {u.input_tokens} in · {u.output_tokens} out · {u.reasoning_tokens} reasoning
+          {u.input_tokens} in ({u.cached_input_tokens ?? 0} cached) · {u.output_tokens} out · {u.reasoning_tokens} reasoning
         </dd>
+        <dt className="text-faint">cost</dt>
+        <dd className="text-ink">{costCell(trace.cost)}</dd>
         <dt className="text-faint">ending</dt>
         <dd className={ending}>
           {trace.ending}

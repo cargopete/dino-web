@@ -96,6 +96,7 @@ pub struct Engine {
     pub live: Arc<crate::live::Live>,
     draining: Arc<AtomicBool>,
     alerter: Option<Arc<crate::alert::Alerter>>,
+    pub moonshot: Option<Arc<crate::balance::Moonshot>>,
 }
 
 #[derive(Clone)]
@@ -324,6 +325,7 @@ impl Engine {
             live: Arc::default(),
             draining: Arc::default(),
             alerter: None,
+            moonshot: None,
         }
     }
 
@@ -374,6 +376,12 @@ impl Engine {
     #[must_use]
     pub fn with_alerter(mut self, alerter: crate::alert::Alerter) -> Self {
         self.alerter = Some(Arc::new(alerter));
+        self
+    }
+
+    #[must_use]
+    pub fn with_moonshot(mut self, moonshot: Arc<crate::balance::Moonshot>) -> Self {
+        self.moonshot = Some(moonshot);
         self
     }
 

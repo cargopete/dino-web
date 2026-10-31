@@ -23,6 +23,9 @@ pub enum Ending {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u64,
+    /// Inside `input_tokens`, read from the provider's cache at a lower price.
+    #[serde(default)]
+    pub cached_input_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
 }
@@ -52,6 +55,9 @@ pub struct Trace {
     /// What was changed in the text after the model finished, or failed to be.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// At the prices of the day the reply ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::prices::Cost>,
 }
 
 /// A trace being written while the reply runs.
@@ -76,6 +82,7 @@ impl Recorder {
                 reasoning: String::new(),
                 tools: Vec::new(),
                 notes: Vec::new(),
+                cost: None,
             },
             started: Instant::now(),
         }
@@ -88,6 +95,7 @@ impl Recorder {
     /// Providers report usage per turn; a reply with tools has several.
     pub fn usage(&mut self, usage: &TokenUsage) {
         self.trace.usage.input_tokens += usage.input_tokens;
+        self.trace.usage.cached_input_tokens += usage.cached_input_tokens;
         self.trace.usage.output_tokens += usage.output_tokens;
         self.trace.usage.reasoning_tokens += usage.reasoning_tokens;
     }
@@ -108,6 +116,7 @@ impl Recorder {
         self.trace.ending = ending;
         self.trace.error = error;
         self.trace.duration_ms = millis(self.started.elapsed());
+        self.trace.cost = crate::prices::cost(&self.trace.model, &self.trace.usage);
         self.trace
     }
 }

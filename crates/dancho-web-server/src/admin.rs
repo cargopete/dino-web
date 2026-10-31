@@ -221,18 +221,33 @@ async fn export(State(engine): State<Engine>, _: Admin) -> Result<Response, ApiE
 /// remaining balance, so the console is the honest answer for that.
 const CONSOLE_URL: &str = "https://modelstudio.console.alibabacloud.com/";
 
-#[derive(serde::Serialize, FromRow)]
+#[derive(FromRow)]
+struct TokenSums {
+    model: String,
+    replies: i64,
+    input_tokens: i64,
+    cached_input_tokens: i64,
+    output_tokens: i64,
+}
+
+#[derive(serde::Serialize)]
 struct ModelUsage {
     model: String,
     replies: i64,
     input_tokens: i64,
+    cached_input_tokens: i64,
     output_tokens: i64,
+    /// Null for a model with no price.
+    cost: Option<crate::prices::Cost>,
 }
 
+/// At today's prices, from the summed tokens. Traces from before cached
+/// tokens were kept count all their input as uncached.
 async fn model_usage(engine: &Engine, since: &str) -> anyhow::Result<Vec<ModelUsage>> {
-    Ok(sqlx::query_as(
+    let rows: Vec<TokenSums> = sqlx::query_as(
         "SELECT json_extract(trace, '$.model') AS model, count(*) AS replies, \
          coalesce(sum(json_extract(trace, '$.usage.input_tokens')), 0) AS input_tokens, \
+         coalesce(sum(json_extract(trace, '$.usage.cached_input_tokens')), 0) AS cached_input_tokens, \
          coalesce(sum(json_extract(trace, '$.usage.output_tokens')), 0) AS output_tokens \
          FROM traces WHERE json_extract(trace, '$.started_at') >= ? \
          AND json_extract(trace, '$.model') != '' \
@@ -240,7 +255,51 @@ async fn model_usage(engine: &Engine, since: &str) -> anyhow::Result<Vec<ModelUs
     )
     .bind(since)
     .fetch_all(&engine.pool)
-    .await?)
+    .await?;
+    let count = |n: i64| u64::try_from(n).unwrap_or(0);
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let usage = crate::trace::Usage {
+                input_tokens: count(row.input_tokens),
+                cached_input_tokens: count(row.cached_input_tokens),
+                output_tokens: count(row.output_tokens),
+                reasoning_tokens: 0,
+            };
+            ModelUsage {
+                cost: crate::prices::cost(&row.model, &usage),
+                model: row.model,
+                replies: row.replies,
+                input_tokens: row.input_tokens,
+                cached_input_tokens: row.cached_input_tokens,
+                output_tokens: row.output_tokens,
+            }
+        })
+        .collect())
+}
+
+/// The latest refusal for want of money or quota in the last week, from any
+/// provider: a fallback's note, or the error of a reply nothing could answer.
+async fn last_spent(engine: &Engine, since: &str) -> anyhow::Result<Option<Value>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT json_extract(t.trace, '$.started_at') AS at, n.value AS reason \
+         FROM traces t, json_each(t.trace, '$.notes') n \
+         WHERE json_extract(t.trace, '$.started_at') >= ? \
+         UNION ALL \
+         SELECT json_extract(trace, '$.started_at'), \
+           json_extract(trace, '$.model') || ' failed: ' || json_extract(trace, '$.error') \
+         FROM traces WHERE json_extract(trace, '$.ending') = 'failed' \
+         AND json_extract(trace, '$.error') IS NOT NULL AND json_extract(trace, '$.started_at') >= ? \
+         ORDER BY at DESC",
+    )
+    .bind(since)
+    .bind(since)
+    .fetch_all(&engine.pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, reason)| crate::alert::spent(reason))
+        .map(|(at, error)| json!({ "at": at, "error": error })))
 }
 
 async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, ApiError> {
@@ -262,29 +321,20 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
             .await
         }
     };
-    // Once Claude steps in, the reply finishes and Qwen's refusal is only a note.
-    let exhausted: Option<(String, String)> = sqlx::query_as(
-        "SELECT json_extract(t.trace, '$.started_at'), coalesce(n.value, json_extract(t.trace, '$.error')) \
-         FROM traces t LEFT JOIN json_each(t.trace, '$.notes') n ON lower(n.value) LIKE '%quota%' \
-         WHERE (n.value IS NOT NULL OR (json_extract(t.trace, '$.ending') = 'failed' \
-           AND lower(json_extract(t.trace, '$.error')) LIKE '%quota%')) \
-         AND json_extract(t.trace, '$.started_at') >= ? \
-         ORDER BY json_extract(t.trace, '$.started_at') DESC LIMIT 1",
-    )
-    .bind(format!(
-        "{}T00:00:00Z",
-        (now - time::Duration::days(7)).date()
-    ))
-    .fetch_optional(&engine.pool)
-    .await
-    .map_err(anyhow::Error::from)?;
+    let week = format!("{}T00:00:00Z", (now - time::Duration::days(7)).date());
+    let exhausted = last_spent(&engine, &week).await?;
     let serper = match engine.tools.balance().await {
         Some(balance) => json!({ "balance": balance }),
         None => Value::Null,
     };
+    let moonshot = match &engine.moonshot {
+        Some(moonshot) => json!({ "balance": moonshot.balance().await }),
+        None => Value::Null,
+    };
     Ok(Json(json!({
         "serper": serper,
-        "qwen": {
+        "moonshot": moonshot,
+        "models": {
             "today": model_usage(&engine, &today).await?,
             "month": model_usage(&engine, &month).await?,
         },
@@ -292,7 +342,7 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
             "today": images(today.clone()).await.map_err(anyhow::Error::from)?,
             "month": images(month.clone()).await.map_err(anyhow::Error::from)?,
         },
-        "quota_exhausted": exhausted.map(|(at, error)| json!({ "at": at, "error": error })),
+        "quota_exhausted": exhausted,
         "console_url": CONSOLE_URL,
     })))
 }
