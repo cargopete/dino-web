@@ -46,6 +46,9 @@ const MAX_TOOL_ROUNDS: usize = 8;
 const KEEP_RECENT_RESULTS: usize = 0;
 const MAX_SEARCHES: usize = 6;
 const MAX_FETCHES: usize = 4;
+/// After this long, a reply searches and reads no more and answers with what it
+/// has. Kimi otherwise kept researching for up to three and a half minutes.
+const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
 const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const REPAIR_PROMPT: &str = "You correct lines of a Bulgarian answer that contain a word written in \
@@ -88,6 +91,7 @@ pub struct Engine {
     pub docgen: Option<Arc<crate::docs::DocGen>>,
     pub extractor: Option<Arc<crate::docs::Extractor>>,
     pub daily_images: u32,
+    research_budget: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
     pub live: Arc<crate::live::Live>,
     draining: Arc<AtomicBool>,
@@ -122,6 +126,9 @@ struct Draft {
     files: Vec<FileRef>,
     searches: usize,
     fetches: usize,
+    /// When searching and reading stop for this reply.
+    deadline: Instant,
+    timed_out: bool,
     recorder: Recorder,
 }
 
@@ -129,6 +136,16 @@ impl Draft {
     /// Nothing but thinking has reached the browser yet.
     fn untouched(&self) -> bool {
         self.text.is_empty() && !self.recorder.has_tools()
+    }
+
+    /// Whether the time for searching has run out, noted in the trace once.
+    fn out_of_time(&mut self) -> bool {
+        if !self.timed_out && Instant::now() >= self.deadline {
+            self.timed_out = true;
+            self.recorder
+                .note("out of time for searching; told to answer");
+        }
+        self.timed_out
     }
 }
 
@@ -302,6 +319,7 @@ impl Engine {
             docgen: None,
             extractor: None,
             daily_images: u32::MAX,
+            research_budget: RESEARCH_BUDGET,
             busy: Arc::default(),
             live: Arc::default(),
             draining: Arc::default(),
@@ -343,6 +361,13 @@ impl Engine {
     pub fn with_painter(mut self, painter: Painter, daily_images: u32) -> Self {
         self.painter = Some(Arc::new(painter));
         self.daily_images = daily_images;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_research_budget(mut self, budget: std::time::Duration) -> Self {
+        self.research_budget = budget;
         self
     }
 
@@ -665,6 +690,8 @@ impl Engine {
             files: Vec::new(),
             searches: 0,
             fetches: 0,
+            deadline: Instant::now() + self.research_budget,
+            timed_out: false,
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -995,17 +1022,16 @@ impl Engine {
             };
             tx.send(started).await.ok()?;
         }
-        let refused = over_allowance(calls, draft);
+        let late = draft.out_of_time();
+        let refused = refusals(calls, draft, late);
         let (user, chat) = (draft.user.as_str(), draft.chat.as_str());
         let drawn: Vec<String> = draft.images.iter().map(|i| i.id.clone()).collect();
-        let outcomes = join_all(calls.iter().zip(&refused).map(|(call, &refused)| {
+        let outcomes = join_all(calls.iter().zip(refused).map(|(call, refused)| {
             let drawn = &drawn;
             async move {
                 let started = Instant::now();
-                let outcome = if refused {
-                    Outcome::Tool(tools::Raw::Failed(
-                        "no more of these for this reply; answer with what you have".into(),
-                    ))
+                let outcome = if let Some(reason) = refused {
+                    Outcome::Tool(tools::Raw::Failed(reason.into()))
                 } else {
                     self.run_one(call, user, chat, drawn, lang).await
                 };
@@ -1013,6 +1039,7 @@ impl Engine {
             }
         }))
         .await;
+        let out_of_time = draft.out_of_time();
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
             let mut made = None;
@@ -1031,7 +1058,7 @@ impl Engine {
                     (done, None)
                 }
             };
-            if last_round {
+            if last_round || out_of_time {
                 done.output.content.push_str(
                     "\n\n[No more tool calls are available for this reply. Answer now with what you have.]",
                 );
@@ -1340,20 +1367,28 @@ fn model_input(
     }
 }
 
-/// Which calls go past the reply's searches and page reads, counting them.
-fn over_allowance(calls: &[ToolCall], draft: &mut Draft) -> Vec<bool> {
+/// Why each call is refused, if it is: past the reply's searches or page
+/// reads, which are counted here, or past its time for them.
+fn refusals(calls: &[ToolCall], draft: &mut Draft, late: bool) -> Vec<Option<&'static str>> {
     calls
         .iter()
-        .map(|call| match call.name.as_str() {
-            tools::SEARCH => {
-                draft.searches += 1;
-                draft.searches > MAX_SEARCHES
+        .map(|call| {
+            let over = match call.name.as_str() {
+                tools::SEARCH => {
+                    draft.searches += 1;
+                    draft.searches > MAX_SEARCHES
+                }
+                tools::FETCH => {
+                    draft.fetches += 1;
+                    draft.fetches > MAX_FETCHES
+                }
+                _ => return None,
+            };
+            if late {
+                Some("no time is left for these in this reply; answer with what you have")
+            } else {
+                over.then_some("no more of these for this reply; answer with what you have")
             }
-            tools::FETCH => {
-                draft.fetches += 1;
-                draft.fetches > MAX_FETCHES
-            }
-            _ => false,
         })
         .collect()
 }
