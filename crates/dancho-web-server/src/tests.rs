@@ -2021,6 +2021,40 @@ async fn a_reply_may_search_six_times() {
 }
 
 #[tokio::test]
+async fn a_reply_out_of_time_searches_no_more_and_is_told_to_answer() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits.clone(), Arc::default()).await;
+    let factory = scripted(vec![vec![
+        searching("s1"),
+        saying("From what I know: sunny."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let engine =
+        Engine::new(pool, tools, factory.clone()).with_research_budget(std::time::Duration::ZERO);
+    let app = api::router(engine);
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Weather?" })),
+    )
+    .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let events = sse_events(&body);
+    let refused = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(refused["ok"], false);
+    let inputs = factory.inputs.lock().unwrap();
+    let TurnInput::ToolResults { results } = &inputs[1] else {
+        panic!("the second turn is the tool results");
+    };
+    assert!(results[0].output.content.contains("Answer now"));
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["content"], "From what I know: sunny.");
+}
+
+#[tokio::test]
 async fn words_in_another_script_are_rewritten_in_bulgarian() {
     let factory = scripted(vec![
         vec![saying("Изbral съм дати.\nВсичко друго е наред.")],
