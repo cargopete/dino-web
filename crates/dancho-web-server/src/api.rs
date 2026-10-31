@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::auth;
 use crate::auth::CurrentUser;
@@ -40,6 +40,8 @@ pub fn router(engine: Engine) -> Router {
             get(get_chat).patch(rename_chat).delete(delete_chat),
         )
         .route("/api/chats/{id}/messages", post(send_message))
+        .route("/api/chats/{id}/live", get(follow_reply))
+        .route("/api/chats/{id}/stop", post(stop_reply))
         .route("/api/messages/{id}/feedback", post(feedback))
         .route("/api/models", get(models))
         .route(
@@ -362,7 +364,11 @@ async fn send_message(
         ));
     }
 
-    let (tx, rx) = mpsc::channel(64);
+    let tx = engine.live.start(&chat.id);
+    let rx = engine
+        .live
+        .follow(&chat.id)
+        .expect("the reply was just started");
     let ask = Ask {
         user,
         chat,
@@ -375,12 +381,48 @@ async fn send_message(
         sensitive: body.sensitive,
     };
     tokio::spawn(engine.reply(ask, tx, busy));
-    let stream = ReceiverStream::new(rx).map(|event| {
+    Ok(events(rx))
+}
+
+fn events(
+    rx: mpsc::UnboundedReceiver<crate::chat::Event>,
+) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
+    let stream = UnboundedReceiverStream::new(rx).map(|event| {
         Ok(sse::Event::default()
             .event(event.name())
             .data(event.data().to_string()))
     });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// The reply being written in this chat, from its start; 204 when there is none,
+/// so the page reads the saved chat instead.
+async fn follow_reply(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let engine = place(&engine, &id)?;
+    db::get_chat(&engine.pool, &user, &id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(match engine.live.follow(&id) {
+        Some(rx) => events(rx).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
+async fn stop_reply(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let engine = place(&engine, &id)?;
+    db::get_chat(&engine.pool, &user, &id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    engine.live.stop(&id);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

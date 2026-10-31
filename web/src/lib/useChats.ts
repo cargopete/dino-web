@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, sendMessage } from "./api";
+import { ApiError, api, followReply, sendMessage } from "./api";
 import { useI18n } from "./i18n";
 import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from "./sensitive";
 import { applyEvent, fromMessage, settle, withInterruption, type Turn } from "./thread";
@@ -22,6 +22,19 @@ const readHash = () => (typeof window === "undefined" ? null : window.location.h
 function setHash(id: string | null) {
   const url = id ? `#${id}` : window.location.pathname + window.location.search;
   if (url !== window.location.hash) window.history.pushState(null, "", url);
+}
+
+// A hidden page cannot hold a connection open on iOS, so it waits to be seen.
+function whenVisible(): Promise<void> {
+  if (document.visibilityState === "visible") return Promise.resolve();
+  return new Promise((resolve) => {
+    const on = () => {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", on);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", on);
+  });
 }
 
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -66,10 +79,82 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       const chat = await api.getChat(id);
       const turns = withInterruption(chat.messages.map(fromMessage), !!chat.answering, `x-${id}`);
       setThreads((all) => ({ ...all, [id]: { turns } }));
+      return !!chat.answering;
     } catch (e) {
       setThreads((all) => ({ ...all, [id]: { turns: [], error: (e as Error).message } }));
+      return false;
     }
   }, []);
+
+  // Follows a reply the server is still writing, from its start. The server
+  // finishes a reply whether or not anyone is listening, so a dropped
+  // connection (a locked phone, Safari in the background) only means
+  // following it again once the page is back.
+  const follow = useCallback(
+    async (chatId: string, replyKey: string, ctl: AbortController) => {
+      for (let attempt = 0; attempt < 40 && !ctl.signal.aborted; attempt++) {
+        await whenVisible();
+        let fresh = true;
+        let ended = false;
+        try {
+          for await (const ev of followReply(chatId, ctl.signal)) {
+            if (fresh) {
+              fresh = false;
+              patchTurn(chatId, replyKey, (t) => ({ ...t, parts: [], sources: [], error: undefined, streaming: true }));
+            }
+            if (ev.event === "user") continue;
+            if (ev.event === "memory") onMemory?.(ev.data.memory);
+            if (ev.event === "title") touch(chatId, { title: ev.data.title });
+            else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
+            if (ev.event === "done" || ev.event === "error") ended = true;
+            patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
+          }
+          if (fresh) {
+            // Finished while nobody was following: the saved chat has it.
+            await load(chatId);
+            return;
+          }
+          if (ended) return;
+        } catch {
+          if (ctl.signal.aborted) return;
+        }
+        await new Promise((r) => setTimeout(r, Math.min(1000 * 2 ** attempt, 8000)));
+      }
+    },
+    [patchTurn, touch, load, onMemory],
+  );
+
+  const resume = useCallback(
+    async (chatId: string) => {
+      if (controllers.current.has(chatId)) return;
+      const replyKey = `a-live-${chatId}`;
+      setThreads((all) => {
+        const th = all[chatId];
+        if (!th) return all;
+        const turns = th.turns.filter((t) => !t.interrupted && t.key !== replyKey);
+        return { ...all, [chatId]: { ...th, turns: [...turns, { key: replyKey, role: "assistant", parts: [], sources: [], streaming: true }] } };
+      });
+      const ctl = new AbortController();
+      controllers.current.set(chatId, ctl);
+      setStreaming((s) => ({ ...s, [chatId]: true }));
+      try {
+        await follow(chatId, replyKey, ctl);
+      } finally {
+        if (ctl.signal.aborted) patchTurn(chatId, replyKey, (t) => ({ ...settle(t), stopped: true }));
+        controllers.current.delete(chatId);
+        setStreaming((s) => without(s, chatId));
+        onSettled?.();
+      }
+    },
+    [follow, patchTurn, onSettled],
+  );
+
+  const open_ = useCallback(
+    async (id: string) => {
+      if (await load(id)) void resume(id);
+    },
+    [load, resume],
+  );
 
   // A ghost chat is deleted once left, and never put in the address, so back
   // and forward cannot lead to one that has gone.
@@ -91,9 +176,9 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       open(id);
       setModeNext("kept");
       if (push) setHash(id);
-      if (id && !controllers.current.has(id)) void load(id);
+      if (id && !controllers.current.has(id)) void open_(id);
     },
-    [open, load],
+    [open, open_],
   );
 
   const modeOf = useCallback(
@@ -187,7 +272,9 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         const outgoing = masker
           ? { content: sent, model, sensitive: true, texts }
           : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id) };
+        let finished = false;
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
+          if (ev.event === "done" || ev.event === "error") finished = true;
           if (ev.event === "user") {
             // The server saw only stand-ins and no files; the turn keeps what was typed.
             if (masker) continue;
@@ -200,9 +287,17 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
           else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
           patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
         }
-        patchTurn(chatId, replyKey, (t) => (t.streaming ? { ...settle(t), error: t.error ?? strings.connectionClosed } : t));
+        // The stream ended without the reply finishing: follow it where it went on.
+        if (!finished) await follow(chatId, replyKey, ctl);
       } catch (e) {
         const aborted = ctl.signal.aborted;
+        // The question reached the server before the connection went, so the
+        // reply is being written; anything refused up front is an ApiError.
+        if (!aborted && !(e instanceof ApiError)) {
+          await follow(chatId, replyKey, ctl);
+          if (ctl.signal.aborted) patchTurn(chatId, replyKey, (t) => ({ ...settle(t), stopped: true }));
+          return;
+        }
         const limited = e instanceof ApiError && e.status === 429;
         // onSettled refreshes `me`, which takes the gate back to the consent screen.
         const consent = e instanceof ApiError && e.code === "consent_required";
@@ -228,11 +323,14 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         onSettled?.();
       }
     },
-    [activeId, modeNext, open, patchTurn, touch, lang, t, onSettled, limit, onMemory],
+    [activeId, modeNext, open, patchTurn, touch, lang, t, onSettled, limit, onMemory, follow],
   );
 
+  // A dropped connection no longer stops a reply, so Stop says so in words.
   const stop = useCallback(() => {
-    if (activeId) controllers.current.get(activeId)?.abort();
+    if (!activeId) return;
+    controllers.current.get(activeId)?.abort();
+    void api.stopReply(activeId).catch(() => {});
   }, [activeId]);
 
   const rename = useCallback(

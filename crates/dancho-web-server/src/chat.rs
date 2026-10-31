@@ -89,6 +89,7 @@ pub struct Engine {
     pub extractor: Option<Arc<crate::docs::Extractor>>,
     pub daily_images: u32,
     busy: Arc<Mutex<HashSet<String>>>,
+    pub live: Arc<crate::live::Live>,
     draining: Arc<AtomicBool>,
     alerter: Option<Arc<crate::alert::Alerter>>,
 }
@@ -302,6 +303,7 @@ impl Engine {
             extractor: None,
             daily_images: u32::MAX,
             busy: Arc::default(),
+            live: Arc::default(),
             draining: Arc::default(),
             alerter: None,
         }
