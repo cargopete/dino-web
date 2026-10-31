@@ -887,6 +887,9 @@ impl Engine {
         tx: &mpsc::Sender<Event>,
         draft: &mut Draft,
     ) -> Ending {
+        // What the model says before it searches is its plan, not the answer, so it
+        // is shown while it works but not kept, unless the answer turns out empty.
+        let mut narration = String::new();
         for round in 0..=MAX_TOOL_ROUNDS {
             let mut stream = match session.next(input).await {
                 Ok(stream) => stream,
@@ -894,6 +897,7 @@ impl Engine {
             };
             let mut calls: Vec<ToolCall> = Vec::new();
             let mut stop = None;
+            let round_start = draft.text.len();
             // Text from before a tool call and the answer after it are separate paragraphs.
             let mut needs_break = !draft.text.is_empty();
             while let Some(event) = stream.next().await {
@@ -940,10 +944,25 @@ impl Engine {
                 }
             }
             if calls.is_empty() {
+                if draft.text.trim().is_empty() {
+                    draft.text = std::mem::take(&mut narration);
+                }
                 return match stop {
                     Some(StopReason::Refusal) => Ending::Failed("the model refused".into()),
                     _ => Ending::Finished,
                 };
+            }
+            if calls
+                .iter()
+                .all(|c| matches!(c.name.as_str(), tools::SEARCH | tools::FETCH))
+            {
+                let said = draft.text.split_off(round_start);
+                if !said.trim().is_empty() {
+                    draft
+                        .recorder
+                        .note(format!("dropped text written before a search: {said}"));
+                    narration = said;
+                }
             }
             if round == MAX_TOOL_ROUNDS {
                 return Ending::Failed(format!("stopped after {MAX_TOOL_ROUNDS} rounds of tools"));
