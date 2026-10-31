@@ -1556,13 +1556,9 @@ async fn sonnet_answers_when_qwen_cannot() {
 }
 
 #[tokio::test]
-async fn qwen_then_sonnet_answer_when_kimi_cannot() {
+async fn sonnet_answers_when_kimi_cannot() {
     let factory = Arc::new(Factory {
-        scripts: Mutex::new(VecDeque::from([
-            vec![],
-            vec![],
-            vec![saying("From Claude.")],
-        ])),
+        scripts: Mutex::new(VecDeque::from([vec![], vec![saying("From Claude.")]])),
         inputs: Arc::default(),
         restored: Arc::default(),
         tools_offered: Mutex::default(),
@@ -1594,9 +1590,7 @@ async fn qwen_then_sonnet_answer_when_kimi_cannot() {
     assert_eq!(*factory.models.lock().unwrap(), ["claude-sonnet-5.5"]);
 
     let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
-    for failed in ["kimi-k3.1-pro failed", "qwen3.7-plus failed"] {
-        assert!(body.contains(failed), "{failed}: {body}");
-    }
+    assert!(body.contains("kimi-k3.1-pro failed"), "{body}");
 }
 
 #[tokio::test]
@@ -1619,9 +1613,9 @@ async fn running_dry_everywhere_warns_and_posts_once() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, hook).await.unwrap() });
 
-    // Kimi, Qwen and Sonnet all refuse, twice over.
+    // Kimi and Sonnet both refuse, twice over.
     let factory = Arc::new(Factory {
-        scripts: Mutex::new(VecDeque::from(vec![vec![]; 6])),
+        scripts: Mutex::new(VecDeque::from(vec![vec![]; 4])),
         inputs: Arc::default(),
         restored: Arc::default(),
         tools_offered: Mutex::default(),
@@ -1659,7 +1653,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
     let posts = posts.lock().unwrap();
     assert_eq!(posts.len(), 1, "one post per hour, not per question");
     let text = posts[0]["content"].as_str().unwrap();
-    for model in ["kimi-k3.1-pro", "qwen3.7-plus", "claude-sonnet-5.5"] {
+    for model in ["kimi-k3.1-pro", "claude-sonnet-5.5"] {
         assert!(text.contains(model), "{text}");
     }
 }
@@ -2631,6 +2625,15 @@ async fn stop_ends_a_silent_reply_and_frees_the_chat() {
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    // Stop only once the first word has streamed, so there is something to keep.
+    let mut body = response.into_body();
+    let mut seen = String::new();
+    while !seen.contains("Thinking") {
+        let frame = body.frame().await.unwrap().unwrap();
+        if let Ok(data) = frame.into_data() {
+            seen.push_str(&String::from_utf8_lossy(&data));
+        }
+    }
 
     let started = std::time::Instant::now();
     let (status, _, _) = call(&app, "POST", &format!("/api/chats/{chat}/stop"), None, None).await;
