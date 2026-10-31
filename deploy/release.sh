@@ -18,7 +18,7 @@ git push -q origin main "v$version"
 commit=$(git rev-parse --short=7 HEAD)
 echo "releasing $version ($commit)"
 
-rsync -az --exclude target --exclude data --exclude ops --exclude web/node_modules \
+rsync -az --exclude .git --exclude target --exclude data --exclude ops --exclude web/node_modules \
     --exclude web/.next --exclude .venv ./ thinkpad:dancho-web/
 ssh thinkpad "cd ~/dancho-web && . ~/.cargo/env 2>/dev/null; DANCHO_WEB_COMMIT=$commit cargo build --release -q \
     && cp deploy/dancho-web.service ~/.config/systemd/user/ && systemctl --user daemon-reload \
