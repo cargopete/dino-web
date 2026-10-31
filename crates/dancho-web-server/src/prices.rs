@@ -30,7 +30,8 @@ const fn billed(input: f64, cached_input: f64, output: f64) -> Price {
 }
 
 const PRICES: [(&str, Price); 5] = [
-    ("kimi-k3.1-pro", billed(2.00, 0.20, 10.00)),
+    // Normal runs the highspeed variant, at twice the standard rates.
+    ("kimi-k3.1-pro", billed(4.00, 0.20, 20.00)),
     ("claude-haiku-5.5", billed(0.10, 0.01, 0.50)),
     ("claude-sonnet-5.5", billed(2.00, 0.20, 10.00)),
     ("claude-opus-5.5", billed(4.00, 0.20, 20.00)),
@@ -82,8 +83,8 @@ mod tests {
             reasoning_tokens: 50_000,
         };
         let kimi = cost("kimi-k3.1-pro", &usage).unwrap();
-        // 0.4M at $2, 0.6M at $0.20, 0.1M at $10; reasoning is inside output.
-        assert!((kimi.usd - 1.92).abs() < 1e-9, "{}", kimi.usd);
+        // 0.4M at $4, 0.6M at $0.20, 0.1M at $20; reasoning is inside output.
+        assert!((kimi.usd - 3.72).abs() < 1e-9, "{}", kimi.usd);
         assert!(kimi.billed);
         assert!(!cost("qwen3.7-plus", &usage).unwrap().billed);
         assert_eq!(cost("", &usage), None);
