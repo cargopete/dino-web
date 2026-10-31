@@ -1951,13 +1951,18 @@ fn searching(id: &str) -> Vec<ModelEvent> {
     calling(id, "web_search", json!({ "query": "sofia weather" }))
 }
 
+/// The model saying `text` and then calling `then` in the same round.
+fn saying_then(text: &str, then: Vec<ModelEvent>) -> Vec<ModelEvent> {
+    let mut round = saying(text);
+    round.splice(1..1, then.into_iter().take(1));
+    round
+}
+
 #[tokio::test]
-async fn rounds_are_paragraphs_citations_link_and_suggestions_are_kept() {
+async fn narration_is_dropped_citations_link_and_suggestions_are_kept() {
     let endpoint = fake_serper(Arc::default(), Arc::default()).await;
-    let mut first = saying("Let me look");
-    first.splice(1..1, searching("s1").into_iter().take(1));
     let factory = scripted(vec![vec![
-        first,
+        saying_then("Ще разгледам новините от днес", searching("s1")),
         saying("Sunny [1].\n\n<suggestions>Tomorrow? | This week</suggestions>"),
     ]]);
     let pool = db::open(&temp_db()).await.unwrap();
@@ -1974,10 +1979,13 @@ async fn rounds_are_paragraphs_citations_link_and_suggestions_are_kept() {
     .await;
     let events = sse_events(&body);
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    assert_eq!(
-        done["content"],
-        "Let me look\n\nSunny [1](https://weather.example/sofia)."
-    );
+    let streamed: String = events
+        .iter()
+        .filter(|(n, _)| n == "text")
+        .map(|(_, d)| d["text"].as_str().unwrap())
+        .collect();
+    assert!(streamed.starts_with("Ще разгледам новините от днес"));
+    assert_eq!(done["content"], "Sunny [1](https://weather.example/sofia).");
     assert_eq!(done["suggestions"], json!(["Tomorrow?", "This week"]));
 
     let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
@@ -1988,6 +1996,49 @@ async fn rounds_are_paragraphs_citations_link_and_suggestions_are_kept() {
         json!(["Tomorrow?", "This week"])
     );
     assert_eq!(chat["messages"][0]["suggestions"], json!([]));
+}
+
+#[tokio::test]
+async fn text_before_other_tools_is_kept_and_narration_stands_in_for_no_answer() {
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let remembering = calling(
+        "m1",
+        "update_memory",
+        json!({ "memory": "Lives in Plovdiv." }),
+    );
+    let factory = scripted(vec![
+        vec![
+            saying_then("Plovdiv has two good markets.", remembering),
+            saying("I'll remember that."),
+        ],
+        vec![
+            saying_then("Searching for the forecast.", searching("s1")),
+            saying(" "),
+        ],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+
+    let mut replies = Vec::new();
+    for content in ["I live in Plovdiv", "Weather?"] {
+        let (_, body) = send(&app, "POST", &uri, Some(json!({ "content": content }))).await;
+        let done = sse_events(&body)
+            .into_iter()
+            .find(|(n, _)| n == "done")
+            .unwrap()
+            .1;
+        replies.push(done["content"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        replies,
+        [
+            "Plovdiv has two good markets.\n\nI'll remember that.",
+            "Searching for the forecast."
+        ]
+    );
 }
 
 #[tokio::test]
