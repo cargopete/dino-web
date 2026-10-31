@@ -19,6 +19,10 @@ mod trace;
 #[cfg(test)]
 mod tests;
 
+/// The release, bumped on every deploy, and the commit it was built from.
+pub const VERSION: &str = env!("DANCHO_WEB_VERSION");
+pub const COMMIT: &str = env!("DANCHO_WEB_COMMIT");
+
 use std::sync::Arc;
 
 use anyhow::Context;

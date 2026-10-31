@@ -45,6 +45,7 @@ export const api = {
     void fetch(`${BASE}/api/chats/${id}`, { method: "DELETE", credentials: "include", keepalive: true }).catch(() => {}),
   // Bounded, so an unreachable server shows a message instead of a blank page.
   me: () => call<Me>("/me", { signal: AbortSignal.timeout(8000) }),
+  health: () => call<{ version?: string; commit?: string }>("/health", { signal: AbortSignal.timeout(8000) }),
   logout: () => call<void>("/auth/logout", { method: "POST" }),
   login: (username: string, password: string) =>
     call<Me>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),

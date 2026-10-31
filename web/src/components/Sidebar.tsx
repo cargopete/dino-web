@@ -1,5 +1,6 @@
 "use client";
 
+import { Version } from "./Version";
 import Link from "next/link";
 import { useI18n } from "@/lib/i18n";
 import type { ChatSummary, Me } from "@/lib/types";
@@ -134,6 +135,7 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
           {t.deleteAccount}
         </button>
       </div>
+      <Version />
     </div>
   );
 }
