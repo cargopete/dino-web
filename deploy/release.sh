@@ -6,6 +6,9 @@ cd "$(dirname "$0")/.."
 [ "$(git branch --show-current)" = main ] || { echo "release from main" >&2; exit 1; }
 git diff --quiet && git diff --cached --quiet || { echo "commit or stash first" >&2; exit 1; }
 git pull -q --ff-only
+# An unlinked web/ makes `vercel deploy` create a new project instead.
+grep -q '"projectName":"dancho-web"' web/.vercel/project.json 2>/dev/null \
+    || { echo "link web/ first: cd web && vercel link --project dancho-web --scope nbgn" >&2; exit 1; }
 
 version=$(cat VERSION)
 if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
