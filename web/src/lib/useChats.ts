@@ -329,8 +329,9 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   // A dropped connection no longer stops a reply, so Stop says so in words.
   const stop = useCallback(() => {
     if (!activeId) return;
-    controllers.current.get(activeId)?.abort();
-    void api.stopReply(activeId).catch(() => {});
+    const ctl = controllers.current.get(activeId);
+    // The server answers once the reply has ended, so the chat is free to ask again.
+    void api.stopReply(activeId).catch(() => {}).finally(() => ctl?.abort());
   }, [activeId]);
 
   const rename = useCallback(

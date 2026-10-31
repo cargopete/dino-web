@@ -421,7 +421,16 @@ async fn stop_reply(
     db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    engine.live.stop(&id);
+    // Answer once the reply has saved what it kept, so the next question is not
+    // refused as the chat still answering.
+    if engine.live.stop(&id) {
+        for _ in 0..150 {
+            if !engine.is_answering(&id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
