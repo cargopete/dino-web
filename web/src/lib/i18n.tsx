@@ -78,7 +78,7 @@ const en = {
   privacy: "Privacy",
   consentLead: "Your conversations are kept.",
   consentBody:
-    "dancho stores your account and every conversation in full, including the searches it runs and the pages it reads, and any feedback you give. The operator reviews conversations to check that dancho behaves correctly and to improve it. To answer you, your messages are sent to Alibaba Cloud (Singapore), and search queries to Serper and Google. Your data is kept until you delete your account, which you can do at any time from the menu; that removes everything.",
+    "dancho stores your account and every conversation in full, including the searches it runs and the pages it reads, and any feedback you give. The operator reviews conversations to check that dancho behaves correctly and to improve it. To answer you, your messages and anything you attach are sent to the company running the level you pick: Moonshot AI (Singapore) for Normal, and Anthropic (USA) for Light and Ultra. When Normal's model is unavailable, Alibaba Cloud (Singapore) or Anthropic answers in its place. Search queries go to Serper and Google. Your data is kept until you delete your account, which you can do at any time from the menu; that removes everything.",
   contact: (email: string) => `Contact: ${email}`,
   accept: "Accept",
   decline: "Decline",
@@ -254,7 +254,7 @@ const bg: Strings = {
   privacy: "Поверителност",
   consentLead: "Разговорите ти се пазят.",
   consentBody:
-    "dancho съхранява профила ти и всеки разговор изцяло, включително търсенията, които прави, и страниците, които чете, както и оценките, които даваш. Операторът преглежда разговорите, за да провери дали dancho работи правилно и да го подобрява. За да ти отговори, съобщенията ти се изпращат до Alibaba Cloud (Сингапур), а търсенията до Serper и Google. Данните ти се пазят, докато не изтриеш профила си, което можеш да направиш по всяко време от менюто; това премахва всичко.",
+    "dancho съхранява профила ти и всеки разговор изцяло, включително търсенията, които прави, и страниците, които чете, както и оценките, които даваш. Операторът преглежда разговорите, за да провери дали dancho работи правилно и да го подобрява. За да ти отговори, съобщенията ти и всичко, което прикачиш, се изпращат до компанията зад избраното ниво: Moonshot AI (Сингапур) за „Нормален“ и Anthropic (САЩ) за „Лек“ и „Ултра“. Когато моделът на „Нормален“ не е достъпен, вместо него отговаря Alibaba Cloud (Сингапур) или Anthropic. Търсенията отиват до Serper и Google. Данните ти се пазят, докато не изтриеш профила си, което можеш да направиш по всяко време от менюто; това премахва всичко.",
   contact: (email: string) => `Контакт: ${email}`,
   accept: "Приемам",
   decline: "Отказвам",

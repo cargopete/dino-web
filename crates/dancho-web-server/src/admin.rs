@@ -91,7 +91,8 @@ struct AdminUser {
 
 async fn users(State(engine): State<Engine>, _: Admin) -> Result<Json<Vec<AdminUser>>, ApiError> {
     let rows = sqlx::query_as(
-        "SELECT u.id, u.username, u.created_at, u.last_seen_at, u.consent, u.consent_at, \
+        "SELECT u.id, u.username, u.created_at, u.last_seen_at, \
+         CASE WHEN u.consent_version = ? THEN u.consent END AS consent, u.consent_at, \
          (SELECT count(*) FROM chats c WHERE c.user_id = u.id) AS chats, \
          (SELECT count(*) FROM messages m JOIN chats c ON c.id = m.chat_id \
             WHERE c.user_id = u.id) AS messages, \
@@ -99,6 +100,7 @@ async fn users(State(engine): State<Engine>, _: Admin) -> Result<Json<Vec<AdminU
          (SELECT count(*) FROM feedback f WHERE f.user_id = u.id AND f.rating = -1) AS thumbs_down \
          FROM users u ORDER BY coalesce(u.last_seen_at, u.created_at) DESC",
     )
+    .bind(crate::auth::CONSENT_VERSION)
     .fetch_all(&engine.pool)
     .await
     .map_err(anyhow::Error::from)?;

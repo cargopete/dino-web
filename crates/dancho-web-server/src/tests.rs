@@ -902,7 +902,7 @@ async fn traces_feedback_admin_and_deleting_an_account() {
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
     let app = api::router(
-        Engine::new(pool, tools, factory)
+        Engine::new(pool.clone(), tools, factory)
             .with_auth(auth, 10)
             .with_admins(vec!["root".into()]),
     );
@@ -1023,6 +1023,23 @@ async fn traces_feedback_admin_and_deleting_an_account() {
     );
     assert_eq!(row["consent"], "accepted");
     assert!(row["last_seen_at"].is_string());
+    sqlx::query("UPDATE users SET consent_version = 'older' WHERE username = 'carol'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, _, body) = call(&app, "GET", "/api/admin/users", Some(&root), None).await;
+    let users: Value = serde_json::from_str(&body).unwrap();
+    let carol_row = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "carol")
+        .unwrap();
+    assert_eq!(
+        carol_row["consent"],
+        Value::Null,
+        "an older answer is shown as none"
+    );
 
     let (_, _, body) = call(
         &app,
