@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use reqwest::Url;
+use reqwest::redirect;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -9,6 +11,8 @@ const SERPER_URL: &str = "https://google.serper.dev/search";
 
 pub struct Serper {
     client: reqwest::Client,
+    /// Asks Google where a news result's redirect goes, without going there.
+    redirects: reqwest::Client,
     key: String,
     endpoint: String,
 }
@@ -30,8 +34,14 @@ impl Serper {
             .timeout(Duration::from_secs(15))
             .build()
             .expect("a client with only a timeout builds");
+        let redirects = reqwest::Client::builder()
+            .redirect(redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("a client with only a timeout builds");
         Self {
             client,
+            redirects,
             key,
             endpoint,
         }
@@ -82,8 +92,61 @@ impl Serper {
             .json()
             .await
             .map_err(|error| format!("search response was not understood: {error}"))?;
-        Ok(body.into())
+        let mut results = SearchResults::from(body);
+        results.organic = self.unwrap_redirects(results.organic).await;
+        Ok(results)
     }
+
+    /// Puts the article in place of each Google redirect, and drops the
+    /// redirects that will not say where they lead.
+    async fn unwrap_redirects(&self, hits: Vec<Source>) -> Vec<Source> {
+        let resolved = futures_util::future::join_all(hits.into_iter().map(|mut hit| async {
+            let Some(redirect) = Url::parse(&hit.url).ok().filter(is_google_redirect) else {
+                return Some(hit);
+            };
+            let target = match spelled_out(&redirect) {
+                Some(target) => target,
+                None => self.follow(redirect).await?,
+            };
+            hit.url = target.into();
+            Some(hit)
+        }))
+        .await;
+        resolved.into_iter().flatten().collect()
+    }
+
+    async fn follow(&self, redirect: Url) -> Option<Url> {
+        let response = self.redirects.get(redirect.clone()).send().await.ok()?;
+        if !response.status().is_redirection() {
+            return None;
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)?
+            .to_str()
+            .ok()?;
+        redirect.join(location).ok().filter(is_article)
+    }
+}
+
+/// Serper passes on some results, news mostly, as `google.com/goto?url=` or
+/// `/url?q=` links, which name Google rather than the source.
+fn is_google_redirect(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| host == "google.com" || host == "www.google.com")
+        && matches!(url.path(), "/goto" | "/url")
+}
+
+fn is_article(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && !is_google_redirect(url)
+}
+
+/// The target, when the redirect carries it as a plain URL and not a token.
+fn spelled_out(redirect: &Url) -> Option<Url> {
+    redirect
+        .query_pairs()
+        .filter(|(name, _)| name == "url" || name == "q")
+        .find_map(|(_, value)| Url::parse(&value).ok().filter(is_article))
 }
 
 #[derive(Deserialize)]
@@ -198,6 +261,64 @@ mod tests {
         assert!(text.contains("Knowledge panel: Everest: Earth's highest mountain"));
         assert!(text.contains("[4] A\nhttps://a.example/\nfirst"));
         assert!(text.contains("[5] B\nhttps://b.example/"));
+    }
+
+    #[tokio::test]
+    async fn google_redirects_become_the_article_or_go() {
+        let google = axum::Router::new().route(
+            "/goto",
+            axum::routing::get(
+                |axum::extract::Query(query): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| async move {
+                    match query["url"].as_str() {
+                        "CAESleads" => (
+                            axum::http::StatusCode::FOUND,
+                            [("location", "https://news.example/story")],
+                        ),
+                        _ => (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            [("location", "https://wrong.example/")],
+                        ),
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, google).await.unwrap() });
+        let serper = axum::Router::new().route(
+            "/search",
+            axum::routing::post(move || async move {
+                let goto = |token: &str| format!("http://www.google.com:{}/goto?url={token}", addr.port());
+                axum::Json(json!({ "organic": [
+                    { "title": "Plain", "link": "https://plain.example/" },
+                    { "title": "Spelled", "link": "https://www.google.com/url?q=https%3A%2F%2Fspelled.example%2Fa%3Fb%3D1&sa=U" },
+                    { "title": "Leads", "link": goto("CAESleads") },
+                    { "title": "Opaque", "link": goto("CAESopaque") }
+                ] }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/search", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, serper).await.unwrap() });
+
+        let mut search = Serper::with_endpoint("key".into(), endpoint);
+        search.redirects = reqwest::Client::builder()
+            .redirect(redirect::Policy::none())
+            .resolve("www.google.com", addr)
+            .build()
+            .unwrap();
+        let results = search.search("news", 4, None).await.unwrap();
+        let urls: Vec<&str> = results.organic.iter().map(|hit| hit.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://plain.example/",
+                "https://spelled.example/a?b=1",
+                "https://news.example/story"
+            ]
+        );
     }
 
     #[test]
