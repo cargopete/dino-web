@@ -99,11 +99,12 @@ pub fn is_offered(key: &str, normal: &str, claude: bool) -> bool {
     (claude || !is_claude(key)) && levels(normal).iter().any(|&(offered, _)| offered == key)
 }
 
-/// The model that takes over when `key` fails, if any.
+/// The model that takes over when `key` fails, if any. Sonnet backs up
+/// Normal; Qwen only when there is no Anthropic key.
 pub fn backup(key: &str, claude: bool) -> Option<&'static str> {
     match key {
+        KIMI | DEFAULT if claude => Some(BACKUP),
         KIMI => Some(DEFAULT),
-        DEFAULT if claude => Some(BACKUP),
         _ => None,
     }
 }
@@ -146,7 +147,9 @@ mod tests {
     }
 
     #[test]
-    fn kimi_is_normal_with_qwen_behind_it() {
+    fn kimi_is_normal_with_sonnet_behind_it() {
+        assert_eq!(backup(KIMI, true), Some(BACKUP));
+        assert_eq!(backup(BACKUP, true), None);
         let list = offered(KIMI, false);
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].key, list[0].level), (KIMI, Level::Normal));
