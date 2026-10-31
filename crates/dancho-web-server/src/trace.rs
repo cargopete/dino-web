@@ -55,6 +55,9 @@ pub struct Trace {
     /// What was changed in the text after the model finished, or failed to be.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// The server release that wrote the reply, as `0.0.4+1a2b3c4`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
     /// At the prices of the day the reply ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<crate::prices::Cost>,
@@ -82,6 +85,7 @@ impl Recorder {
                 reasoning: String::new(),
                 tools: Vec::new(),
                 notes: Vec::new(),
+                version: format!("{}+{}", crate::VERSION, crate::COMMIT),
                 cost: None,
             },
             started: Instant::now(),

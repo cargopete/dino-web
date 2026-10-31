@@ -2471,3 +2471,22 @@ async fn sensitive_messages_carry_browser_read_files_into_ghost_chats_only() {
         "Who paid IBAN_1?\n\n[File attached: statement.csv]\niban,from\nIBAN_1,EMAIL_1\n\n[End of statement.csv]"
     );
 }
+
+#[tokio::test]
+async fn health_names_the_release_and_commit() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let factory = Arc::new(Factory {
+        scripts: Mutex::default(),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let (_, _, body) = call(&app, "GET", "/api/health", None, None).await;
+    let health: Value = serde_json::from_str(&body).unwrap();
+    let release = std::fs::read_to_string("../../VERSION").unwrap();
+    assert_eq!(health["version"], release.trim());
+    assert!(!health["commit"].as_str().unwrap().is_empty());
+}

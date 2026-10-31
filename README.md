@@ -31,3 +31,12 @@ cargo clippy --all-targets -- -D warnings
 
 The reply path is tested through the router with a scripted model and a fake
 Serper, so the tests need no keys and no network.
+
+## Releasing
+
+`deploy/release.sh`, from a clean `main`, is the only deploy. It bumps
+`VERSION` (0.0.1, 0.0.2, ...), tags the commit `vX.Y.Z`, builds and restarts
+the API on the ThinkPad, deploys the web to Vercel, and checks that
+`/api/health` reports the new version. The sidebar footer shows the release
+and commit, and both halves when they differ; each reply's trace records the
+release that wrote it.

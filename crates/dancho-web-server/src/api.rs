@@ -107,7 +107,7 @@ impl From<anyhow::Error> for ApiError {
 type ApiResult<T> = Result<T, ApiError>;
 
 async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "ok": true }))
+    Json(json!({ "ok": true, "version": crate::VERSION, "commit": crate::COMMIT }))
 }
 
 async fn list_chats(
