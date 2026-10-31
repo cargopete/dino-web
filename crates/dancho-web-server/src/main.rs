@@ -2,6 +2,7 @@ mod admin;
 mod alert;
 mod api;
 mod auth;
+mod balance;
 mod chat;
 mod config;
 mod db;
@@ -9,6 +10,7 @@ mod docs;
 mod images;
 mod lang;
 mod models;
+mod prices;
 mod reply_text;
 mod tools;
 mod trace;
@@ -156,10 +158,7 @@ async fn main() -> anyhow::Result<()> {
         .with_files(files)
         .with_ghosts(ghosts, Some(ghost_files))
         .with_painter(painter, config.daily_images);
-    let engine = match config.alert_webhook.clone() {
-        Some(webhook) => engine.with_alerter(alert::Alerter::new(webhook)),
-        None => engine,
-    };
+    let engine = with_alerts(engine, &config);
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {
         engine.with_extractor(extractor)
@@ -208,6 +207,32 @@ async fn main() -> anyhow::Result<()> {
         () = deadline => tracing::warn!("stopped with replies still running"),
     }
     Ok(())
+}
+
+/// The outage alert, and the Moonshot balance with its low-balance warning.
+fn with_alerts(engine: Engine, config: &Config) -> Engine {
+    let engine = match config.alert_webhook.clone() {
+        Some(webhook) => engine.with_alerter(alert::Alerter::new(webhook)),
+        None => engine,
+    };
+    match config.moonshot_api_key.clone() {
+        Some(key) => {
+            let moonshot = Arc::new(balance::Moonshot::new(
+                key,
+                models::MOONSHOT_API_BASE.into(),
+            ));
+            if let Some(webhook) = config.alert_webhook.clone() {
+                let low = balance::LowBalance::new(
+                    moonshot.clone(),
+                    alert::Alerter::new(webhook),
+                    config.moonshot_low_balance,
+                );
+                tokio::spawn(low.watch());
+            }
+            engine.with_moonshot(moonshot)
+        }
+        None => engine,
+    }
 }
 
 /// Ghost chats die with the process, so files left from a previous run are orphans.

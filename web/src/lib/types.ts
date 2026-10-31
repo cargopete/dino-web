@@ -91,7 +91,9 @@ export type Trace = {
   duration_ms: number;
   ending: "finished" | "stopped" | "failed";
   error: string | null;
-  usage: { input_tokens: number; output_tokens: number; reasoning_tokens: number };
+  usage: { input_tokens: number; cached_input_tokens?: number; output_tokens: number; reasoning_tokens: number };
+  // Absent on replies traced before prices were recorded.
+  cost?: Cost;
   reasoning: string;
   tools: TraceTool[];
 };
@@ -101,11 +103,22 @@ export type AdminMessage = Message & { trace: Trace | null };
 
 export type AdminChat = { id: string; title: string; user: { id: string; username: string }; messages: AdminMessage[] };
 
-export type ModelUsage = { model: string; replies: number; input_tokens: number; output_tokens: number };
+// `billed` is false on the flat-rate Token Plan, where `usd` is only what the tokens would cost at list price.
+export type Cost = { usd: number; billed: boolean };
+
+export type ModelUsage = {
+  model: string;
+  replies: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  cost: Cost | null;
+};
 
 export type PlanUsage = {
   serper: { balance: number } | null;
-  qwen: { today: ModelUsage[]; month: ModelUsage[] };
+  moonshot: { balance: number | null } | null;
+  models: { today: ModelUsage[]; month: ModelUsage[] };
   images: { today: number; month: number };
   quota_exhausted: { at: string; error: string } | null;
   console_url: string;

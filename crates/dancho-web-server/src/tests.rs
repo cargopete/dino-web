@@ -1040,6 +1040,16 @@ async fn traces_feedback_admin_and_deleting_an_account() {
     assert_eq!(trace["reasoning"], "Weather is current, so search.");
     assert_eq!(trace["usage"]["input_tokens"], 300);
     assert_eq!(trace["usage"]["output_tokens"], 30);
+    // 300 in at $0.40 and 30 out at $1.60 a million, on the flat-rate plan.
+    let cost = trace["cost"]["usd"].as_f64().unwrap();
+    assert!((cost - 0.000_168).abs() < 1e-12, "{cost}");
+    assert_eq!(trace["cost"]["billed"], false);
+    let (_, _, body) = call(&app, "GET", "/api/admin/usage", Some(&root), None).await;
+    let usage: Value = serde_json::from_str(&body).unwrap();
+    let today = &usage["models"]["today"][0];
+    assert_eq!(today["model"], "qwen3.7-plus", "{usage}");
+    assert_eq!(today["cost"], trace["cost"]);
+    assert_eq!(usage["moonshot"], Value::Null);
     let tool = &trace["tools"][0];
     assert_eq!(tool["input"], json!({ "query": "sofia weather", "num": 3 }));
     assert_eq!(tool["ok"], true);
@@ -1506,6 +1516,9 @@ async fn running_dry_everywhere_warns_and_posts_once() {
         assert_eq!(error["code"], "allowance_spent", "{body}");
     }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (_, _, body) = call(&app, "GET", "/api/admin/usage", None, None).await;
+    let usage: Value = serde_json::from_str(&body).unwrap();
+    assert!(usage["quota_exhausted"]["error"].is_string(), "{usage}");
     let posts = posts.lock().unwrap();
     assert_eq!(posts.len(), 1, "one post per hour, not per question");
     let text = posts[0]["content"].as_str().unwrap();

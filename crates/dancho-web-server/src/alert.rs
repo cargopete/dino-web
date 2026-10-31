@@ -50,6 +50,11 @@ impl Alerter {
             }
             *last = Some(Instant::now());
         }
+        self.post(text);
+    }
+
+    /// Posts in the background, for a caller that keeps its own schedule.
+    pub fn post(&self, text: &str) {
         let request = self
             .client
             .post(&self.webhook)
@@ -61,8 +66,8 @@ impl Alerter {
                 .await
                 .and_then(reqwest::Response::error_for_status)
             {
-                Ok(_) => tracing::info!("sent the allowance alert"),
-                Err(error) => tracing::warn!("the allowance alert did not send: {error}"),
+                Ok(_) => tracing::info!("sent an alert"),
+                Err(error) => tracing::warn!("an alert did not send: {error}"),
             }
         });
     }
