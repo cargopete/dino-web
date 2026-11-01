@@ -29,7 +29,10 @@ the web; its numbered sources are listed in full, and citations like [3](url) po
 
 Judge as the person who asked would: is it correct, does it answer what was asked with the \
 figures they would want, is the language natural and correct (for Bulgarian: no Russian or \
-English words where Bulgarian has its own, no garbled phrases), are claims backed by the \
+English words where Bulgarian has its own, no garbled phrases; seen in production: Russian \
+word order such as "е ли безопасен" for "безопасен ли е", Russian forms such as "прясън" for \
+"пресен" or "мрачни петна" for "тъмни петна", clipped words such as "изразител" for \
+"изразителен", and words mixing Latin and Cyrillic such as "Данail"), are claims backed by the \
 listed sources where they should be, and is it a sensible length for a phone. A reply that \
 asks for details instead of trying a reasonable default is worse than one that tries and asks \
 after. Do not reward length for its own sake. You do not know which model wrote which reply, \

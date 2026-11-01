@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::db::Source;
+use crate::lang::Lang;
 
 const OPEN: &str = "<suggestions>";
 const CLOSE: &str = "</suggestions>";
@@ -79,14 +80,16 @@ fn link_line(line: &str, sources: &[Source], out: &mut String) {
     out.push_str(&line[copied..]);
 }
 
-/// Words a Bulgarian reply should not contain: any in a CJK script, and any
-/// that mixes Latin and Cyrillic letters, like "Изbral".
-pub fn foreign_words(text: &str) -> Vec<String> {
+/// Words a reply should not contain: any that mixes Latin and Cyrillic letters,
+/// like "Изbral", and in a Bulgarian reply any in a CJK script. An English reply
+/// may quote Japanese or Chinese on purpose.
+pub fn foreign_words(text: &str, lang: Lang) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for word in text.split(|c: char| !c.is_alphanumeric()) {
         let cjk = word.chars().any(is_cjk);
         let cyrillic = word.chars().any(is_cyrillic);
         let latin = word.chars().any(|c| c.is_ascii_alphabetic());
+        let cjk = cjk && lang == Lang::Bg;
         if (cjk || (cyrillic && latin)) && !found.iter().any(|f| f == word) {
             found.push(word.to_owned());
         }
@@ -168,9 +171,16 @@ mod tests {
     fn mixed_and_cjk_words_are_found_and_names_are_not() {
         let text =
             "Изbral съм дати.\nЗа да锁定 (заключиш) цените.\nWizz Air и Booking.com са добре.";
-        let words = foreign_words(text);
+        let words = foreign_words(text, Lang::Bg);
         assert_eq!(words, vec!["Изbral", "да锁定"]);
         assert_eq!(lines_with(text, &words).len(), 2);
-        assert!(foreign_words("Летище BGY, Terravision за €5.").is_empty());
+        assert!(foreign_words("Летище BGY, Terravision за €5.", Lang::Bg).is_empty());
+    }
+
+    #[test]
+    fn an_english_reply_flags_mixed_words_but_keeps_quoted_cjk() {
+        let text =
+            "Данчо is a diminutive of Данail (Daniel). In Japanese, danchō (団長) means leader.";
+        assert_eq!(foreign_words(text, Lang::En), vec!["Данail"]);
     }
 }

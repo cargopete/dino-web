@@ -51,9 +51,10 @@ const MAX_FETCHES: usize = 4;
 const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
 const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-const REPAIR_PROMPT: &str = "You correct lines of a Bulgarian answer that contain a word written in \
-     Latin or Chinese letters by mistake, such as \"Изbral\" for \"Избрал\" or \"锁定\" for \
-     \"запазиш\". Replace each such word with the correct Bulgarian word and change nothing else: \
+const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
+     wholly in the wrong letters by mistake, such as \"Изbral\" for \"Избрал\", \"Данail\" for \
+     \"Данаил\", or \"锁定\" for \"запазиш\" in Bulgarian. Replace each such word with the word it \
+     was meant to be, in the language of its line, and change nothing else: \
      keep names, brands, URLs, numbers and Markdown exactly. Reply with the corrected lines only, \
      one per line, in the same order, with no commentary.";
 
@@ -716,18 +717,24 @@ impl Engine {
         recorder: &mut Recorder,
     ) -> (String, Vec<String>) {
         let (text, suggestions) = reply_text::split_suggestions(text);
-        let text = if lang == Lang::Bg && finished {
-            self.repair_script(model, text, recorder).await
+        let text = if finished {
+            self.repair_script(model, text, lang, recorder).await
         } else {
             text
         };
         (reply_text::link_citations(&text, sources), suggestions)
     }
 
-    /// Rewrites the lines of a Bulgarian reply that hold words in another
-    /// script. Anything short of a clean, line-for-line answer leaves it as it was.
-    async fn repair_script(&self, model: &str, text: String, recorder: &mut Recorder) -> String {
-        let words = reply_text::foreign_words(&text);
+    /// Rewrites the lines of a reply that hold words in the wrong script.
+    /// Anything short of a clean, line-for-line answer leaves it as it was.
+    async fn repair_script(
+        &self,
+        model: &str,
+        text: String,
+        lang: Lang,
+        recorder: &mut Recorder,
+    ) -> String {
+        let words = reply_text::foreign_words(&text, lang);
         if words.is_empty() {
             return text;
         }
@@ -753,7 +760,7 @@ impl Engine {
         if fixed.len() != lines.len()
             || fixed
                 .iter()
-                .any(|l| !reply_text::foreign_words(l).is_empty())
+                .any(|l| !reply_text::foreign_words(l, lang).is_empty())
         {
             recorder.note(format!("script repair rejected for: {}", words.join(", ")));
             return text;
@@ -997,13 +1004,16 @@ impl Engine {
             if round == MAX_TOOL_ROUNDS {
                 return Ending::Failed(format!("stopped after {MAX_TOOL_ROUNDS} rounds of tools"));
             }
-            match self
+            let Some(results) = self
                 .run_tools(&calls, lang, tx, draft, round + 1 == MAX_TOOL_ROUNDS)
                 .await
-            {
-                Some(results) => input = TurnInput::ToolResults { results },
-                None => return Ending::Cancelled,
-            }
+            else {
+                return Ending::Cancelled;
+            };
+            input = TurnInput::ToolResults {
+                results,
+                note: None,
+            };
         }
         Ending::Finished
     }
@@ -1484,7 +1494,8 @@ fn system_prompt(lang: Lang, model: &str, memory: Option<&str>, sensitive: bool)
     }
     format!(
         "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions, \
-         set up by Petko for his family; if asked who made or created you, say so. This reply is \
+         set up by Petko for his family; if asked who made or created you, say so. Your name is \
+         the Bulgarian Данчо, a familiar form mostly of Йордан and less often of Данаил. This reply is \
          written by the model {model}; name it or its maker only if asked which model or company \
          is behind you. If asked how you compare with other assistants, say plainly what you are \
          and do not praise yourself or make claims about other products that you have not \

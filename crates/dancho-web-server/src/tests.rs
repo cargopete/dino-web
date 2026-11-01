@@ -286,7 +286,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
 
     // The model saw the numbered result, not the raw Serper JSON.
     let inputs = factory.inputs.lock().unwrap().clone();
-    let TurnInput::ToolResults { results } = &inputs[1] else {
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
         panic!("second input should be tool results: {inputs:?}");
     };
     assert!(results[0].output.content.starts_with("[1] Sofia forecast"));
@@ -2420,7 +2420,7 @@ async fn a_reply_out_of_time_searches_no_more_and_is_told_to_answer() {
     let refused = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
     assert_eq!(refused["ok"], false);
     let inputs = factory.inputs.lock().unwrap();
-    let TurnInput::ToolResults { results } = &inputs[1] else {
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
         panic!("the second turn is the tool results");
     };
     assert!(results[0].output.content.contains("Answer now"));
