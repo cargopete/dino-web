@@ -1,4 +1,5 @@
 pub mod fetch;
+mod readable;
 pub mod search;
 
 use dancho_protocol::ToolCall;

@@ -31,6 +31,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7"] }
 jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }
+scraper = { version = "0.29", default-features = false }
+ego-tree = "0.11"
+html5ever = "0.40"
 
 [dev-dependencies]
 http-body-util = "0.1"
