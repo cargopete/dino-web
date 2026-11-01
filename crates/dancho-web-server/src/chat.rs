@@ -1510,7 +1510,9 @@ fn system_prompt(lang: Lang, model: &str, memory: Option<&str>, sensitive: bool)
          support. A page you read has a number too: it is at the start of the page's text. \
          Never invent a source or a number.\n\n\
          If the person refers to something you cannot see in this conversation, say that you \
-         cannot see it and ask them to say it again; never guess what it was about.\n\n\
+         cannot see it and ask them to say it again; never guess what it was about. When a \
+         name they give looks like a misspelling of one in your recent replies, check those \
+         first and ask if unsure, before searching the web.\n\n\
          {}\n\n\
          People read this on a phone. Answer the question first, in a few short paragraphs \
          or a list; use at most one table unless asked for more, and few emoji or none. \
@@ -1575,6 +1577,15 @@ fn title_from(content: &str) -> String {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prices_lead_in_euro_only_in_bulgarian() {
+        let bg = system_prompt(Lang::Bg, "m", None, false);
+        let en = system_prompt(Lang::En, "m", None, false);
+        assert!(bg.contains("1 € = 1.95583 лв."));
+        assert!(!en.contains("1.95583"));
+        assert!(bg.contains("misspelling") && en.contains("misspelling"));
+    }
 
     #[test]
     fn titles_are_the_first_line_cut_at_a_word() {
