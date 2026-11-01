@@ -1113,6 +1113,238 @@ async fn traces_feedback_admin_and_deleting_an_account() {
     assert!(!body.contains("carol"));
 }
 
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_admin_resets_a_password_and_merges_two_accounts() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::default(),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory)
+            .with_auth(auth, 10)
+            .with_admins(vec!["root".into()]),
+    );
+    let mut sessions = Vec::new();
+    let mut ids = Vec::new();
+    for name in ["root", "vania", "vania05"] {
+        let (_, session, me) = account(&app, "register", name, &format!("{name} password")).await;
+        let session = session.unwrap();
+        call(
+            &app,
+            "POST",
+            "/api/consent",
+            Some(&session),
+            Some(json!({"accept": true})),
+        )
+        .await;
+        ids.push(me["id"].as_str().unwrap().to_owned());
+        sessions.push(session);
+    }
+    let [root, vania, vania05] = [&sessions[0], &sessions[1], &sessions[2]];
+    let (vania_id, vania05_id) = (&ids[1], &ids[2]);
+    let reset = |who: &str, user: &str, password: &str| {
+        let app = app.clone();
+        let (who, uri) = (who.to_owned(), format!("/api/admin/users/{user}/password"));
+        let body = json!({ "password": password });
+        async move { call(&app, "POST", &uri, Some(&who), Some(body)).await.0 }
+    };
+
+    // Only an admin resets, and a temporary password is a password like any other.
+    assert_eq!(
+        reset(vania, vania05_id, "taken over").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        reset(root, vania05_id, "short").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        reset(root, "nobody", "temporary one").await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        reset(root, vania05_id, "temporary one").await,
+        StatusCode::NO_CONTENT
+    );
+
+    // Every session ends, the old password stops working, and the new one
+    // signs in to an account that must choose its own before chatting.
+    let (status, _, _) = call(&app, "GET", "/api/me", Some(vania05), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = account(&app, "login", "vania05", "vania05 password").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, phone, me) = account(&app, "login", "vania05", "temporary one").await;
+    let (_, laptop, _) = account(&app, "login", "vania05", "temporary one").await;
+    let (phone, laptop) = (phone.unwrap(), laptop.unwrap());
+    assert_eq!(me["must_change_password"], true);
+    let (_, _, body) = call(&app, "POST", "/api/chats", Some(&phone), Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(&phone),
+        Some(json!({"content": "hello"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("password_change_required"), "{body}");
+
+    let change = |current: &str, password: &str| {
+        let app = app.clone();
+        let phone = phone.clone();
+        let body = json!({ "current": current, "password": password });
+        async move {
+            let (status, _, body) =
+                call(&app, "POST", "/api/auth/password", Some(&phone), Some(body)).await;
+            (
+                status,
+                serde_json::from_str::<Value>(&body).unwrap_or(Value::Null),
+            )
+        }
+    };
+    assert_eq!(
+        change("wrong one", "my own password").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, body) = change("temporary one", "temporary one").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("same_password"))
+    );
+    let (status, body) = change("temporary one", "my own password").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["must_change_password"], false);
+    let (status, _, _) = call(&app, "GET", "/api/me", Some(&phone), None).await;
+    assert_eq!(status, StatusCode::OK, "the session that changed it stays");
+    let (status, _, _) = call(&app, "GET", "/api/me", Some(&laptop), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the others end");
+    let (status, _, me) = account(&app, "login", "vania05", "my own password").await;
+    assert_eq!(
+        (status, me["must_change_password"].as_bool()),
+        (StatusCode::OK, Some(false))
+    );
+
+    // vania gets a chat with a message, feedback, a file, a memory and a day's count.
+    let (_, _, body) = call(&app, "POST", "/api/chats", Some(vania), Some(json!({}))).await;
+    let second = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for statement in [
+        format!(
+            "INSERT INTO messages (id, chat_id, role, content) VALUES ('m1', '{second}', 'assistant', 'sofas')"
+        ),
+        format!(
+            "INSERT INTO feedback (message_id, user_id, rating) VALUES ('m1', '{vania_id}', 1)"
+        ),
+        format!(
+            "INSERT INTO files (id, user_id, kind, media_type, bytes) VALUES ('f1', '{vania_id}', 'upload', 'image/png', 3)"
+        ),
+        format!("UPDATE users SET memory = 'Has a cat.' WHERE id = '{vania_id}'"),
+        format!("UPDATE users SET memory = 'Lives in Plovdiv.' WHERE id = '{vania05_id}'"),
+        format!(
+            "INSERT INTO usage (user_id, day, messages, images) VALUES ('{vania_id}', date('now'), 24, 1), ('{vania_id}', '2026-10-30', 2, 0), ('{vania05_id}', date('now'), 3, 0)"
+        ),
+    ] {
+        sqlx::query(&statement).execute(&pool).await.unwrap();
+    }
+    let merge = |who: &str, from: &str, into: &str| {
+        let app = app.clone();
+        let (who, uri) = (who.to_owned(), format!("/api/admin/users/{from}/merge"));
+        let body = json!({ "into": into });
+        async move {
+            let (status, _, body) = call(&app, "POST", &uri, Some(&who), Some(body)).await;
+            (
+                status,
+                serde_json::from_str::<Value>(&body).unwrap_or(Value::Null),
+            )
+        }
+    };
+    assert_eq!(
+        merge(vania, vania_id, vania05_id).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        merge(root, vania_id, vania_id).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        merge(root, vania_id, "nobody").await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, moved) = merge(root, vania_id, vania05_id).await;
+    assert_eq!(
+        (status, moved),
+        (StatusCode::OK, json!({"chats": 1, "files": 1}))
+    );
+
+    let (status, _, _) = call(&app, "GET", "/api/me", Some(vania), None).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the emptied account is gone"
+    );
+    let (_, _, body) = call(&app, "GET", "/api/admin/users", Some(root), None).await;
+    let users: Value = serde_json::from_str(&body).unwrap();
+    let names: Vec<&str> = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|user| user["username"].as_str())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(!names.contains(&"vania"), "{names:?}");
+    let (_, laptop, _) = account(&app, "login", "vania05", "my own password").await;
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{second}"),
+        laptop.as_deref(),
+        None,
+    )
+    .await;
+    let moved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(moved["messages"][0]["content"], "sofas");
+    assert_eq!(moved["messages"][0]["feedback"]["rating"], 1);
+    let row: (String, String, i64) = sqlx::query_as(&format!(
+        "SELECT u.memory, f.user_id, (SELECT sum(messages) FROM usage WHERE user_id = u.id) \
+         FROM users u, files f WHERE u.id = '{vania05_id}' AND f.id = 'f1'"
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "Lives in Plovdiv.\n\nHas a cat.".into(),
+            vania05_id.clone(),
+            29
+        )
+    );
+    let today: (i64, i64) = sqlx::query_as(&format!(
+        "SELECT messages, images FROM usage WHERE user_id = '{vania05_id}' AND day = date('now')"
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(today, (27, 1));
+}
+
 async fn upload_bytes(
     app: &Router,
     cookie: Option<&str>,

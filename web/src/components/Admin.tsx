@@ -22,6 +22,7 @@ export function Admin() {
   const [chats, setChats] = useState<AdminChatSummary[] | null>(null);
   const [chat, setChat] = useState<AdminChat | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [usage, setUsage] = useState<PlanUsage | string | null>(null);
 
   const fail = (e: unknown) => {
@@ -49,11 +50,24 @@ export function Admin() {
     setChat(null);
     setChats(null);
     setError(null);
+    setNotice(null);
     try {
       setChats(await api.admin.chats(u.id));
     } catch (e) {
       fail(e);
     }
+  };
+
+  const reloadUsers = async () => {
+    const fresh = await api.admin.users();
+    setUsers(fresh);
+    return fresh;
+  };
+
+  const merged = async (from: AdminUser, into: AdminUser, moved: { chats: number; files: number }) => {
+    const fresh = await reloadUsers();
+    await openUser(fresh.find((u) => u.id === into.id) ?? into);
+    setNotice(`Merged ${from.username} into ${into.username}: ${moved.chats} chats and ${moved.files} files moved, ${from.username} deleted.`);
   };
 
   const openChat = async (id: string) => {
@@ -119,10 +133,28 @@ export function Admin() {
             {error}
           </p>
         )}
+        {notice && (
+          <p role="status" className="mb-6 rounded-[10px] border border-line bg-elev px-3.5 py-2.5 text-sm">
+            {notice}
+          </p>
+        )}
         {chat ? (
           <Transcript chat={chat} />
         ) : user ? (
-          chats ? <Chats chats={chats} onOpen={openChat} /> : <p className="text-muted">Loading...</p>
+          <>
+            <AccountActions
+              key={user.id}
+              user={user}
+              users={users}
+              onReset={async () => {
+                const fresh = await reloadUsers();
+                setUser(fresh.find((u) => u.id === user.id) ?? user);
+              }}
+              onMerged={merged}
+              onError={fail}
+            />
+            {chats ? <Chats chats={chats} onOpen={openChat} /> : <p className="text-muted">Loading...</p>}
+          </>
         ) : (
           <Users users={users} onOpen={openUser} />
         )}
@@ -295,6 +327,125 @@ function Users({ users, onOpen }: { users: AdminUser[]; onOpen: (u: AdminUser) =
         </tbody>
       </table>
     </div>
+  );
+}
+
+// Both are for someone locked out of an account: a temporary password to get
+// back in, or folding the account they made instead into the old one.
+function AccountActions({
+  user,
+  users,
+  onReset,
+  onMerged,
+  onError,
+}: {
+  user: AdminUser;
+  users: AdminUser[];
+  onReset: () => Promise<void>;
+  onMerged: (from: AdminUser, into: AdminUser, moved: { chats: number; files: number }) => Promise<void>;
+  onError: (e: unknown) => void;
+}) {
+  const [temporary, setTemporary] = useState("");
+  const [into, setInto] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
+  const others = users.filter((u) => u.id !== user.id && u.username);
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setDone(null);
+    try {
+      await action();
+    } catch (e) {
+      onError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reset = () => {
+    const message =
+      `Set a temporary password for ${user.username}? ` +
+      "They are signed out everywhere and must choose their own password when they next sign in.";
+    if (!window.confirm(message)) return;
+    void run(async () => {
+      await api.admin.resetPassword(user.id, temporary);
+      setTemporary("");
+      setDone(`Temporary password set. Tell ${user.username} what it is; they will be asked for a new one.`);
+      await onReset();
+    });
+  };
+
+  const merge = () => {
+    const target = others.find((u) => u.id === into);
+    if (!target) return;
+    const message =
+      `Move every chat, file, memory and usage count of ${user.username} into ${target.username}, ` +
+      `then delete ${user.username}? This cannot be undone.`;
+    if (!window.confirm(message)) return;
+    if (window.prompt(`Type ${user.username} to confirm.`)?.trim() !== user.username) return;
+    void run(async () => onMerged(user, target, await api.admin.merge(user.id, target.id)));
+  };
+
+  const field = "rounded-[8px] border border-line-hi bg-elev px-3 py-2 text-sm text-ink outline-none focus:border-accent";
+  const button =
+    "rounded-[8px] border border-line-hi px-3 py-2 text-sm font-medium text-ink transition hover:border-accent hover:text-accent disabled:opacity-60";
+  return (
+    <section className="mb-8 grid gap-6 rounded-[10px] border border-line px-4 py-4 lg:grid-cols-2" aria-label="Account">
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          reset();
+        }}
+      >
+        <p className="label text-muted">
+          Reset password{user.must_change_password && <span className="text-warn"> · temporary password not yet changed</span>}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <input
+            className={`${field} min-w-0 flex-1`}
+            type="text"
+            value={temporary}
+            onChange={(e) => setTemporary(e.target.value)}
+            placeholder="Temporary password, 8 or more characters"
+            autoComplete="off"
+            minLength={8}
+            required
+          />
+          <button type="submit" disabled={busy} className={button}>
+            Set temporary password
+          </button>
+        </div>
+      </form>
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          merge();
+        }}
+      >
+        <p className="label text-muted">Merge {user.username} into another account</p>
+        <div className="flex flex-wrap gap-2">
+          <select className={`${field} min-w-0 flex-1`} value={into} onChange={(e) => setInto(e.target.value)} required>
+            <option value="">Choose the account to keep</option>
+            {others.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.username} ({u.chats} chats, last seen {when(u.last_seen_at)})
+              </option>
+            ))}
+          </select>
+          <button type="submit" disabled={busy || !into} className={`${button} hover:border-rust hover:text-rust`}>
+            Merge and delete {user.username}
+          </button>
+        </div>
+      </form>
+      {done && (
+        <p role="status" className="text-sm text-ok lg:col-span-2">
+          {done}
+        </p>
+      )}
+    </section>
   );
 }
 

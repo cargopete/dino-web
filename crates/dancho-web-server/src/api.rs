@@ -352,6 +352,13 @@ async fn send_message(
             "accept the privacy notice first",
         ));
     }
+    if auth::must_change_password(&accounts, &user).await? {
+        return Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "password_change_required",
+            "choose a new password first",
+        ));
+    }
     let busy = claim(&engine, &chat.id)?;
     if !auth::take_message(&engine.accounts, &user, engine.daily_limit).await? {
         return Err(ApiError::coded(

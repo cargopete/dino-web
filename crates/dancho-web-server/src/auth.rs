@@ -48,6 +48,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
+        .route("/api/auth/password", post(change_password))
         .route("/api/me", get(me).delete(delete_account))
         .route("/api/consent", post(consent))
 }
@@ -74,6 +75,20 @@ async fn current_consent(engine: &Engine, user: &str) -> anyhow::Result<Option<S
     Ok(row.and_then(|(consent, version)| {
         consent.filter(|_| version.as_deref() == Some(CONSENT_VERSION))
     }))
+}
+
+/// Whether the admin set this person's password and they have yet to choose their own.
+pub async fn must_change_password(engine: &Engine, user: &str) -> anyhow::Result<bool> {
+    if matches!(*engine.auth, Auth::Dev) {
+        return Ok(false);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT must_change_password FROM users WHERE id = ?")
+            .bind(user)
+            .fetch_optional(&engine.pool)
+            .await?
+            .unwrap_or(false),
+    )
 }
 
 /// Who is asking: the signed-in user, or the local user in development.
@@ -161,13 +176,13 @@ pub async fn take_message(pool: &SqlitePool, user: &str, limit: u32) -> anyhow::
 }
 
 async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiError> {
-    let row: Option<(String, Option<String>)> =
-        sqlx::query_as("SELECT name, username FROM users WHERE id = ?")
+    let row: Option<(String, Option<String>, bool)> =
+        sqlx::query_as("SELECT name, username, must_change_password FROM users WHERE id = ?")
             .bind(user)
             .fetch_optional(&engine.pool)
             .await
             .map_err(anyhow::Error::from)?;
-    let (name, username) = row.ok_or_else(ApiError::unauthorized)?;
+    let (name, username, must_change_password) = row.ok_or_else(ApiError::unauthorized)?;
     let consent = if matches!(*engine.auth, Auth::Dev) {
         Some("accepted".to_owned())
     } else {
@@ -188,6 +203,7 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
         "name": name,
         "username": username,
         "consent": consent,
+        "must_change_password": must_change_password && !matches!(*engine.auth, Auth::Dev),
         "admin": admin,
         "usage": {
             "used": today,
@@ -255,6 +271,18 @@ fn normalise_username(raw: &str) -> Result<String, ApiError> {
     }
 }
 
+fn check_length(password: &str) -> Result<(), ApiError> {
+    if (MIN_PASSWORD..=MAX_PASSWORD).contains(&password.chars().count()) {
+        Ok(())
+    } else {
+        Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "weak_password",
+            format!("a password is {MIN_PASSWORD} to {MAX_PASSWORD} characters"),
+        ))
+    }
+}
+
 async fn register(
     State(engine): State<Engine>,
     headers: HeaderMap,
@@ -277,14 +305,7 @@ async fn register(
         ));
     }
     let username = normalise_username(&body.username)?;
-    let length = body.password.chars().count();
-    if !(MIN_PASSWORD..=MAX_PASSWORD).contains(&length) {
-        return Err(ApiError::coded(
-            StatusCode::BAD_REQUEST,
-            "weak_password",
-            format!("a password is {MIN_PASSWORD} to {MAX_PASSWORD} characters"),
-        ));
-    }
+    check_length(&body.password)?;
     let password_hash = hash_password(body.password).await?;
     let created = sqlx::query(
         "INSERT INTO users (id, name, username, password_hash) VALUES (?, ?, ?, ?) \
@@ -375,6 +396,98 @@ async fn logout(State(engine): State<Engine>, headers: HeaderMap) -> Result<Resp
     }
     let cleared = set_cookie(settings, "", 0);
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cleared)]).into_response())
+}
+
+#[derive(Deserialize)]
+struct PasswordChange {
+    current: String,
+    password: String,
+}
+
+/// The person's own new password. Their other sessions end, since one of them
+/// may be the reason for the change.
+async fn change_password(
+    State(engine): State<Engine>,
+    headers: HeaderMap,
+    CurrentUser(user): CurrentUser,
+    Json(body): Json<PasswordChange>,
+) -> Result<Response, ApiError> {
+    password_auth(&engine)?;
+    if !engine
+        .limiter
+        .allow("password", &client(&headers), 10, Duration::from_mins(15))
+    {
+        return Err(ApiError::rate_limited());
+    }
+    let stored: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
+        .bind(&user)
+        .fetch_optional(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?
+        .flatten();
+    let stored = stored.unwrap_or_else(|| DUMMY_HASH.into());
+    if !verify_password(body.current.clone(), stored).await? {
+        return Err(ApiError::coded(
+            StatusCode::UNAUTHORIZED,
+            "bad_credentials",
+            "the current password is wrong",
+        ));
+    }
+    check_length(&body.password)?;
+    if body.password == body.current {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "same_password",
+            "the new password must differ from the current one",
+        ));
+    }
+    let password_hash = hash_password(body.password).await?;
+    sqlx::query("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?")
+        .bind(password_hash)
+        .bind(&user)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let current = cookie(&headers, SESSION_COOKIE).map(|token| hash(&token));
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?")
+        .bind(&user)
+        .bind(current)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    tracing::info!(user = %user, "password changed");
+    Ok(Json(me_json(&engine, &user).await?).into_response())
+}
+
+/// The admin's reset: a temporary password the person must replace when they
+/// next sign in, and every session of theirs ended.
+pub async fn set_temporary_password(
+    engine: &Engine,
+    user: &str,
+    password: String,
+) -> Result<(), ApiError> {
+    password_auth(engine)?;
+    check_length(&password)?;
+    let password_hash = hash_password(password).await?;
+    let done = sqlx::query(
+        "UPDATE users SET password_hash = ?, must_change_password = 1 \
+         WHERE id = ? AND username IS NOT NULL",
+    )
+    .bind(password_hash)
+    .bind(user)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if done.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such account"));
+    }
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+        .bind(user)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    tracing::info!(user = %user, "temporary password set");
+    Ok(())
 }
 
 #[derive(Deserialize)]
