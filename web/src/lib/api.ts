@@ -51,6 +51,8 @@ export const api = {
     call<Me>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   register: (username: string, password: string, code: string) =>
     call<Me>("/auth/register", { method: "POST", body: JSON.stringify({ username, password, code: code || undefined }) }),
+  changePassword: (current: string, password: string) =>
+    call<Me>("/auth/password", { method: "POST", body: JSON.stringify({ current, password }) }),
   consent: (accept: boolean) => call<Me>("/consent", { method: "POST", body: JSON.stringify({ accept }) }),
   deleteAccount: () => call<void>("/me", { method: "DELETE" }),
   feedback: (messageId: string, rating: Rating, comment?: string) =>
@@ -72,6 +74,10 @@ export const api = {
     users: () => call<AdminUser[]>("/admin/users"),
     chats: (userId: string) => call<AdminChatSummary[]>(`/admin/users/${userId}/chats`),
     chat: (id: string) => call<AdminChat>(`/admin/chats/${id}`),
+    resetPassword: (userId: string, password: string) =>
+      call<void>(`/admin/users/${userId}/password`, { method: "POST", body: JSON.stringify({ password }) }),
+    merge: (fromId: string, intoId: string) =>
+      call<{ chats: number; files: number }>(`/admin/users/${fromId}/merge`, { method: "POST", body: JSON.stringify({ into: intoId }) }),
     exportUrl: `${BASE}/api/admin/export`,
   },
 };

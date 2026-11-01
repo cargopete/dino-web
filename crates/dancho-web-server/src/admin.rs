@@ -13,6 +13,8 @@ use axum::http::request::Parts;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
+use axum::routing::post;
+use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 use sqlx::FromRow;
@@ -27,6 +29,8 @@ pub fn routes() -> Router<Engine> {
     Router::new()
         .route("/api/admin/users", get(users))
         .route("/api/admin/users/{id}/chats", get(user_chats))
+        .route("/api/admin/users/{id}/password", post(reset_password))
+        .route("/api/admin/users/{id}/merge", post(merge))
         .route("/api/admin/chats/{id}", get(chat))
         .route("/api/admin/export", get(export))
         .route("/api/admin/usage", get(usage))
@@ -83,6 +87,7 @@ struct AdminUser {
     last_seen_at: Option<String>,
     consent: Option<String>,
     consent_at: Option<String>,
+    must_change_password: bool,
     chats: i64,
     messages: i64,
     thumbs_up: i64,
@@ -93,6 +98,7 @@ async fn users(State(engine): State<Engine>, _: Admin) -> Result<Json<Vec<AdminU
     let rows = sqlx::query_as(
         "SELECT u.id, u.username, u.created_at, u.last_seen_at, \
          CASE WHEN u.consent_version = ? THEN u.consent END AS consent, u.consent_at, \
+         u.must_change_password, \
          (SELECT count(*) FROM chats c WHERE c.user_id = u.id) AS chats, \
          (SELECT count(*) FROM messages m JOIN chats c ON c.id = m.chat_id \
             WHERE c.user_id = u.id) AS messages, \
@@ -105,6 +111,111 @@ async fn users(State(engine): State<Engine>, _: Admin) -> Result<Json<Vec<AdminU
     .await
     .map_err(anyhow::Error::from)?;
     Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct NewPassword {
+    password: String,
+}
+
+async fn reset_password(
+    State(engine): State<Engine>,
+    _: Admin,
+    Path(user): Path<String>,
+    Json(body): Json<NewPassword>,
+) -> Result<StatusCode, ApiError> {
+    crate::auth::set_temporary_password(&engine, &user, body.password).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct MergeInto {
+    into: String,
+}
+
+/// Moves everything `from` has into `into`, then deletes `from`: for someone
+/// who made a second account because they could not get into the first.
+async fn merge(
+    State(engine): State<Engine>,
+    _: Admin,
+    Path(from): Path<String>,
+    Json(MergeInto { into }): Json<MergeInto>,
+) -> Result<Json<Value>, ApiError> {
+    if from == into {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "an account cannot be merged into itself",
+        ));
+    }
+    let moved = merge_accounts(&engine.pool, &from, &into)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such account"))?;
+    engine.forget_ghosts(&from).await?;
+    tracing::info!(from = %from, into = %into, chats = moved.0, files = moved.1, "accounts merged");
+    Ok(Json(json!({ "chats": moved.0, "files": moved.1 })))
+}
+
+/// Chats (and with them messages and traces), files, feedback, daily counts
+/// and the memory note, in one transaction. `None` if either account is missing.
+async fn merge_accounts(
+    pool: &sqlx::SqlitePool,
+    from: &str,
+    into: &str,
+) -> anyhow::Result<Option<(u64, u64)>> {
+    let mut tx = pool.begin().await?;
+    let memories: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, memory FROM users WHERE id IN (?, ?)")
+            .bind(from)
+            .bind(into)
+            .fetch_all(&mut *tx)
+            .await?;
+    let memory = |id: &str| {
+        memories
+            .iter()
+            .find(|(user, _)| user == id)
+            .map(|(_, memory)| memory.trim())
+    };
+    let (Some(kept), Some(moved)) = (memory(into), memory(from)) else {
+        return Ok(None);
+    };
+    let memory = [kept, moved]
+        .into_iter()
+        .filter(|note| !note.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    sqlx::query("UPDATE users SET memory = ? WHERE id = ?")
+        .bind(memory)
+        .bind(into)
+        .execute(&mut *tx)
+        .await?;
+    let move_rows = async |table: &str, tx: &mut sqlx::SqliteConnection| {
+        sqlx::query(&format!("UPDATE {table} SET user_id = ? WHERE user_id = ?"))
+            .bind(into)
+            .bind(from)
+            .execute(tx)
+            .await
+            .map(|done| done.rows_affected())
+    };
+    let chats = move_rows("chats", &mut tx).await?;
+    let files = move_rows("files", &mut tx).await?;
+    move_rows("feedback", &mut tx).await?;
+    sqlx::query(
+        "INSERT INTO usage (user_id, day, messages, images) \
+         SELECT ?, day, messages, images FROM usage WHERE user_id = ? \
+         ON CONFLICT (user_id, day) DO UPDATE SET \
+         messages = messages + excluded.messages, images = images + excluded.images",
+    )
+    .bind(into)
+    .bind(from)
+    .execute(&mut *tx)
+    .await?;
+    // Sessions and the old day counts go with the row.
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(from)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some((chats, files)))
 }
 
 #[derive(serde::Serialize, FromRow)]

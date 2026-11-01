@@ -54,6 +54,7 @@ export type Me = {
   username: string | null;
   usage: { used: number; limit: number };
   consent: Consent;
+  must_change_password: boolean;
   admin: boolean;
 };
 
@@ -66,6 +67,7 @@ export type AdminUser = {
   last_seen_at: string | null;
   consent: Consent;
   consent_at: string | null;
+  must_change_password: boolean;
   chats: number;
   messages: number;
   thumbs_up: number;

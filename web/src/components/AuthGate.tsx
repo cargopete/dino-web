@@ -38,6 +38,9 @@ export function AuthGate() {
   };
 
   if (state.kind === "loading") return <Loader />;
+  if (state.kind === "in" && state.me.must_change_password) {
+    return <NewPassword onChange={(me) => setState({ kind: "in", me })} />;
+  }
   if (state.kind === "in" && state.me.consent !== "accepted") {
     return <Consent me={state.me} onChange={(me) => setState({ kind: "in", me })} onDeleteAccount={deleteAccount} />;
   }
@@ -122,6 +125,83 @@ function Consent({ me, onChange, onDeleteAccount }: { me: Me; onChange: (me: Me)
           </button>
         )}
       </div>
+      {error && (
+        <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
+          {error}
+        </p>
+      )}
+    </Screen>
+  );
+}
+
+// After the admin reset the password: the person signed in with the temporary one.
+function NewPassword({ onChange }: { onChange: (me: Me) => void }) {
+  const { t } = useI18n();
+  const [current, setCurrent] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onChange(await api.changePassword(current, password));
+    } catch (e) {
+      if (e instanceof ApiError && e.code) setError(t.authErrors[e.code] ?? e.message);
+      else setError(e instanceof ApiError ? e.message : t.serverDown);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const field =
+    "w-full rounded-[8px] border border-line-hi bg-elev px-3.5 py-2.5 text-ink outline-none placeholder:text-faint focus:border-accent";
+
+  return (
+    <Screen>
+      <p className="kicker mb-3">{t.account}</p>
+      <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.newPasswordTitle}</h1>
+      <p className="mt-4 text-muted">{t.newPasswordBody}</p>
+      <form
+        className="mt-8 flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <label className="flex flex-col gap-1.5">
+          <span className="label text-muted">{t.currentPassword}</span>
+          <input
+            className={field}
+            type="password"
+            value={current}
+            onChange={(e) => setCurrent(e.target.value)}
+            autoComplete="current-password"
+            required
+          />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="label text-muted">{t.newPassword}</span>
+          <input
+            className={field}
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="new-password"
+            minLength={8}
+            required
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={busy}
+          className="mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60"
+        >
+          {t.savePassword}
+        </button>
+      </form>
       {error && (
         <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
           {error}
