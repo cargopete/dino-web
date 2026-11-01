@@ -15,10 +15,10 @@ use futures_util::StreamExt;
 use reqwest::Url;
 use reqwest::redirect;
 
+use super::readable;
+
 const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD: usize = 2 * 1024 * 1024;
-const MAX_TEXT: usize = 40 * 1024;
-const TEXT_WIDTH: usize = 120;
 
 pub struct Page {
     pub url: String,
@@ -63,7 +63,7 @@ pub async fn fetch(raw: &str) -> Result<Page, String> {
             .unwrap_or("text/html")
             .to_ascii_lowercase();
         let body = read_capped(response).await?;
-        return to_page(url.as_str(), &content_type, &body);
+        return to_page(&url, &content_type, &body);
     }
     Err(format!("more than {MAX_REDIRECTS} redirects"))
 }
@@ -108,13 +108,12 @@ async fn read_capped(response: reqwest::Response) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
-fn to_page(url: &str, content_type: &str, body: &[u8]) -> Result<Page, String> {
+fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
     let kind = content_type.split(';').next().unwrap_or_default().trim();
     let (title, text) = match kind {
         "text/html" | "application/xhtml+xml" => (
             html_title(body),
-            html2text::from_read(body, TEXT_WIDTH)
-                .map_err(|error| format!("the page could not be read as HTML: {error}"))?,
+            readable::readable(&String::from_utf8_lossy(body), url)?,
         ),
         _ if kind.starts_with("text/") || kind.ends_with("json") || kind.ends_with("xml") => {
             (None, String::from_utf8_lossy(body).into_owned())
@@ -122,22 +121,10 @@ fn to_page(url: &str, content_type: &str, body: &[u8]) -> Result<Page, String> {
         _ => return Err(format!("{kind} is not a text page")),
     };
     Ok(Page {
-        url: url.to_owned(),
+        url: url.to_string(),
         title,
-        text: cap(text),
+        text: readable::cap(text),
     })
-}
-
-fn cap(mut text: String) -> String {
-    if text.len() > MAX_TEXT {
-        let mut end = MAX_TEXT;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push_str("\n\n[page truncated]");
-    }
-    text
 }
 
 fn html_title(body: &[u8]) -> Option<String> {
@@ -238,19 +225,14 @@ mod tests {
     #[test]
     fn reads_html_title_and_refuses_binary() {
         let page = to_page(
-            "https://x.example/",
+            &Url::parse("https://x.example/").unwrap(),
             "text/html; charset=utf-8",
             b"<html><head><title>\n  Hello  world </title></head><body><p>Body text</p></body></html>",
         )
         .unwrap();
         assert_eq!(page.title.as_deref(), Some("Hello world"));
         assert!(page.text.contains("Body text"));
-        assert!(to_page("https://x.example/a.png", "image/png", b"\x89PNG").is_err());
-    }
-
-    #[test]
-    fn caps_long_text_on_a_char_boundary() {
-        let text = cap("é".repeat(MAX_TEXT));
-        assert!(text.ends_with("[page truncated]"));
+        let png = Url::parse("https://x.example/a.png").unwrap();
+        assert!(to_page(&png, "image/png", b"\x89PNG").is_err());
     }
 }
