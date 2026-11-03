@@ -199,7 +199,10 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                     new_sources.push(source.clone());
                     sources.len()
                 };
-                output.push(format!("[{number}] {}\n{text}", source.title));
+                output.push(format!(
+                    "[{number}] {}\n{}\n{text}",
+                    source.title, source.url
+                ));
             }
             Done {
                 output: ToolOutput::success(output.join("\n\n")),

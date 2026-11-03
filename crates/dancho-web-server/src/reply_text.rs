@@ -28,7 +28,9 @@ pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
 }
 
 /// Turns a bare `[3]` into `[3](url of source 3)`. Some models cite by number
-/// alone, which the browser cannot follow.
+/// alone, which the browser cannot follow, and some give a target that is none
+/// of the sources, such as `[3](contract.pdf)` or a made-up URL, which is
+/// pointed at source 3 too.
 pub fn link_citations(text: &str, sources: &[Source]) -> String {
     if sources.is_empty() {
         return text.to_owned();
@@ -63,21 +65,33 @@ fn link_line(line: &str, sources: &[Source], out: &mut String) {
             .count();
         let close = i + 1 + digits;
         let before = line[..i].chars().next_back();
-        let is_bare = (1..=3).contains(&digits)
+        let numbered = (1..=3).contains(&digits)
             && bytes.get(close) == Some(&b']')
-            && bytes.get(close + 1) != Some(&b'(')
             && !before.is_some_and(char::is_alphanumeric);
-        if is_bare {
+        // The end of what is replaced: the `]`, or the `)` of a target that is no source.
+        let end = if bytes.get(close + 1) == Some(&b'(') {
+            line[close + 2..]
+                .find(')')
+                .map(|at| close + 2 + at)
+                .filter(|&at| !is_source(&line[close + 2..at], sources))
+        } else {
+            Some(close)
+        };
+        if let (true, Some(end)) = (numbered, end) {
             let n: usize = line[i + 1..close].parse().unwrap_or(0);
             if let Some(source) = n.checked_sub(1).and_then(|k| sources.get(k)) {
                 out.push_str(&line[copied..i]);
                 let _ = write!(out, "[{n}]({})", source.url);
-                copied = close + 1;
+                copied = end + 1;
             }
         }
         i = close.max(i + 1);
     }
     out.push_str(&line[copied..]);
+}
+
+fn is_source(target: &str, sources: &[Source]) -> bool {
+    sources.iter().any(|s| s.url == target.trim())
 }
 
 /// Words a reply should not contain: any that mixes Latin and Cyrillic letters,
@@ -164,6 +178,13 @@ mod tests {
         assert_eq!(
             link_citations("Цена [1].", &sources),
             "Цена [1](https://a.example/)."
+        );
+        assert_eq!(
+            link_citations(
+                "Чл. 155 [1](kt.pdf, с. 69), [2](#), [1](https://kt.pdf#page=3), но [1](https://b.example/).",
+                &sources
+            ),
+            "Чл. 155 [1](https://a.example/), [2](https://b.example/), [1](https://a.example/), но [1](https://b.example/)."
         );
     }
 

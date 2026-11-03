@@ -1,5 +1,7 @@
 //! Projects: chats that share instructions and files. See RFC-0005.
 
+use std::fmt::Write as _;
+
 use axum::Json;
 use axum::Router;
 use axum::extract::Path;
@@ -19,6 +21,9 @@ use crate::chat::Engine;
 use crate::db;
 
 pub const SEARCH: &str = "search_project";
+pub const READ: &str = "read_project_file";
+/// What one read of a file returns: enough to write from, short of the whole book.
+pub const PART_CHARS: usize = 12_000;
 /// Up to this much text in all, the files go into the system prompt whole.
 pub const WHOLE_CHARS: i64 = 80_000;
 const MAX_FILES: i64 = 30;
@@ -268,23 +273,17 @@ async fn add_file(
         .await?
         .filter(|f| f.user_id == user && f.kind == "upload" && !f.media_type.starts_with("image/"))
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file"))?;
-    let (count, held): (i64, i64) = sqlx::query_as(
-        "SELECT count(*), coalesce(sum(length(text)), 0) FROM project_files WHERE project_id = ?",
-    )
-    .bind(&id)
-    .fetch_one(&engine.pool)
-    .await
-    .map_err(anyhow::Error::from)?;
-    if count >= MAX_FILES {
-        return Err(ApiError::coded(
-            StatusCode::BAD_REQUEST,
-            "too_many",
-            format!("a project holds at most {MAX_FILES} files"),
-        ));
-    }
-    let left = MAX_PROJECT_CHARS.saturating_sub(usize::try_from(held).unwrap_or(usize::MAX));
-    let (text, cut) = extractor
-        .text_up_to(&files.path(&body.file), &stored.media_type, left)
+    let left = {
+        let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+        room(&mut conn, &id).await?
+    };
+    // Raw text may be mostly padding, so it is read long and measured once tidied.
+    let (raw, cut) = extractor
+        .text_up_to(
+            &files.path(&body.file),
+            &stored.media_type,
+            left.saturating_mul(4),
+        )
         .await
         .map_err(|error| {
             ApiError::coded(
@@ -293,10 +292,9 @@ async fn add_file(
                 error.to_string(),
             )
         })?;
-    if cut {
-        return Err(too_long(format!(
-            "a project's files hold at most {MAX_PROJECT_CHARS} characters together"
-        )));
+    let text = tidy(&raw);
+    if cut || text.chars().count() > left {
+        return Err(full());
     }
     if text.trim().is_empty() {
         return Err(ApiError::coded(
@@ -310,31 +308,11 @@ async fn add_file(
         &stored.media_type,
     );
     let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
-    let added = sqlx::query(
-        "INSERT OR IGNORE INTO project_files (project_id, file_id, name, text) VALUES (?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(&body.file)
-    .bind(&name)
-    .bind(&text)
-    .execute(&mut *tx)
-    .await
-    .map_err(anyhow::Error::from)?;
-    if added.rows_affected() > 0 {
-        for (passage, page) in passages(&text) {
-            sqlx::query(
-                "INSERT INTO project_passages (text, project_id, file_id, page) VALUES (?, ?, ?, ?)",
-            )
-            .bind(passage)
-            .bind(&id)
-            .bind(&body.file)
-            .bind(page)
-            .execute(&mut *tx)
-            .await
-            .map_err(anyhow::Error::from)?;
-        }
-        touch(&mut tx, &id).await?;
+    // Again: another file may have been added while this one was read.
+    if text.chars().count() > room(&mut tx, &id).await? {
+        return Err(full());
     }
+    store(&mut tx, &id, &body.file, &name, &text).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok((
         StatusCode::CREATED,
@@ -346,6 +324,65 @@ async fn add_file(
             chars: i64::try_from(text.chars().count()).unwrap_or(i64::MAX),
         }),
     ))
+}
+
+/// The characters a project has left, or why it takes no more files.
+async fn room(conn: &mut sqlx::SqliteConnection, project: &str) -> ApiResult<usize> {
+    let (count, held): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), coalesce(sum(length(text)), 0) FROM project_files WHERE project_id = ?",
+    )
+    .bind(project)
+    .fetch_one(conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if count >= MAX_FILES {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "too_many",
+            format!("a project holds at most {MAX_FILES} files"),
+        ));
+    }
+    Ok(MAX_PROJECT_CHARS.saturating_sub(usize::try_from(held).unwrap_or(usize::MAX)))
+}
+
+fn full() -> ApiError {
+    too_long(format!(
+        "a project's files hold at most {MAX_PROJECT_CHARS} characters together"
+    ))
+}
+
+/// The file's text and its passages, unless it is in the project already.
+async fn store(
+    conn: &mut sqlx::SqliteConnection,
+    project: &str,
+    file: &str,
+    name: &str,
+    text: &str,
+) -> anyhow::Result<()> {
+    let added = sqlx::query(
+        "INSERT OR IGNORE INTO project_files (project_id, file_id, name, text) VALUES (?, ?, ?, ?)",
+    )
+    .bind(project)
+    .bind(file)
+    .bind(name)
+    .bind(text)
+    .execute(&mut *conn)
+    .await?;
+    if added.rows_affected() == 0 {
+        return Ok(());
+    }
+    for (passage, page) in passages(text) {
+        sqlx::query(
+            "INSERT INTO project_passages (text, project_id, file_id, page) VALUES (?, ?, ?, ?)",
+        )
+        .bind(passage)
+        .bind(project)
+        .bind(file)
+        .bind(page)
+        .execute(&mut *conn)
+        .await?;
+    }
+    touch(conn, project).await
 }
 
 async fn touch(conn: &mut sqlx::SqliteConnection, project: &str) -> anyhow::Result<()> {
@@ -388,7 +425,8 @@ async fn remove_file(
 pub struct Context {
     pub name: String,
     pub instructions: String,
-    pub files: Vec<String>,
+    /// Each file's name and length in characters.
+    pub files: Vec<(String, i64)>,
     /// Each file's name and text, when they are small enough to give whole.
     pub whole: Option<Vec<(String, String)>>,
 }
@@ -430,9 +468,89 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
     Ok(Some(Context {
         name,
         instructions,
-        files: files.into_iter().map(|f| f.0).collect(),
+        files,
         whole,
     }))
+}
+
+/// One part of a file, by number or by the page it holds, as `(label, text)`.
+pub async fn read(
+    pool: &SqlitePool,
+    project: &str,
+    name: &str,
+    part: Option<usize>,
+    page: Option<i64>,
+) -> Result<(String, String), String> {
+    let files: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, text FROM project_files WHERE project_id = ? ORDER BY added_at, name",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let wanted = name.trim().to_lowercase();
+    let found = files
+        .iter()
+        .find(|(n, _)| n.to_lowercase() == wanted)
+        .or_else(|| {
+            files
+                .iter()
+                .find(|(n, _)| n.to_lowercase().contains(&wanted) && !wanted.is_empty())
+        })
+        .or_else(|| (files.len() == 1).then(|| &files[0]));
+    let Some((name, text)) = found else {
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        return Err(format!(
+            "there is no file \"{name}\"; the project holds: {}",
+            names.join(", ")
+        ));
+    };
+    let parts = parts(text);
+    let index = match (page, part) {
+        (Some(page), _) => {
+            let marker = format!("[page {page}]");
+            parts
+                .iter()
+                .position(|p| p.lines().any(|l| l == marker))
+                .ok_or_else(|| format!("{name} has no page {page}"))?
+        }
+        (None, Some(part)) => part.saturating_sub(1),
+        (None, None) => 0,
+    };
+    let total = parts.len();
+    let Some(body) = parts.get(index) else {
+        return Err(format!("{name} has {total} parts"));
+    };
+    let n = index + 1;
+    let rest = if n < total {
+        format!(" Parts {} to {total} follow.", n + 1)
+    } else {
+        " This is the end of the file.".to_owned()
+    };
+    Ok((
+        format!("{name} {n}/{total}"),
+        format!("[{name}, part {n} of {total}.]\n{body}\n[End of part {n}.{rest}]"),
+    ))
+}
+
+/// The text cut at line ends into parts of about [`PART_CHARS`].
+fn parts(text: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for line in text.lines() {
+        for piece in line.chars().collect::<Vec<_>>().chunks(PART_CHARS) {
+            let piece: String = piece.iter().collect();
+            let last = out.last_mut().expect("never empty");
+            if !last.is_empty() && last.chars().count() + piece.chars().count() > PART_CHARS {
+                out.push(String::new());
+            }
+            let last = out.last_mut().expect("never empty");
+            if !last.is_empty() {
+                last.push('\n');
+            }
+            last.push_str(&piece);
+        }
+    }
+    out
 }
 
 /// A passage found in a project's files.
@@ -440,15 +558,23 @@ pub struct Found {
     pub file_id: String,
     pub name: String,
     pub page: Option<i64>,
+    /// Which passage of the project it is, for a file with no pages to cite.
+    pub number: i64,
+    /// The passage, and the start of the next one in its file.
     pub text: String,
 }
+
+/// How much of the following passage comes with a hit, as an article often
+/// runs on past the cut.
+const CONTINUATION_CHARS: usize = 600;
 
 pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Result<Vec<Found>> {
     let Some(matching) = match_query(query) else {
         return Ok(Vec::new());
     };
-    let rows: Vec<(String, String, Option<i64>, String)> = sqlx::query_as(
-        "SELECT project_passages.file_id, pf.name, project_passages.page, project_passages.text \
+    let rows: Vec<(i64, String, String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT project_passages.rowid, project_passages.file_id, pf.name, project_passages.page, \
+         project_passages.text \
          FROM project_passages JOIN project_files pf \
            ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
          WHERE project_passages MATCH ? AND project_passages.project_id = ? \
@@ -459,15 +585,50 @@ pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Re
     .bind(MAX_PASSAGES)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(file_id, name, page, text)| Found {
+    let mut found = Vec::with_capacity(rows.len());
+    for (number, file_id, name, page, mut text) in rows {
+        // Passages are written in order, so the next one has the next rowid.
+        let next: Option<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT text, page FROM project_passages WHERE rowid = ? AND project_id = ? AND file_id = ?",
+        )
+        .bind(number + 1)
+        .bind(project)
+        .bind(&file_id)
+        .fetch_optional(pool)
+        .await?;
+        if let Some((next, next_page)) = next {
+            text.push_str("\n[continues]\n");
+            if next_page != page
+                && let Some(n) = next_page
+            {
+                let _ = writeln!(text, "[page {n}]");
+            }
+            text.push_str(&head(&next, CONTINUATION_CHARS));
+        }
+        found.push(Found {
             file_id,
             name,
             page,
+            number,
             text,
-        })
-        .collect())
+        });
+    }
+    Ok(found)
+}
+
+/// The first lines of `text`, up to about `limit` characters.
+fn head(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        if !out.is_empty() && out.chars().count() + line.chars().count() > limit {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.extend(line.chars().take(limit));
+    }
+    out
 }
 
 const STOPWORDS: &[&str] = &[
@@ -528,6 +689,9 @@ fn match_query(query: &str) -> Option<String> {
         let term = if len >= 5 && !number {
             let stem: String = word.chars().take((len - 2).max(4)).collect();
             format!("\"{stem}\"*")
+        } else if len == 4 || (number && len > 1) {
+            // "наем" for "наемът", "2025" for "2025г".
+            format!("\"{word}\"*")
         } else {
             format!("\"{word}\"")
         };
@@ -574,6 +738,28 @@ fn passages(text: &str) -> Vec<(String, Option<i64>)> {
     out
 }
 
+/// Runs of spaces made one and blank lines at most one, as PDF text is often
+/// padded to its columns, which would count against every limit here.
+fn tidy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut blank = false;
+    for line in text.lines() {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            blank = !out.is_empty();
+            continue;
+        }
+        if blank {
+            out.push('\n');
+            blank = false;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
 fn marker(line: &str) -> Option<i64> {
     let inner = line.trim().strip_prefix('[')?.strip_suffix(']')?;
     let number = inner
@@ -609,17 +795,38 @@ mod tests {
     fn queries_match_bulgarian_words_by_their_stem() {
         assert_eq!(
             match_query("Какво пише в договора за наема?").as_deref(),
-            Some("\"пише\" OR \"догово\"* OR \"наем\"*")
+            Some("\"пише\"* OR \"догово\"* OR \"наем\"*")
         );
         assert_eq!(
             match_query("rent in 2025, the 5 rooms").as_deref(),
-            Some("\"rent\" OR \"2025\" OR \"5\" OR \"room\"*")
+            Some("\"rent\"* OR \"2025\"* OR \"5\" OR \"room\"*")
         );
         assert_eq!(
             match_query("\"; DROP TABLE x --"),
-            Some("\"drop\" OR \"tabl\"*".into())
+            Some("\"drop\"* OR \"tabl\"*".into())
         );
         assert_eq!(match_query("а и в"), None);
+    }
+
+    #[test]
+    fn parts_cut_at_line_ends() {
+        let text = (0..3000)
+            .map(|i| format!("ред {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cut = parts(&text);
+        assert!(cut.len() > 1);
+        assert!(cut.iter().all(|p| p.chars().count() <= PART_CHARS));
+        assert_eq!(cut.join("\n"), text);
+        assert_eq!(parts(&"я".repeat(PART_CHARS * 2 + 5)).len(), 3);
+    }
+
+    #[test]
+    fn padding_is_tidied_away() {
+        assert_eq!(
+            tidy("[page 1]   \nЧл. 1.    Текст   \n\n\n\n  Още.  \n   \n"),
+            "[page 1]\nЧл. 1. Текст\n\nОще."
+        );
     }
 
     #[test]

@@ -82,8 +82,10 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
     setSaving(true);
     setNote(null);
     try {
-      update(await api.projects.update(id, { instructions: value }));
-      setDraft(null);
+      const sent = value;
+      update(await api.projects.update(id, { instructions: sent }));
+      // Anything typed while it saved stays a draft.
+      setDraft((d) => (d === sent ? null : d));
       setNote(t.saved);
     } catch (e) {
       setNote(e instanceof ApiError && e.code === "too_long" ? t.instructionsTooLong : t.notSaved);

@@ -388,10 +388,11 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   // The project and its chats are gone on the server already.
   const dropProject = useCallback(
     (project: string) => {
+      for (const c of chats) if (c.project_id === project) controllers.current.get(c.id)?.abort();
       setChats((cs) => cs.filter((c) => c.project_id !== project));
       select(null);
     },
-    [select],
+    [chats, select],
   );
 
   return {

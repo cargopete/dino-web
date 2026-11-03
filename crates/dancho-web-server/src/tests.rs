@@ -1263,6 +1263,28 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
     ] {
         sqlx::query(&statement).execute(&pool).await.unwrap();
     }
+    // And a project with a chat in it, which must survive the merge too.
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(vania),
+        Some(json!({ "name": "Ремонт" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(vania),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
     let merge = |who: &str, from: &str, into: &str| {
         let app = app.clone();
         let (who, uri) = (who.to_owned(), format!("/api/admin/users/{from}/merge"));
@@ -1290,8 +1312,19 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
     let (status, moved) = merge(root, vania_id, vania05_id).await;
     assert_eq!(
         (status, moved),
-        (StatusCode::OK, json!({"chats": 1, "files": 1}))
+        (StatusCode::OK, json!({"chats": 2, "files": 1}))
     );
+    let kept: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM projects WHERE user_id = ?), \
+                (SELECT count(*) FROM chats WHERE project_id = ? AND user_id = ?)",
+    )
+    .bind(vania05_id)
+    .bind(&project)
+    .bind(vania05_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, (1, 1), "the project and its chat moved, not deleted");
 
     let (status, _, _) = call(&app, "GET", "/api/me", Some(vania), None).await;
     assert_eq!(
@@ -3044,6 +3077,11 @@ async fn projects_share_instructions_and_files() {
             vec![saying("The rent is 500 leva.")],
             vec![
                 calling("s1", "search_project", json!({ "query": "депозита" })),
+                calling(
+                    "r1",
+                    "read_project_file",
+                    json!({ "name": "BIG.pdf", "page": 42 }),
+                ),
                 saying("A deposit of 1000 euro [1]."),
             ],
         ])),
@@ -3226,7 +3264,7 @@ async fn projects_share_instructions_and_files() {
     );
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(
-        prompt.contains("too long to show here: Договор.pdf, big.pdf"),
+        prompt.contains("too long to show here: Договор.pdf (one part), big.pdf (about "),
         "{prompt}"
     );
     assert!(
@@ -3237,6 +3275,23 @@ async fn projects_share_instructions_and_files() {
             .iter()
             .any(|t| t == "search_project")
     );
+    let results: Vec<String> = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .collect();
+    let read = &results[1];
+    assert!(read.starts_with("[big.pdf, part "), "{read}");
+    assert!(
+        read.contains("[page 42]\nНаемателят плаща депозит"),
+        "{read}"
+    );
+    assert!(read.contains(" follow.]"), "{read}");
     let found = factory
         .inputs
         .lock()
@@ -3248,7 +3303,10 @@ async fn projects_share_instructions_and_files() {
         })
         .unwrap();
     assert!(
-        found.starts_with("[1] big.pdf, p. 42\nНаемателят плаща депозит от 1000 евро."),
+        found.starts_with(&format!(
+            "[1] big.pdf, p. 42\n/api/files/{}#page=42\nНаемателят плаща депозит от 1000 евро.",
+            big["id"].as_str().unwrap()
+        )),
         "{found}"
     );
 

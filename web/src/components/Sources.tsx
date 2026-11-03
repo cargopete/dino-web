@@ -48,7 +48,8 @@ function Favicon({ host, className = "rounded-sm" }: { host: string; className?:
 function SourceCard({ source, n }: { source: Source; n: number }) {
   const { t } = useI18n();
   const file = isProjectFile(source.url);
-  const host = file ? t.projectFile : hostOf(source.url);
+  // Passages of one file share a title, so their opening words tell them apart.
+  const host = file ? source.snippet || t.projectFile : hostOf(source.url);
   return (
     <a
       href={source.url}

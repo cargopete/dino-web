@@ -47,6 +47,8 @@ const KEEP_RECENT_RESULTS: usize = 0;
 const MAX_SEARCHES: usize = 6;
 const MAX_FETCHES: usize = 4;
 const MAX_PROJECT_SEARCHES: usize = 6;
+/// About 100,000 characters of a file, enough for an essay on a long one.
+const MAX_PROJECT_READS: usize = 8;
 /// After this long, a reply searches and reads no more and answers with what it
 /// has. Kimi otherwise kept researching for up to three and a half minutes.
 const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
@@ -130,6 +132,7 @@ struct Draft {
     searches: usize,
     fetches: usize,
     project_searches: usize,
+    project_reads: usize,
     /// When searching and reading stop for this reply.
     deadline: Instant,
     timed_out: bool,
@@ -462,6 +465,23 @@ impl Engine {
                     "required": ["query"]
                 }),
             });
+            tools.push(ToolDefinition {
+                name: crate::projects::READ.into(),
+                description: "Read one of this project's files in order, a part of about 12,000 \
+                              characters at a time, for work over the file itself: a summary, an \
+                              essay, a presentation, a comparison, notes. Give a part number, or a \
+                              page to read the part that holds it."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The file's name." },
+                        "part": { "type": "integer", "minimum": 1 },
+                        "page": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["name"]
+                }),
+            });
         }
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
@@ -677,6 +697,7 @@ impl Engine {
             searches: 0,
             fetches: 0,
             project_searches: 0,
+            project_reads: 0,
             deadline: Instant::now() + self.research_budget,
             timed_out: false,
             recorder: Recorder::start(model),
@@ -1080,6 +1101,8 @@ impl Engine {
                 Outcome::Tool(tools::Raw::Failed(reason.into()))
             } else if call.name == crate::projects::SEARCH {
                 Outcome::Tool(self.search_project(call, project, lang).await)
+            } else if call.name == crate::projects::READ {
+                Outcome::Read(self.read_project_file(call, project).await)
             } else {
                 self.run_one(call, user, chat, lang).await
             };
@@ -1177,11 +1200,14 @@ impl Engine {
                 found
                     .into_iter()
                     .map(|f| {
-                        let page = f.page.map(|n| format!("#page={n}")).unwrap_or_default();
+                        let at = f.page.map_or_else(
+                            || format!("#passage={}", f.number),
+                            |n| format!("#page={n}"),
+                        );
                         tools::Passage {
                             source: Source {
                                 title: lang.page(&f.name, f.page),
-                                url: format!("{}/api/files/{}{page}", self.files_base(), f.file_id),
+                                url: format!("{}/api/files/{}{at}", self.files_base(), f.file_id),
                                 snippet: f.text.chars().take(200).collect(),
                             },
                             text: f.text,
@@ -1191,6 +1217,25 @@ impl Engine {
             ),
             Err(error) => tools::Raw::Failed(format!("the search failed: {error}")),
         }
+    }
+
+    async fn read_project_file(
+        &self,
+        call: &ToolCall,
+        project: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let Some(project) = project.filter(|_| !self.ghost) else {
+            return Err("this chat is not in a project".into());
+        };
+        let number = |key: &str| call.arguments[key].as_u64();
+        crate::projects::read(
+            &self.pool,
+            project,
+            call.arguments["name"].as_str().unwrap_or_default(),
+            number("part").and_then(|n| usize::try_from(n).ok()),
+            number("page").and_then(|n| i64::try_from(n).ok()),
+        )
+        .await
     }
 
     /// An image this person may use here: one in this chat, which they sent
@@ -1470,7 +1515,10 @@ fn model_input(
 }
 
 fn looks_up(tool: &str) -> bool {
-    matches!(tool, tools::SEARCH | tools::FETCH | crate::projects::SEARCH)
+    matches!(
+        tool,
+        tools::SEARCH | tools::FETCH | crate::projects::SEARCH | crate::projects::READ
+    )
 }
 
 /// Why each call is refused, if it is: past the reply's searches or page
@@ -1493,6 +1541,12 @@ fn refusals(calls: &[ToolCall], draft: &mut Draft, late: bool) -> Vec<Option<&'s
                     draft.project_searches += 1;
                     return (draft.project_searches > MAX_PROJECT_SEARCHES)
                         .then_some("no more of these for this reply; answer with what you have");
+                }
+                crate::projects::READ => {
+                    draft.project_reads += 1;
+                    return (draft.project_reads > MAX_PROJECT_READS).then_some(
+                        "no more of these for this reply; write with what you have read",
+                    );
                 }
                 _ => return None,
             };
@@ -1754,22 +1808,42 @@ fn project_rule(project: &crate::projects::Context) -> String {
         Some(files) => {
             rule.push_str(
                 "\n\nThe project's files follow. When a question may be answered from them, \
-                 answer from them rather than the web, and say which file, and which page where \
-                 the text marks one, you took it from.",
+                 answer from them rather than the web, and say in plain words, not as a link, \
+                 which file, and which page or point where the text marks one, you took it from. \
+                 If they do not cover the question, say so first, then answer from the web or \
+                 what you know. Asked to make something from them, such as an essay, a summary, \
+                 a letter or a presentation, build it on what the files say.",
             );
             for (name, text) in files {
                 let _ = write!(rule, "\n<file name=\"{name}\">\n{text}\n</file>");
             }
         }
         None => {
+            let listed: Vec<String> = project
+                .files
+                .iter()
+                .map(|(name, chars)| {
+                    let parts =
+                        usize::try_from(*chars).unwrap_or(0) / crate::projects::PART_CHARS + 1;
+                    if parts == 1 {
+                        format!("{name} (one part)")
+                    } else {
+                        format!("{name} (about {parts} parts)")
+                    }
+                })
+                .collect();
             let _ = write!(
                 rule,
-                "\n\nThe project holds these files, too long to show here: {}. When a question \
-                 may be answered from them, call search_project first, with the words the file \
-                 itself would likely use, and search again with other words if nothing fits; \
-                 search the web only for what they do not cover. Cite passages by their numbers, \
-                 as you would web results.",
-                project.files.join(", ")
+                "\n\nThe project holds these files, too long to show here: {}. Before answering \
+                 anything they might cover, call search_project, even when you think you know \
+                 the answer, and before any web search or page read; use the words the file \
+                 itself would likely use, and search again with other words if nothing fits. \
+                 If they do not cover the question, say so first, then answer from the web or \
+                 what you know. Cite passages by their numbers, as you would web results. To \
+                 make something from a file as a whole, such as a summary, an essay or a \
+                 presentation, read it with read_project_file, part by part or the parts that \
+                 matter, rather than piecing it together from searches.",
+                listed.join(", ")
             );
         }
     }

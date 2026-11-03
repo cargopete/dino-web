@@ -49,8 +49,8 @@ export function Sidebar({
   onOpenProject,
 }: Props) {
   const { t } = useI18n();
-  // A project's chats are listed on its own page.
-  const loose = chats.filter((c) => !c.project_id);
+  // A project's chats are listed on its own page, unless the projects did not load.
+  const loose = projectsFailed ? chats : chats.filter((c) => !c.project_id);
   return (
     <>
       <div

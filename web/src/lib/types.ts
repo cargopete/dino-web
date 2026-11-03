@@ -24,7 +24,7 @@ export type Model = { key: string; name: string; level: Level; default: boolean;
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { query?: string; url?: string; title?: string };
+export type ToolInput = { query?: string; url?: string; title?: string; name?: string; part?: number; page?: number };
 
 export type Rating = 1 | -1;
 
