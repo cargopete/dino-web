@@ -2028,6 +2028,7 @@ async fn documents_and_slides() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn documents_read_back_in_their_own_chat() {
     let (docgen, _) = fake_docgen();
     let factory = Arc::new(Factory {
