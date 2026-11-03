@@ -2027,6 +2027,115 @@ async fn documents_and_slides() {
     assert_eq!(refused["ok"], false);
 }
 
+#[tokio::test]
+async fn documents_read_back_in_their_own_chat() {
+    let (docgen, _) = fake_docgen();
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([
+            vec![
+                calling(
+                    "m1",
+                    "make_document",
+                    json!({ "title": "Not an Autobiography", "blocks": [{ "type": "paragraph", "text": "x" }] }),
+                ),
+                saying("Ready."),
+            ],
+            vec![
+                calling("r1", "read_document", json!({})),
+                calling("r2", "read_document", json!({ "title": "Nope" })),
+                saying("Added."),
+            ],
+            vec![calling("r3", "read_document", json!({})), saying("None.")],
+        ])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_docgen(docgen)
+            .with_extractor(fake_extractor()),
+    );
+    let new_chat = || async {
+        let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+        serde_json::from_str::<Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let ask = |chat: String, content: &'static str| {
+        let app = app.clone();
+        async move {
+            let (_, _, body) = call(
+                &app,
+                "POST",
+                &format!("/api/chats/{chat}/messages"),
+                None,
+                Some(json!({ "content": content })),
+            )
+            .await;
+            sse_events(&body)
+        }
+    };
+    let chat = new_chat().await;
+    ask(chat.clone(), "write it down").await;
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "read_document")
+    );
+    let events = ask(chat, "add chapter 3").await;
+    let summaries: Vec<&str> = events
+        .iter()
+        .filter(|(n, _)| n == "tool_done")
+        .map(|(_, d)| d["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        summaries[0], "read Not an Autobiography.docx",
+        "{summaries:?}"
+    );
+    assert!(
+        summaries[1].contains("made here: \"Not an Autobiography\""),
+        "{summaries:?}"
+    );
+
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let read = inputs
+        .iter()
+        .find_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => results
+                .iter()
+                .find(|r| r.call_id == "r1")
+                .map(|r| r.output.content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        read.starts_with("[Not an Autobiography.docx, as it now stands.]\nДоговор за наем"),
+        "{read}"
+    );
+
+    // Another chat cannot read it.
+    let events = ask(new_chat().await, "read it").await;
+    let refused = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["summary"]
+            .as_str()
+            .unwrap()
+            .contains("no document or deck has been made in this chat")
+    );
+}
+
 /// A stand-in for extract.py: a PDF whose body says "scan" has no text.
 fn fake_extractor() -> crate::docs::Extractor {
     let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));

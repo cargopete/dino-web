@@ -196,6 +196,7 @@ const MAKE_DOCUMENT: &str = "make_document";
 const UPDATE_MEMORY: &str = "update_memory";
 pub const MAX_MEMORY_CHARS: usize = 2_000;
 const MAKE_SLIDES: &str = "make_slides";
+const READ_DOCUMENT: &str = "read_document";
 const MAX_OUTLINE_BYTES: usize = 200_000;
 const MAX_BLOCKS: usize = 300;
 const MAX_SLIDES: usize = 40;
@@ -448,6 +449,9 @@ impl Engine {
         let mut tools = self.tools.definitions();
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
+            if self.extractor.is_some() {
+                tools.push(read_document_definition());
+            }
         }
         if self.ghost {
             return tools;
@@ -1065,6 +1069,7 @@ impl Engine {
                     made = file;
                     done
                 }
+                Outcome::Read(result) => read_done(result, lang),
             };
             if last_round || out_of_time {
                 done.output.content.push_str(
@@ -1116,6 +1121,8 @@ impl Engine {
             Outcome::Memory(self.memory_tool(call, user).await)
         } else if matches!(call.name.as_str(), MAKE_DOCUMENT | MAKE_SLIDES) {
             Outcome::File(self.document_tool(call, user, chat).await)
+        } else if call.name == READ_DOCUMENT {
+            Outcome::Read(self.read_document_tool(call, user, chat).await)
         } else {
             Outcome::Tool(self.tools.run(call, lang).await)
         }
@@ -1149,6 +1156,72 @@ impl Engine {
             .filter(|file| file.user_id == user && file.media_type.starts_with("image/"))
             .ok_or_else(|| format!("there is no image {id} in this chat"))?;
         Ok(file)
+    }
+
+    /// The text of a document or deck made earlier in this chat, so a change
+    /// can be made to it: the outline it was made from is elided from history.
+    async fn read_document_tool(
+        &self,
+        call: &ToolCall,
+        user: &str,
+        chat: &str,
+    ) -> Result<(String, String), String> {
+        let (Some(files), Some(extractor)) = (&self.files, &self.extractor) else {
+            return Err("documents are not available".into());
+        };
+        let made: Vec<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT f.id, f.prompt, f.media_type FROM message_images mi \
+             JOIN messages m ON m.id = mi.message_id JOIN files f ON f.id = mi.file_id \
+             WHERE m.chat_id = ? AND f.user_id = ? AND f.kind = 'generated' \
+             AND f.media_type IN (?, ?) ORDER BY m.seq DESC, mi.position DESC",
+        )
+        .bind(chat)
+        .bind(user)
+        .bind(crate::docs::DOCX)
+        .bind(crate::docs::PPTX)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let titles = || {
+            made.iter()
+                .map(|(_, title, _)| format!("\"{}\"", title.as_deref().unwrap_or_default()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let wanted = call.arguments["title"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or_default();
+        let found = if wanted.is_empty() {
+            made.first()
+        } else {
+            made.iter().find(|(_, title, _)| {
+                title
+                    .as_deref()
+                    .is_some_and(|t| t.trim().to_lowercase() == wanted.to_lowercase())
+            })
+        };
+        let Some((id, title, media_type)) = found else {
+            return Err(if made.is_empty() {
+                "no document or deck has been made in this chat".into()
+            } else {
+                format!("none is called \"{wanted}\"; made here: {}", titles())
+            });
+        };
+        let name = crate::docs::filename(title.as_deref().unwrap_or_default(), media_type);
+        let (text, cut) = extractor
+            .text(&files.path(id), media_type)
+            .await
+            .map_err(|e| e.to_string())?;
+        let cut = if cut {
+            " The file is longer; this is its beginning, so do not remake it from this."
+        } else {
+            ""
+        };
+        Ok((
+            name.clone(),
+            format!("[{name}, as it now stands.{cut}]\n{text}\n[End of {name}]"),
+        ))
     }
 
     async fn memory_tool(&self, call: &ToolCall, user: &str) -> Result<String, String> {
@@ -1361,6 +1434,22 @@ enum Outcome {
     Tool(tools::Raw),
     File(Result<FileRef, String>),
     Memory(Result<String, String>),
+    Read(Result<(String, String), String>),
+}
+
+fn read_done(result: Result<(String, String), String>, lang: Lang) -> tools::Done {
+    match result {
+        Ok((name, text)) => tools::Done {
+            output: dancho_protocol::ToolOutput::success(text),
+            summary: lang.read(&name),
+            new_sources: Vec::new(),
+        },
+        Err(message) => tools::Done {
+            summary: message.clone(),
+            output: dancho_protocol::ToolOutput::error(message),
+            new_sources: Vec::new(),
+        },
+    }
 }
 
 fn memory_done(result: Result<String, String>, lang: Lang) -> (tools::Done, Option<String>) {
@@ -1409,6 +1498,21 @@ fn file_done(result: Result<FileRef, String>, lang: Lang) -> (tools::Done, Optio
     }
 }
 
+fn read_document_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: READ_DOCUMENT.into(),
+        description: "Read a document or deck you made earlier in this chat, as it now \
+                      stands, before adding to it or changing it. Without a title, the \
+                      latest one. When the person goes on with something you put in one, such \
+                      as the next part of a story, offer to add it."
+            .into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": { "title": { "type": "string", "description": "the title it was made with" } }
+        }),
+    }
+}
+
 fn document_definitions() -> [ToolDefinition; 2] {
     let image = json!({ "type": "string", "description": "id of a picture in this chat" });
     [
@@ -1416,7 +1520,11 @@ fn document_definitions() -> [ToolDefinition; 2] {
             name: MAKE_DOCUMENT.into(),
             description: "Make a Word document (.docx) the user can download: a letter, CV, \
                           plan, recipe card, report, essay. Write the whole content here, in \
-                          the user's language. Text may use **bold** and *italic*."
+                          the user's language. Text may use **bold** and *italic*. When it is \
+                          the person's own words, such as dictation written down, keep their \
+                          voice: their contractions, idioms and turns of phrase stay, and only \
+                          fillers, false starts and mistranscribed words go. To change one made \
+                          earlier, read it with read_document and make it again in full."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1508,8 +1616,9 @@ fn system_prompt(lang: Lang, model: &str, memory: Option<&str>, sensitive: bool)
          Make independent searches together in one step rather than one after another; a reply \
          may search at most six times. When a search needs details the person has not given, \
          such as dates, where they leave from or how many are going, search on a sensible \
-         default (from where they live or else Sofia, the month they named, two adults), say \
-         what you assumed, and ask your question at the end, not instead of searching.\n\n\
+         default (from where they live or else Sofia, the month they named, two adults, and \
+         never fewer than they imply: \"we\" is at least two), say what you assumed, and ask \
+         your question at the end, not instead of searching.\n\n\
          Prices, dates, timetables and availability are always searched for, in follow-up \
          questions too: never carry them over from memory or from an earlier answer as if \
          checked. When a plan or budget rests on figures you could not check, say which. A \
@@ -1519,11 +1628,16 @@ fn system_prompt(lang: Lang, model: &str, memory: Option<&str>, sensitive: bool)
          When you use search results or a page you read, cite them inline as Markdown links \
          with their numbers, like [1](https://example.com), right after the claim they \
          support. A page you read has a number too: it is at the start of the page's text. \
-         Never invent a source or a number.\n\n\
+         Cite the article or page that states the claim, not a site's front page or a section \
+         index, which will say something else tomorrow; if only a front page carried the story, \
+         read the article first. Never invent a source or a number.\n\n\
          If the person refers to something you cannot see in this conversation, say that you \
          cannot see it and ask them to say it again; never guess what it was about. When a \
          name they give looks like a misspelling of one in your recent replies, check those \
-         first and ask if unsure, before searching the web.\n\n\
+         first and ask if unsure, before searching the web. Asked what a word means when it is \
+         in no dictionary and you find no use of it, say so and give your likeliest candidates; \
+         never invent a sense for it. Once the person has told you what they can, give your best \
+         guess and how sure you are rather than asking the same question again.\n\n\
          {}\n\n\
          People read this on a phone. Answer the question first, in a few short paragraphs \
          or a list; use at most one table unless asked for more, and few emoji or none. \
@@ -1596,6 +1710,8 @@ pub(crate) mod tests {
         assert!(bg.contains("1 € = 1.95583 лв."));
         assert!(!en.contains("1.95583"));
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
+        assert!(bg.contains("not of a word or name they quote"));
+        assert!(en.contains("not a site's front page") && en.contains("is at least two"));
     }
 
     #[test]

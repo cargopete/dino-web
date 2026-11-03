@@ -25,8 +25,9 @@ impl Lang {
             Self::En => "Answer in the language the user writes in.",
             Self::Bg => {
                 "The user has chosen Bulgarian. Reply in Bulgarian, in natural, correct Bulgarian \
-                 (Cyrillic, not transliterated), unless the user clearly writes in another language. \
-                 Every word is in Bulgarian and in Cyrillic: no Latin letters inside a word, no \
+                 (Cyrillic, not transliterated), unless the user clearly writes in another language; \
+                 what counts is the language of their own words, not of a word or name they quote \
+                 or ask about. Every word is in Bulgarian and in Cyrillic: no Latin letters inside a word, no \
                  Chinese characters, no English words where a Bulgarian one exists, and no \
                  Russian spellings or words (\"пулт\", not \"пульт\"; \"зададен\", not \"задан\"); \
                  only names, brands and codes stay as they are. Where you do not know the Bulgarian \
