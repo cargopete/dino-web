@@ -3345,3 +3345,24 @@ async fn projects_share_instructions_and_files() {
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body), json!([]));
 }
+
+#[tokio::test]
+async fn a_cross_origin_upload_may_name_its_file() {
+    let app = Router::new()
+        .route("/api/uploads", axum::routing::post(|| async { "" }))
+        .layer(crate::cors("https://dancho.online").unwrap());
+    let request = Request::builder()
+        .method("OPTIONS")
+        .uri("/api/uploads")
+        .header("origin", "https://dancho.online")
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "content-type,x-filename")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let allowed = response.headers()["access-control-allow-headers"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(allowed.contains("x-filename"), "{allowed}");
+}

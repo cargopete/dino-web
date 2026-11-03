@@ -1804,7 +1804,11 @@ fn project_rule(project: &crate::projects::Context) -> String {
         );
     }
     match &project.whole {
-        _ if project.files.is_empty() => {}
+        _ if project.files.is_empty() => rule.push_str(
+            "\n\nThe project has no files yet. If asked about its files or documents, say \
+             that none have been added, and that PDF and Word files can be added on the \
+             project's page, which opens from its name.",
+        ),
         Some(files) => {
             rule.push_str(
                 "\n\nThe project's files follow. When a question may be answered from them, \
@@ -1909,6 +1913,17 @@ pub(crate) mod tests {
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
         assert!(bg.contains("not of a word or name they quote"));
         assert!(en.contains("not a site's front page") && en.contains("is at least two"));
+    }
+
+    #[test]
+    fn an_empty_project_says_it_has_no_files() {
+        let empty = crate::projects::Context {
+            name: "Test".into(),
+            instructions: String::new(),
+            files: Vec::new(),
+            whole: Some(Vec::new()),
+        };
+        assert!(project_rule(&empty).contains("no files yet"));
     }
 
     #[test]
