@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useModels } from "@/lib/models";
+import { useProjects } from "@/lib/projects";
 import { useChats } from "@/lib/useChats";
 import type { FileRef, ImageRef, Me } from "@/lib/types";
 import { Composer } from "./Composer";
@@ -10,6 +11,7 @@ import { EmptyState } from "./EmptyState";
 import { IconGhost, IconLock, IconMenu, IconPlus } from "./Icons";
 import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
+import { ProjectView } from "./ProjectView";
 import { Sidebar } from "./Sidebar";
 import { Thread } from "./Thread";
 
@@ -26,8 +28,37 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
     c.send(text, { model: models.current?.key, images, files, local });
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
+  const projects = useProjects();
+  // A project just made, whose page opens with its name ready to type.
+  const [naming, setNaming] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const found = c.chats.find((x) => x.id === c.activeId);
-  const title = c.mode === "sensitive" ? t.sensitiveChat : c.mode === "ghost" ? t.ghostChat : found ? chatTitle(found.title) : t.newChat;
+  const activeProject = c.projectNext ?? found?.project_id ?? null;
+  const projectName = projects.projects.find((p) => p.id === activeProject)?.name ?? t.project;
+  const title =
+    c.mode === "sensitive"
+      ? t.sensitiveChat
+      : c.mode === "ghost"
+        ? t.ghostChat
+        : found
+          ? chatTitle(found.title)
+          : c.projectNext
+            ? projectName
+            : t.newChat;
+  const openProject = (id: string) => {
+    setNaming(null);
+    c.openProject(id);
+  };
+  const newProject = async () => {
+    setDrawer(false);
+    try {
+      const project = await projects.create(t.newProject);
+      setNaming(project.id);
+      c.openProject(project.id);
+    } catch (e) {
+      setProblem((e as Error).message);
+    }
+  };
   const ModeIcon = c.mode === "sensitive" ? IconLock : IconGhost;
   const modeButton = (mode: "ghost" | "sensitive", Icon: typeof IconGhost, start: string, leave: string) => (
     <button
@@ -62,6 +93,11 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onSignOut={onSignOut}
         onDeleteAccount={onDeleteAccount}
         onMemory={close(() => setMemoryOpen(true))}
+        projects={projects.projects}
+        projectsFailed={projects.failed}
+        activeProject={activeProject}
+        onNewProject={() => void newProject()}
+        onOpenProject={close(openProject)}
       />
       {memoryOpen && <MemoryPanel memory={memory} onChange={setMemory} onClose={() => setMemoryOpen(false)} />}
       <main className="flex min-w-0 flex-1 flex-col">
@@ -76,6 +112,21 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           </button>
           <p className="flex min-w-0 flex-1 items-center gap-2 text-[0.95rem] font-medium">
             {c.mode !== "kept" && <ModeIcon width={16} height={16} className="shrink-0 text-accent" />}
+            {found?.project_id && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openProject(found.project_id!)}
+                  title={t.openProject}
+                  className="max-w-[40%] shrink-0 truncate text-muted hover:text-accent"
+                >
+                  {projectName}
+                </button>
+                <span className="text-faint" aria-hidden="true">
+                  /
+                </span>
+              </>
+            )}
             <span className="truncate">{title}</span>
           </p>
           {modeButton("ghost", IconGhost, t.ghostStart, t.ghostLeave)}
@@ -90,6 +141,15 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           </button>
           <LangToggle />
         </header>
+        {problem && (
+          <div role="alert" className="flex items-center gap-3 border-b border-line bg-wash-rust px-5 py-2 text-sm">
+            <span className="label text-rust">{t.error}</span>
+            <span className="min-w-0 flex-1 truncate">{problem}</span>
+            <button type="button" onClick={() => setProblem(null)} className="label text-muted hover:text-ink">
+              {t.dismiss}
+            </button>
+          </div>
+        )}
         {c.listError && (
           <div role="alert" className="flex items-center gap-3 border-b border-line bg-wash-rust px-5 py-2 text-sm">
             <span className="label text-rust">{t.error}</span>
@@ -108,6 +168,22 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} restore={c.restore} onSend={(text) => void send(text)} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
+        ) : c.projectNext ? (
+          <ProjectView
+            key={c.projectNext}
+            id={c.projectNext}
+            naming={naming === c.projectNext}
+            onNamed={() => setNaming(null)}
+            chats={c.chats.filter((x) => x.project_id === c.projectNext)}
+            onOpenChat={(id) => c.select(id)}
+            onRenameChat={c.rename}
+            onDeleteChat={c.remove}
+            onChanged={projects.changed}
+            onDeleted={() => {
+              projects.removed(c.projectNext!);
+              c.dropProject(c.projectNext!);
+            }}
+          />
         ) : (
           <EmptyState mode={c.mode} onPick={(prompt) => void send(prompt)} />
         )}

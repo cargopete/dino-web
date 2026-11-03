@@ -10,6 +10,12 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "web_search") {
     return { verb: running ? t.searching : t.searched, object: tool.input.query ?? "" };
   }
+  if (tool.name === "search_project") {
+    return { verb: running ? t.searchingProject : t.searchedProject, object: tool.input.query ?? "" };
+  }
+  if (tool.name === "read_project_file") {
+    return { verb: running ? t.reading : t.read, object: tool.input.name ?? "" };
+  }
   if (tool.name === "web_fetch") {
     return { verb: running ? t.reading : t.read, object: tool.input.url ? hostOf(tool.input.url) : "" };
   }
@@ -28,7 +34,7 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
 export function ToolRow({ tool }: { tool: Tool }) {
   const { t } = useI18n();
   const { verb, object } = describe(tool, t);
-  const Glyph = tool.name === "web_search" ? IconSearch : IconPage;
+  const Glyph = tool.name === "web_search" || tool.name === "search_project" ? IconSearch : IconPage;
   const quoted = tool.name !== "web_fetch";
   return (
     <div className="flex min-w-0 items-center gap-2.5 py-1 text-sm text-muted" title={tool.input.url ?? tool.input.query}>

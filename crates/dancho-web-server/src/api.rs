@@ -54,6 +54,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/me/memory", get(get_memory).put(put_memory))
         .merge(auth::routes())
         .merge(crate::admin::routes())
+        .merge(crate::projects::routes())
         .with_state(engine)
 }
 
@@ -123,16 +124,41 @@ struct Ghostly {
     ghost: bool,
 }
 
+#[derive(Deserialize)]
+struct NewChat {
+    #[serde(default)]
+    ghost: bool,
+    project: Option<String>,
+}
+
 async fn create_chat(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
-    Query(query): Query<Ghostly>,
+    Query(query): Query<NewChat>,
 ) -> ApiResult<(StatusCode, Json<db::Chat>)> {
-    let chat = if query.ghost {
-        let place = engine.place(true).ok_or_else(no_ghosts)?;
-        db::create_ghost_chat(&place.pool, &user).await?
-    } else {
-        db::create_chat(&engine.pool, &user).await?
+    let chat = match (query.ghost, &query.project) {
+        (true, Some(_)) => {
+            return Err(ApiError::coded(
+                StatusCode::BAD_REQUEST,
+                "not_in_ghost",
+                "a ghost chat cannot be in a project",
+            ));
+        }
+        (true, None) => {
+            let place = engine.place(true).ok_or_else(no_ghosts)?;
+            db::create_ghost_chat(&place.pool, &user).await?
+        }
+        (false, Some(project)) => {
+            if !crate::projects::owns(&engine.pool, &user, project).await? {
+                return Err(ApiError::coded(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "no such project",
+                ));
+            }
+            db::create_chat(&engine.pool, &user, Some(project)).await?
+        }
+        (false, None) => db::create_chat(&engine.pool, &user, None).await?,
     };
     Ok((StatusCode::CREATED, Json(chat)))
 }
@@ -164,6 +190,7 @@ async fn get_chat(
         "id": chat.id,
         "title": chat.title,
         "updated_at": chat.updated_at,
+        "project_id": chat.project_id,
         "messages": messages,
         "answering": engine.is_answering(&chat.id),
         "ghost": engine.ghost,

@@ -1,4 +1,4 @@
-// Wire types from RFC-0001 to RFC-0004.
+// Wire types from RFC-0001 to RFC-0005.
 
 export type Source = { title: string; url: string; snippet: string };
 
@@ -24,13 +24,18 @@ export type Model = { key: string; name: string; level: Level; default: boolean;
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { query?: string; url?: string; title?: string };
+export type ToolInput = { query?: string; url?: string; title?: string; name?: string; part?: number; page?: number };
 
 export type Rating = 1 | -1;
 
 export type Feedback = { rating: Rating; comment: string | null };
 
-export type ChatSummary = { id: string; title: string; updated_at: string };
+export type ChatSummary = { id: string; title: string; updated_at: string; project_id?: string | null };
+
+export type ProjectSummary = { id: string; name: string; updated_at: string };
+export type ProjectFile = { id: string; url: string; name: string; media_type: string; chars: number };
+// "whole": the files go to the model in full; "search": it searches them.
+export type Project = ProjectSummary & { instructions: string; files: ProjectFile[]; mode: "whole" | "search" };
 
 // `answering` is true while a reply is being written, perhaps from another tab.
 export type Chat = ChatSummary & { messages: Message[]; answering?: boolean };

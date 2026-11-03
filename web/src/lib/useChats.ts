@@ -17,6 +17,9 @@ export type Mode = "kept" | "ghost" | "sensitive";
 // The server's prefix for a chat it holds in memory only.
 export const isGhost = (id: string | null) => !!id?.startsWith("ghost-");
 
+// A project's page is in the address as `#project-<id>`; a chat as `#<id>`.
+const PROJECT = "project-";
+
 const readHash = () => (typeof window === "undefined" ? null : window.location.hash.slice(1) || null);
 
 function setHash(id: string | null) {
@@ -50,6 +53,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const [activeId, setActiveId] = useState<string | null>(null);
   // What the next chat started is; an open chat's id and masker say what it is.
   const [modeNext, setModeNext] = useState<Mode>("kept");
+  // The project whose page is open, which the next chat started is in.
+  const [projectNext, setProjectNext] = useState<string | null>(null);
   const active = useRef<string | null>(null);
   // Held only here, so the stand-ins mean nothing once the tab has gone.
   const maskers = useRef(new Map<string, Masker>());
@@ -175,10 +180,26 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     (id: string | null, push = true) => {
       open(id);
       setModeNext("kept");
+      setProjectNext(null);
       if (push) setHash(id);
       if (id && !controllers.current.has(id)) void open_(id);
     },
     [open, open_],
+  );
+
+  const openProject = useCallback(
+    (project: string, push = true) => {
+      open(null);
+      setModeNext("kept");
+      setProjectNext(project);
+      if (push) setHash(`${PROJECT}${project}`);
+    },
+    [open],
+  );
+
+  const route = useCallback(
+    (hash: string | null) => (hash?.startsWith(PROJECT) ? openProject(hash.slice(PROJECT.length), false) : select(hash, false)),
+    [select, openProject],
   );
 
   const modeOf = useCallback(
@@ -207,11 +228,11 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   useEffect(() => {
     api.listChats().then(setChats, (e: Error) => setListError({ kind: "load", detail: e.message }));
     const initial = readHash();
-    if (initial) queueMicrotask(() => select(initial, false));
-    const onPop = () => select(readHash(), false);
+    if (initial) queueMicrotask(() => route(initial));
+    const onPop = () => route(readHash());
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [select]);
+  }, [route]);
 
   const send = useCallback(
     async (content: string, { model, images = [], files = [], local = [] }: SendExtras = {}) => {
@@ -219,7 +240,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       if (!id) {
         try {
           const masker = modeNext === "sensitive" ? await newMasker() : null;
-          const chat = await api.createChat(modeNext !== "kept");
+          const chat = await api.createChat(modeNext !== "kept", modeNext === "kept" ? (projectNext ?? undefined) : undefined);
           id = chat.id;
           if (masker) maskers.current.set(chat.id, masker);
           setThreads((all) => ({ ...all, [chat.id]: { turns: [] } }));
@@ -323,7 +344,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         onSettled?.();
       }
     },
-    [activeId, modeNext, open, patchTurn, touch, lang, t, onSettled, limit, onMemory, follow],
+    [activeId, modeNext, projectNext, open, patchTurn, touch, lang, t, onSettled, limit, onMemory, follow],
   );
 
   // A dropped connection no longer stops a reply, so Stop says so in words.
@@ -364,8 +385,21 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     [activeId, select],
   );
 
+  // The project and its chats are gone on the server already.
+  const dropProject = useCallback(
+    (project: string) => {
+      for (const c of chats) if (c.project_id === project) controllers.current.get(c.id)?.abort();
+      setChats((cs) => cs.filter((c) => c.project_id !== project));
+      select(null);
+    },
+    [chats, select],
+  );
+
   return {
     chats,
+    projectNext: activeId ? null : projectNext,
+    openProject,
+    dropProject,
     listError,
     activeId,
     mode: modeOf(activeId),

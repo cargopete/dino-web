@@ -63,7 +63,7 @@ pub async fn create_ghost_chat(pool: &SqlitePool, user: &str) -> Result<Chat> {
         .await?;
     Ok(sqlx::query_as(
         "INSERT INTO chats (id, user_id, title) VALUES (?, ?, 'New chat') \
-         RETURNING id, title, updated_at",
+         RETURNING id, title, updated_at, project_id",
     )
     .bind(format!("{GHOST_PREFIX}{}", new_id()))
     .bind(user)
@@ -121,6 +121,7 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub updated_at: String,
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,32 +189,34 @@ const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at,
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
-        "SELECT id, title, updated_at FROM chats WHERE user_id = ? ORDER BY updated_at DESC",
+        "SELECT id, title, updated_at, project_id FROM chats WHERE user_id = ? ORDER BY updated_at DESC",
     )
     .bind(user)
     .fetch_all(pool)
     .await?)
 }
 
-pub async fn create_chat(pool: &SqlitePool, user: &str) -> Result<Chat> {
+/// `project` must already be checked as this person's.
+pub async fn create_chat(pool: &SqlitePool, user: &str, project: Option<&str>) -> Result<Chat> {
     Ok(sqlx::query_as(
-        "INSERT INTO chats (id, user_id, title) VALUES (?, ?, 'New chat') \
-         RETURNING id, title, updated_at",
+        "INSERT INTO chats (id, user_id, title, project_id) VALUES (?, ?, 'New chat', ?) \
+         RETURNING id, title, updated_at, project_id",
     )
     .bind(new_id())
     .bind(user)
+    .bind(project)
     .fetch_one(pool)
     .await?)
 }
 
 pub async fn get_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<Option<Chat>> {
-    Ok(
-        sqlx::query_as("SELECT id, title, updated_at FROM chats WHERE id = ? AND user_id = ?")
-            .bind(chat)
-            .bind(user)
-            .fetch_optional(pool)
-            .await?,
+    Ok(sqlx::query_as(
+        "SELECT id, title, updated_at, project_id FROM chats WHERE id = ? AND user_id = ?",
     )
+    .bind(chat)
+    .bind(user)
+    .fetch_optional(pool)
+    .await?)
 }
 
 pub async fn rename_chat(
@@ -224,7 +227,7 @@ pub async fn rename_chat(
 ) -> Result<Option<Chat>> {
     Ok(sqlx::query_as(
         "UPDATE chats SET title = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
-         WHERE id = ? AND user_id = ? RETURNING id, title, updated_at",
+         WHERE id = ? AND user_id = ? RETURNING id, title, updated_at, project_id",
     )
     .bind(title)
     .bind(chat)

@@ -371,7 +371,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let chat = crate::db::create_chat(&pool, "u1").await.unwrap().id;
+        let chat = crate::db::create_chat(&pool, "u1", None).await.unwrap().id;
         // Sofia is UTC+3 until 25 October, then UTC+2: 29 October began at 22:00 UTC on the 28th.
         reply(
             &pool,

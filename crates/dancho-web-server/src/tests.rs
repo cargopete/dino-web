@@ -1263,6 +1263,28 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
     ] {
         sqlx::query(&statement).execute(&pool).await.unwrap();
     }
+    // And a project with a chat in it, which must survive the merge too.
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(vania),
+        Some(json!({ "name": "Ремонт" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(vania),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
     let merge = |who: &str, from: &str, into: &str| {
         let app = app.clone();
         let (who, uri) = (who.to_owned(), format!("/api/admin/users/{from}/merge"));
@@ -1290,8 +1312,19 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
     let (status, moved) = merge(root, vania_id, vania05_id).await;
     assert_eq!(
         (status, moved),
-        (StatusCode::OK, json!({"chats": 1, "files": 1}))
+        (StatusCode::OK, json!({"chats": 2, "files": 1}))
     );
+    let kept: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM projects WHERE user_id = ?), \
+                (SELECT count(*) FROM chats WHERE project_id = ? AND user_id = ?)",
+    )
+    .bind(vania05_id)
+    .bind(&project)
+    .bind(vania05_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, (1, 1), "the project and its chat moved, not deleted");
 
     let (status, _, _) = call(&app, "GET", "/api/me", Some(vania), None).await;
     assert_eq!(
@@ -2973,7 +3006,7 @@ async fn admin_usage_adds_up_spend_per_user() {
         (db::LOCAL_USER, crate::models::KIMI, 250_000),
         (db::LOCAL_USER, crate::models::DEFAULT, 1_000_000),
     ] {
-        let chat = db::create_chat(&pool, user).await.unwrap().id;
+        let chat = db::create_chat(&pool, user, None).await.unwrap().id;
         let asked = db::add_message(&pool, &chat, "user", "?", &[], None)
             .await
             .unwrap();
@@ -3006,4 +3039,309 @@ async fn admin_usage_adds_up_spend_per_user() {
             "{users}"
         );
     }
+}
+
+/// Like `fake_extractor`, and a PDF whose body says "big" is sixty pages long,
+/// with one sentence about a deposit on page 42.
+fn project_extractor() -> crate::docs::Extractor {
+    let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("extract.sh");
+    std::fs::write(
+        &script,
+        r#"if grep -q big "$1"; then
+  i=1
+  while [ $i -le 60 ]; do
+    printf '[page %d]\n' $i
+    if [ $i -eq 42 ]; then printf 'Наемателят плаща депозит от 1000 евро.\n'; fi
+    j=0
+    while [ $j -lt 40 ]; do printf 'Общи условия и разпоредби, ред %d на страница %d.\n' $j $i; j=$((j+1)); done
+    printf '\n'
+    i=$((i+1))
+  done
+  exit 0
+fi
+if grep -q scan "$1"; then exit 0; fi
+printf 'Договор за наем. Наем: 500 лв.'
+"#,
+    )
+    .unwrap();
+    crate::docs::Extractor::parse(&format!("sh {}", script.display())).unwrap()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn projects_share_instructions_and_files() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([
+            vec![saying("The rent is 500 leva.")],
+            vec![
+                calling("s1", "search_project", json!({ "query": "депозита" })),
+                calling(
+                    "r1",
+                    "read_project_file",
+                    json!({ "name": "BIG.pdf", "page": 42 }),
+                ),
+                saying("A deposit of 1000 euro [1]."),
+            ],
+        ])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let ghosts = db::open_ghosts().await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor())
+            .with_ghosts(ghosts, None),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "  Апартамент " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let project = json(&body);
+    assert_eq!(project["name"], "Апартамент");
+    assert_eq!(project["mode"], "whole");
+    let id = project["id"].as_str().unwrap().to_owned();
+    let files_uri = format!("/api/projects/{id}/files");
+
+    let (_, pdf) = upload_named(
+        &app,
+        "%D0%94%D0%BE%D0%B3%D0%BE%D0%B2%D0%BE%D1%80.pdf",
+        b"%PDF-1.7 contract",
+    )
+    .await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &files_uri,
+        None,
+        Some(json!({ "file": pdf["id"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(json(&body)["name"], "Договор.pdf");
+    let (_, scan) = upload_named(&app, "scan.pdf", b"%PDF-1.4 scan").await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &files_uri,
+        None,
+        Some(json!({ "file": scan["id"] })),
+    )
+    .await;
+    assert_eq!(
+        (status, json(&body)["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("no_text"))
+    );
+
+    let (status, _, body) = call(
+        &app,
+        "PATCH",
+        &format!("/api/projects/{id}"),
+        None,
+        Some(json!({ "instructions": "Отговаряй кратко." })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["files"].as_array().unwrap().len(), 1);
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}&ghost=true"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        (status, json(&body)["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("not_in_ghost"))
+    );
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/chats?project=nope",
+        None,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let chat = json(&body);
+    assert_eq!(chat["project_id"], id.as_str());
+    let first = chat["id"].as_str().unwrap().to_owned();
+
+    // Small enough: the files are in the prompt whole, and there is nothing to search.
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{first}/messages"),
+        None,
+        Some(json!({ "content": "Колко е наемът?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("project \"Апартамент\""), "{prompt}");
+    assert!(
+        prompt.contains("<instructions>\nОтговаряй кратко.\n</instructions>"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("<file name=\"Договор.pdf\">\nДоговор за наем. Наем: 500 лв.\n</file>"),
+        "{prompt}"
+    );
+    assert!(
+        !factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "search_project")
+    );
+
+    // Sixty pages are too many to give whole, so they are searched.
+    let (_, big) = upload_named(&app, "big.pdf", b"%PDF-1.7 big").await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &files_uri,
+        None,
+        Some(json!({ "file": big["id"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, _, body) = call(&app, "GET", &format!("/api/projects/{id}"), None, None).await;
+    assert_eq!(json(&body)["mode"], "search");
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let second = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{second}/messages"),
+        None,
+        Some(json!({ "content": "Какъв е депозитът?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(done["summary"], "1 passage", "{events:?}");
+    let sources = &events.iter().find(|(n, _)| n == "sources").unwrap().1["sources"];
+    assert_eq!(sources[0]["title"], "big.pdf, p. 42");
+    assert_eq!(
+        sources[0]["url"],
+        format!("/api/files/{}#page=42", big["id"].as_str().unwrap())
+    );
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("too long to show here: Договор.pdf (one part), big.pdf (about "),
+        "{prompt}"
+    );
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "search_project")
+    );
+    let results: Vec<String> = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .collect();
+    let read = &results[1];
+    assert!(read.starts_with("[big.pdf, part "), "{read}");
+    assert!(
+        read.contains("[page 42]\nНаемателят плаща депозит"),
+        "{read}"
+    );
+    assert!(read.contains(" follow.]"), "{read}");
+    let found = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        found.starts_with(&format!(
+            "[1] big.pdf, p. 42\n/api/files/{}#page=42\nНаемателят плаща депозит от 1000 евро.",
+            big["id"].as_str().unwrap()
+        )),
+        "{found}"
+    );
+
+    // Removing a file takes its passages; removing the project takes its chats.
+    let passages = |file: Value| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM project_passages WHERE file_id = ?")
+                .bind(file.as_str().unwrap().to_owned())
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(passages(big["id"].clone()).await > 1);
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("{files_uri}/{}", big["id"].as_str().unwrap()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(passages(big["id"].clone()).await, 0);
+    assert_eq!(passages(pdf["id"].clone()).await, 1);
+    let (status, _, _) = call(&app, "DELETE", &format!("/api/projects/{id}"), None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        passages(pdf["id"].clone()).await,
+        0,
+        "the cascade fires the trigger"
+    );
+    let (status, _, _) = call(&app, "GET", &format!("/api/chats/{first}"), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
+    assert_eq!(json(&body), json!([]));
 }
