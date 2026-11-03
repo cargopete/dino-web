@@ -12,6 +12,7 @@ mod lang;
 mod live;
 mod models;
 mod prices;
+mod projects;
 mod reply_text;
 mod report;
 mod tools;

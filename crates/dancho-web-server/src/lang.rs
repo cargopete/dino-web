@@ -53,6 +53,26 @@ impl Lang {
         }
     }
 
+    pub fn passages(self, count: usize) -> String {
+        match (self, count) {
+            (Self::En, 0) => "nothing found".into(),
+            (Self::En, 1) => "1 passage".into(),
+            (Self::En, n) => format!("{n} passages"),
+            (Self::Bg, 0) => "нищо не е намерено".into(),
+            (Self::Bg, 1) => "1 откъс".into(),
+            (Self::Bg, n) => format!("{n} откъса"),
+        }
+    }
+
+    /// How a passage's page is named in its citation.
+    pub fn page(self, name: &str, page: Option<i64>) -> String {
+        match (self, page) {
+            (_, None) => name.to_owned(),
+            (Self::En, Some(n)) => format!("{name}, p. {n}"),
+            (Self::Bg, Some(n)) => format!("{name}, с. {n}"),
+        }
+    }
+
     pub fn read(self, host: &str) -> String {
         match self {
             Self::En => format!("read {host}"),

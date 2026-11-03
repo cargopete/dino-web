@@ -25,7 +25,14 @@ pub struct Tools {
 pub enum Raw {
     Search(SearchResults),
     Page(fetch::Page),
+    /// Passages from a project's files, cited like pages.
+    Passages(Vec<Passage>),
     Failed(String),
+}
+
+pub struct Passage {
+    pub source: Source,
+    pub text: String,
 }
 
 /// A finished call: what the model reads, and what the browser is told.
@@ -169,6 +176,34 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                     page.text
                 )),
                 summary: lang.read(&host(&page.url)),
+                new_sources,
+            }
+        }
+        Raw::Passages(passages) if passages.is_empty() => Done {
+            output: ToolOutput::success(
+                "Nothing in the project's files matched. Try other words, such as the ones the \
+                 file itself would use.",
+            ),
+            summary: lang.passages(0),
+            new_sources: Vec::new(),
+        },
+        Raw::Passages(passages) => {
+            let mut new_sources = Vec::new();
+            let mut output = Vec::with_capacity(passages.len());
+            let count = passages.len();
+            for Passage { source, text } in passages {
+                let number = if let Some(index) = sources.iter().position(|s| s.url == source.url) {
+                    index + 1
+                } else {
+                    sources.push(source.clone());
+                    new_sources.push(source.clone());
+                    sources.len()
+                };
+                output.push(format!("[{number}] {}\n{text}", source.title));
+            }
+            Done {
+                output: ToolOutput::success(output.join("\n\n")),
+                summary: lang.passages(count),
                 new_sources,
             }
         }

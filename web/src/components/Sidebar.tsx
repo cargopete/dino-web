@@ -3,7 +3,7 @@
 import { Version } from "./Version";
 import Link from "next/link";
 import { useI18n } from "@/lib/i18n";
-import type { ChatSummary, Me } from "@/lib/types";
+import type { ChatSummary, Me, ProjectSummary } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
 import { IconClose, IconPlus } from "./Icons";
 import { InstallButton } from "./InstallButton";
@@ -21,10 +21,36 @@ type Props = {
   onSignOut: () => void;
   onDeleteAccount: () => void;
   onMemory: () => void;
+  projects: ProjectSummary[];
+  projectsFailed: boolean;
+  // The project open, or the one the open chat is in.
+  activeProject: string | null;
+  onNewProject: () => void;
+  onOpenProject: (id: string) => void;
 };
 
-export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRename, onDelete, me, onSignOut, onDeleteAccount, onMemory }: Props) {
+export function Sidebar({
+  chats,
+  activeId,
+  open,
+  onClose,
+  onNew,
+  onSelect,
+  onRename,
+  onDelete,
+  me,
+  onSignOut,
+  onDeleteAccount,
+  onMemory,
+  projects,
+  projectsFailed,
+  activeProject,
+  onNewProject,
+  onOpenProject,
+}: Props) {
   const { t } = useI18n();
+  // A project's chats are listed on its own page.
+  const loose = chats.filter((c) => !c.project_id);
   return (
     <>
       <div
@@ -68,13 +94,47 @@ export function Sidebar({ chats, activeId, open, onClose, onNew, onSelect, onRen
             {t.newChat}
           </button>
         </div>
-        <p className="kicker px-4 pt-2 pb-2">{t.chats}</p>
         <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-          {chats.length === 0 ? (
+          <div className="flex items-center justify-between px-2 pt-2 pb-2">
+            <p className="kicker">{t.projects}</p>
+            <button
+              type="button"
+              onClick={onNewProject}
+              aria-label={t.newProject}
+              title={t.newProject}
+              className="-mr-1 grid size-7 place-items-center rounded-[6px] text-muted hover:bg-elev hover:text-ink"
+            >
+              <IconPlus width={15} height={15} />
+            </button>
+          </div>
+          {projectsFailed ? (
+            <p className="px-2.5 pb-3 text-sm text-rust">{t.projectsFailed}</p>
+          ) : (
+            projects.length > 0 && (
+              <ul className="flex flex-col gap-0.5 pb-3">
+                {projects.map((p) => (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(p.id)}
+                      aria-current={p.id === activeProject ? "page" : undefined}
+                      className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-sm transition-colors duration-150 ${
+                        p.id === activeProject ? "border-line bg-elev text-ink" : "border-transparent text-muted hover:bg-elev hover:text-ink"
+                      }`}
+                    >
+                      {p.name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )
+          )}
+          <p className="kicker px-2 pt-2 pb-2">{t.chats}</p>
+          {loose.length === 0 ? (
             <p className="px-2.5 text-sm text-muted">{t.nothingYet}</p>
           ) : (
             <ul className="flex flex-col gap-0.5">
-              {chats.map((c) => (
+              {loose.map((c) => (
                 <ChatItem
                   key={c.id}
                   chat={c}

@@ -89,6 +89,16 @@ impl Extractor {
         path: &std::path::Path,
         media_type: &str,
     ) -> anyhow::Result<(String, bool)> {
+        self.text_up_to(path, media_type, MAX_TEXT_CHARS).await
+    }
+
+    /// The file's text, cut to `limit` characters, and whether it was cut.
+    pub async fn text_up_to(
+        &self,
+        path: &std::path::Path,
+        media_type: &str,
+        limit: usize,
+    ) -> anyhow::Result<(String, bool)> {
         let child = tokio::process::Command::new(&self.program)
             .args(&self.args)
             .arg(path)
@@ -110,8 +120,8 @@ impl Extractor {
             );
         }
         let text = String::from_utf8_lossy(&output.stdout);
-        let cut = text.chars().count() > MAX_TEXT_CHARS;
-        Ok((text.chars().take(MAX_TEXT_CHARS).collect(), cut))
+        let cut = text.chars().count() > limit;
+        Ok((text.chars().take(limit).collect(), cut))
     }
 }
 

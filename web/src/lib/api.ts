@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -35,7 +35,8 @@ async function toError(res: Response): Promise<ApiError> {
 
 export const api = {
   listChats: () => call<ChatSummary[]>("/chats"),
-  createChat: (ghost = false) => call<ChatSummary>(`/chats${ghost ? "?ghost=true" : ""}`, { method: "POST", body: "{}" }),
+  createChat: (ghost = false, project?: string) =>
+    call<ChatSummary>(`/chats${ghost ? "?ghost=true" : project ? `?project=${encodeURIComponent(project)}` : ""}`, { method: "POST", body: "{}" }),
   getChat: (id: string) => call<Chat>(`/chats/${id}`),
   renameChat: (id: string, title: string) =>
     call<ChatSummary>(`/chats/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
@@ -69,6 +70,17 @@ export const api = {
   stopReply: (id: string) => call<void>(`/chats/${id}/stop`, { method: "POST" }),
   memory: () => call<{ memory: string }>("/me/memory"),
   setMemory: (memory: string) => call<{ memory: string }>("/me/memory", { method: "PUT", body: JSON.stringify({ memory }) }),
+  projects: {
+    list: () => call<ProjectSummary[]>("/projects"),
+    create: (name: string) => call<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) }),
+    get: (id: string) => call<Project>(`/projects/${id}`),
+    update: (id: string, patch: { name?: string; instructions?: string }) =>
+      call<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    remove: (id: string) => call<void>(`/projects/${id}`, { method: "DELETE" }),
+    addFile: (id: string, file: string) =>
+      call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file }) }),
+    removeFile: (id: string, file: string) => call<void>(`/projects/${id}/files/${file}`, { method: "DELETE" }),
+  },
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
     users: () => call<AdminUser[]>("/admin/users"),
