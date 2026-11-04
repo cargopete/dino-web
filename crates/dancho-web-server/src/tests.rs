@@ -1768,6 +1768,55 @@ async fn sonnet_answers_when_qwen_cannot() {
 }
 
 #[tokio::test]
+async fn sonnet_answers_when_qwen_runs_out_of_room_before_a_word() {
+    let factory = scripted(vec![
+        vec![vec![
+            ModelEvent::ReasoningDelta {
+                text: "Output generation. Done. Proceed.".into(),
+            },
+            ModelEvent::Finished {
+                reason: StopReason::MaxTokens,
+            },
+        ]],
+        vec![saying("Use system_profiler.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let chat = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "How do I list wifi networks on a Mac?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["model"], "claude-sonnet-5.5", "{body}");
+    assert_eq!(done["content"], "Use system_profiler.");
+}
+
+#[tokio::test]
+async fn a_reported_failure_is_searched_not_guessed_again() {
+    let factory = scripted(vec![vec![saying("Sorry, that tool is gone.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+    let chat = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "zsh: command not found: airport" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("do not offer another guess from memory"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
 async fn sonnet_answers_when_kimi_cannot() {
     let factory = Arc::new(Factory {
         scripts: Mutex::new(VecDeque::from([vec![], vec![saying("From Claude.")]])),

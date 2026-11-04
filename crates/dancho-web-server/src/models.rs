@@ -32,6 +32,9 @@ const LIGHT: &str = "claude-haiku-5.5";
 pub const LOCAL: &str = "qwen3.6-35b-a3b";
 pub const LOCAL_OLLAMA: &str = "huihui_ai/qwen3.6-abliterated:35b";
 pub const OLLAMA_API_BASE: &str = "http://127.0.0.1:11434/v1";
+/// Past this a local reply is reasoning in circles: the longest sound one was
+/// 3,992 tokens, and an uncapped one repeated a paragraph for 341 s.
+pub const LOCAL_MAX_OUTPUT: u32 = 6144;
 const LOCAL_NAME: (&str, &str) = (LOCAL, "Qwen 3.6 35B, uncensored");
 
 const NAMES: [(&str, &str); 5] = [
