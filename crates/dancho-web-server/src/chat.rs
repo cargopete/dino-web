@@ -1044,6 +1044,9 @@ impl Engine {
                 }
                 return match stop {
                     Some(StopReason::Refusal) => Ending::Failed("the model refused".into()),
+                    Some(StopReason::MaxTokens) if draft.text.trim().is_empty() => {
+                        Ending::Failed("the model ran out of room before answering".into())
+                    }
                     _ => Ending::Finished,
                 };
             }
@@ -1751,6 +1754,10 @@ fn system_prompt(
          anything after your training. Search again with a better query if the first results \
          are weak. Use web_fetch to read a page when the snippets are not enough or the user \
          gives a link. Do not search for things you can answer reliably from general knowledge. \
+         When the person reports that something you suggested did not work, such as an error \
+         or a command not found, take it as evidence that your answer was wrong or out of \
+         date: say so, search for the cause and the current way to do it, and do not offer \
+         another guess from memory. \
          Make independent searches together in one step rather than one after another; a reply \
          may search at most six times. When a search needs details the person has not given, \
          such as dates, where they leave from or how many are going, search on a sensible \

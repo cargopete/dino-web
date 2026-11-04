@@ -105,7 +105,9 @@ impl SessionFactory for Sessions {
             config.reasoning_effort = Some(ReasoningEffort::Low);
             config
         } else if model == models::LOCAL {
-            QwenConfig::new(models::OLLAMA_API_BASE, profile)
+            let mut config = QwenConfig::new(models::OLLAMA_API_BASE, profile);
+            config.max_output_tokens = Some(models::LOCAL_MAX_OUTPUT);
+            config
         } else {
             let key = self
                 .api_key
