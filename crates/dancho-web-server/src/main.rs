@@ -104,10 +104,6 @@ impl SessionFactory for Sessions {
             // Halves a reply (15 s against 28-34 s measured); chat rarely needs more.
             config.reasoning_effort = Some(ReasoningEffort::Low);
             config
-        } else if model == models::LOCAL {
-            let mut config = QwenConfig::new(models::OLLAMA_API_BASE, profile);
-            config.max_output_tokens = Some(models::LOCAL_MAX_OUTPUT);
-            config
         } else {
             let key = self
                 .api_key
@@ -142,7 +138,6 @@ async fn main() -> anyhow::Result<()> {
     let offer = models::Offer {
         claude: config.anthropic_api_key.is_some(),
         qwen: config.qwen_api_key.is_some(),
-        local: local_offered().await,
     };
     if !models::is_offered(&config.model, &config.model, offer) {
         anyhow::bail!(
@@ -228,44 +223,6 @@ async fn main() -> anyhow::Result<()> {
         () = deadline => tracing::warn!("stopped with replies still running"),
     }
     Ok(())
-}
-
-/// Whether Ollama on this box has the Uncensored model pulled. Not there, or
-/// not running, both read as no.
-async fn local_offered() -> bool {
-    #[derive(serde::Deserialize)]
-    struct Tags {
-        models: Vec<Tag>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Tag {
-        name: String,
-    }
-    let url = format!(
-        "{}/api/tags",
-        models::OLLAMA_API_BASE.trim_end_matches("/v1")
-    );
-    let tags = reqwest::Client::new()
-        .get(url)
-        .timeout(std::time::Duration::from_secs(3))
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status);
-    let local = match tags {
-        Ok(response) => response.json::<Tags>().await.is_ok_and(|tags| {
-            tags.models
-                .iter()
-                .any(|tag| tag.name == models::LOCAL_OLLAMA)
-        }),
-        Err(_) => false,
-    };
-    if !local {
-        tracing::warn!(
-            "Ollama does not serve {}: Uncensored is off",
-            models::LOCAL_OLLAMA
-        );
-    }
-    local
 }
 
 /// The outage alert, the Moonshot balance with its low-balance warning, and
