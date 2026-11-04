@@ -165,7 +165,7 @@ pub fn is_offered(key: &str, normal: &str, offer: Offer) -> bool {
 /// Normal; Qwen only when there is no Anthropic key.
 pub fn backup(key: &str, offer: Offer) -> Option<&'static str> {
     match key {
-        _ if offer.claude && (key == KIMI || key == LOCAL || on_plan(key)) => Some(BACKUP),
+        _ if offer.claude && (key == KIMI || on_plan(key)) => Some(BACKUP),
         KIMI if offer.qwen => Some(DEFAULT),
         _ => None,
     }
@@ -258,7 +258,7 @@ mod tests {
         assert!(is_offered(LOCAL, KIMI, offer(false, false, true)));
         assert!(!is_offered(LOCAL, KIMI, offer(true, true, false)));
         assert_eq!(backup(LOCAL, offer(false, false, false)), None);
-        assert_eq!(backup(LOCAL, offer(true, false, false)), Some(BACKUP));
+        assert_eq!(backup(LOCAL, offer(true, false, false)), None);
         let local = profile(LOCAL).unwrap();
         assert_eq!(local.provider_model, LOCAL_OLLAMA);
         assert!(!local.image_input);
