@@ -64,6 +64,7 @@ export function ModelPicker({ models, current, onPick }: Props) {
                   <span className="truncate">{t.levels[m.level]}</span>
                   {m.expensive && <span className="text-xs text-warn">{t.expensive}</span>}
                   {m.level === "light" && <span className="text-xs text-faint">{t.quick}</span>}
+                  {m.level === "uncensored" && <span className="text-xs text-faint">{t.local}</span>}
                 </span>
                 <IconCheck width={14} height={14} className={`shrink-0 text-accent ${on ? "" : "invisible"}`} />
               </button>

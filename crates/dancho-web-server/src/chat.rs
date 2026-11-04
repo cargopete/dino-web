@@ -88,10 +88,7 @@ pub struct Engine {
     /// Usernames allowed into `/api/admin`.
     pub admins: Arc<Vec<String>>,
     pub default_model: String,
-    /// Whether Claude may be picked; it needs its own key.
-    pub claude: bool,
-    /// Whether Qwen may answer; it needs its own key.
-    pub qwen: bool,
+    pub offer: crate::models::Offer,
     pub files: Option<Arc<Store>>,
     pub docgen: Option<Arc<crate::docs::DocGen>>,
     pub extractor: Option<Arc<crate::docs::Extractor>>,
@@ -312,8 +309,10 @@ impl Engine {
             limiter: Arc::default(),
             admins: Arc::default(),
             default_model: crate::models::DEFAULT.into(),
-            claude: false,
-            qwen: true,
+            offer: crate::models::Offer {
+                qwen: true,
+                ..Default::default()
+            },
             files: None,
             docgen: None,
             extractor: None,
@@ -332,15 +331,15 @@ impl Engine {
         self
     }
 
-    #[must_use]
+    #[cfg(test)]
     pub fn with_claude(mut self, claude: bool) -> Self {
-        self.claude = claude;
+        self.offer.claude = claude;
         self
     }
 
     #[must_use]
-    pub fn with_qwen(mut self, qwen: bool) -> Self {
-        self.qwen = qwen;
+    pub fn with_offer(mut self, offer: crate::models::Offer) -> Self {
+        self.offer = offer;
         self
     }
 
@@ -579,7 +578,7 @@ impl Engine {
         let mut tried = self.attempt(ask, &asked_id, &ask.model, tx).await?;
         let mut notes = Vec::new();
         while let Ending::Failed(reason) = &tried.ending
-            && let Some(backup) = crate::models::backup(&tried.model, self.claude, self.qwen)
+            && let Some(backup) = crate::models::backup(&tried.model, self.offer)
             && tried.draft.untouched()
         {
             tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", tried.model);
