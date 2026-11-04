@@ -19,7 +19,7 @@ export type Message = {
 
 export type FileRef = { id: string; url: string; name: string; media_type: string };
 
-export type Level = "light" | "normal" | "ultra";
+export type Level = "light" | "normal" | "uncensored" | "ultra";
 export type Model = { key: string; name: string; level: Level; default: boolean; expensive?: boolean; backup?: { key: string; name: string } };
 
 export type Upload = { id: string; url: string; media_type: string };
