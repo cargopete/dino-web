@@ -26,8 +26,40 @@ pub struct Page {
     pub text: String,
 }
 
+/// Hosts that answer an automated reader with 401 or 403 whatever it sends, so
+/// there is no point spending a 20-second fetch to discover it. Not a policy
+/// and not exhaustive; it only saves time on the ones seen doing it, and the
+/// page is still cited from its search snippet. Extend it as more turn up.
+const KNOWN_BLOCKERS: &[&str] = &["reuters.com", "apnews.com"];
+
+fn blocks_automated_reads(host: &str) -> bool {
+    KNOWN_BLOCKERS
+        .iter()
+        .any(|root| host == *root || host.ends_with(&format!(".{root}")))
+}
+
+/// What to tell the model when a page will not be read, so it falls back to the
+/// snippet or another source rather than retrying the same site.
+fn blocked(host: &str, status: Option<reqwest::StatusCode>) -> String {
+    match status {
+        Some(status) => format!(
+            "the page returned {status}; {host} blocks automated reading. \
+             Use the search result's snippet, or a different source, rather than retrying it."
+        ),
+        None => format!(
+            "{host} blocks automated reading, so fetching it will not work. \
+             Use the search result's snippet, or a different source, rather than retrying it."
+        ),
+    }
+}
+
 pub async fn fetch(raw: &str) -> Result<Page, String> {
     let mut url = Url::parse(raw).map_err(|error| format!("not a URL: {error}"))?;
+    if let Some(host) = url.host_str()
+        && blocks_automated_reads(host)
+    {
+        return Err(blocked(host, None));
+    }
     for _ in 0..=MAX_REDIRECTS {
         let (host, addrs) = public_addrs(&url).await?;
         let client = reqwest::Client::builder()
@@ -54,7 +86,14 @@ pub async fn fetch(raw: &str) -> Result<Page, String> {
             continue;
         }
         if !response.status().is_success() {
-            return Err(format!("the page returned {}", response.status()));
+            let status = response.status();
+            // 401/403 is a bot block, 429 a rate limit, 451 a legal block:
+            // retrying the same site will not help, so send the model elsewhere.
+            if matches!(status.as_u16(), 401 | 403 | 429 | 451) {
+                let host = url.host_str().unwrap_or(raw);
+                return Err(blocked(host, Some(status)));
+            }
+            return Err(format!("the page returned {status}"));
         }
         let content_type = response
             .headers()
@@ -207,6 +246,16 @@ mod tests {
         for ip in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_known_blocker_is_not_even_fetched() {
+        let error = fetch("https://www.reuters.com/world/").await.err().unwrap();
+        assert!(error.contains("blocks automated reading"), "{error}");
+        assert!(blocks_automated_reads("reuters.com"));
+        assert!(blocks_automated_reads("www.apnews.com"));
+        assert!(!blocks_automated_reads("notreuters.com"));
+        assert!(!blocks_automated_reads("example.com"));
     }
 
     #[tokio::test]

@@ -83,6 +83,17 @@ impl Serper {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            // The free plan rejects quoted phrases and operators like `site:`
+            // with a 400. Tell the model to rephrase rather than give up.
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && body.contains("Query pattern not allowed")
+            {
+                return Err(
+                    "this search plan does not allow quoted phrases or operators \
+                            such as site:. Search again with plain keywords instead."
+                        .into(),
+                );
+            }
             return Err(format!(
                 "search returned {status}: {}",
                 truncate(&body, 300)
@@ -324,5 +335,33 @@ mod tests {
     #[test]
     fn says_so_when_there_is_nothing() {
         assert_eq!(render(&SearchResults::default(), 1), "No web results.");
+    }
+
+    #[tokio::test]
+    async fn a_free_plan_operator_rejection_asks_for_plain_keywords() {
+        let serper = axum::Router::new().route(
+            "/search",
+            axum::routing::post(|| async {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    axum::Json(json!({
+                        "message": "Query pattern not allowed for free accounts.",
+                        "statusCode": 400
+                    })),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/search", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, serper).await.unwrap() });
+
+        let search = Serper::with_endpoint("key".into(), endpoint);
+        let error = search
+            .search("\"sportino.eu\" отзиви", 6, None)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.contains("plain keywords"), "{error}");
+        assert!(!error.contains("400"), "{error}");
     }
 }

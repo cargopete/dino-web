@@ -1647,13 +1647,21 @@ fn refusing(text: &str) -> Vec<ModelEvent> {
     round
 }
 
+/// A reply that ran out of room before a word: a genuine non-finish that keeps
+/// nothing, unlike a refusal, which is now shown as a short reply.
+fn ran_out() -> Vec<ModelEvent> {
+    vec![ModelEvent::Finished {
+        reason: StopReason::MaxTokens,
+    }]
+}
+
 #[tokio::test]
 async fn replies_that_did_not_finish_stay_in_the_conversation() {
     let factory = scripted(vec![
         vec![refusing("Take one after breakfast.")],
-        // Nothing kept from either model.
-        vec![refusing("")],
-        vec![refusing("")],
+        // Ran out of room on both models, so nothing is kept.
+        vec![ran_out()],
+        vec![ran_out()],
         vec![saying("Wait two hours.")],
         vec![refusing("You're welcome.")],
         vec![saying("Anything else?")],
@@ -1715,6 +1723,35 @@ async fn replies_that_did_not_finish_stay_in_the_conversation() {
             json!({ "role": "assistant", "content": [{ "type": "text", "text": "You're welcome." }] }),
         ]
     );
+}
+
+#[tokio::test]
+async fn an_empty_refusal_is_shown_as_a_short_reply_without_falling_back() {
+    let factory = scripted(vec![vec![refusing("")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let chat = new_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "a question it will decline" })),
+    )
+    .await;
+
+    // A refusal is not a money or quota failure: the first model answers it, and
+    // no backup is tried. Only one session was created.
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::DEFAULT]);
+
+    // The reply is the polite line, kept as a normal assistant message rather
+    // than surfaced as a bare failure.
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    let messages = saved["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{saved}");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"], crate::lang::Lang::En.cannot_help());
 }
 
 #[tokio::test]

@@ -272,13 +272,17 @@ enum Ending {
     Finished,
     /// The person stopped it; keep what streamed.
     Cancelled,
+    /// The model declined. Shown to the person as a short reply, not an error,
+    /// and not fallen back from, since it is not a money or quota failure. The
+    /// string is the reason recorded in the trace.
+    Refused(String),
     Failed(String),
 }
 
 impl Ending {
     fn reason(&self) -> &str {
         match self {
-            Self::Failed(reason) => reason,
+            Self::Failed(reason) | Self::Refused(reason) => reason,
             _ => "",
         }
     }
@@ -623,10 +627,15 @@ impl Engine {
         let trace = match &ending {
             Ending::Finished => recorder.finish(TraceEnding::Finished, None),
             Ending::Cancelled => recorder.finish(TraceEnding::Stopped, None),
-            Ending::Failed(message) => recorder.finish(TraceEnding::Failed, Some(message.clone())),
+            Ending::Refused(message) | Ending::Failed(message) => {
+                recorder.finish(TraceEnding::Failed, Some(message.clone()))
+            }
         };
 
-        if !text.is_empty() || !made.is_empty() || matches!(ending, Ending::Finished) {
+        if !text.is_empty()
+            || !made.is_empty()
+            || matches!(ending, Ending::Finished | Ending::Refused(_))
+        {
             let reply = self
                 .store_reply(&chat.id, (&text, &sources, suggestions), model, made)
                 .await?;
@@ -965,6 +974,7 @@ impl Engine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn run_turns(
         &self,
         session: &mut dyn ModelSession,
@@ -1043,7 +1053,15 @@ impl Engine {
                     draft.text = std::mem::take(&mut narration);
                 }
                 return match stop {
-                    Some(StopReason::Refusal) => Ending::Failed("the model refused".into()),
+                    // A refusal is not a money or quota failure, so do not fall
+                    // back to another model: show a short plain line as the reply
+                    // instead of a blank error. Keep any text written first.
+                    Some(StopReason::Refusal) => {
+                        if draft.text.trim().is_empty() {
+                            lang.cannot_help().clone_into(&mut draft.text);
+                        }
+                        Ending::Refused("the model refused".into())
+                    }
                     Some(StopReason::MaxTokens) if draft.text.trim().is_empty() => {
                         Ending::Failed("the model ran out of room before answering".into())
                     }
