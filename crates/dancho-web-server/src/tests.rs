@@ -281,7 +281,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
     );
     assert_eq!(
         *factory.tools_offered.lock().unwrap(),
-        ["web_search", "web_fetch", "update_memory"]
+        ["web_search", "web_fetch", "food_diary", "update_memory"]
     );
 
     // The model saw the numbered result, not the raw Serper JSON.

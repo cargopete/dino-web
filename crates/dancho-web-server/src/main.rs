@@ -6,6 +6,7 @@ mod balance;
 mod chat;
 mod config;
 mod db;
+mod diary;
 mod docs;
 mod images;
 mod lang;

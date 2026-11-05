@@ -500,6 +500,7 @@ impl Engine {
         if self.ghost {
             return tools;
         }
+        tools.push(crate::diary::definition());
         tools.push(ToolDefinition {
             name: UPDATE_MEMORY.into(),
             description: "Replace the note you keep about this person with a new full \
@@ -1175,6 +1176,14 @@ impl Engine {
                     done
                 }
                 Outcome::Read(result) => read_done(result, lang),
+                Outcome::Diary(Ok(text)) => tools::Done {
+                    output: dancho_protocol::ToolOutput::success(text),
+                    summary: lang.diary(),
+                    new_sources: Vec::new(),
+                },
+                Outcome::Diary(Err(message)) => {
+                    tools::finish(tools::Raw::Failed(message), &mut draft.sources, lang)
+                }
             };
             if last_round || out_of_time {
                 done.output.content.push_str(
@@ -1224,6 +1233,13 @@ impl Engine {
     async fn run_one(&self, call: &ToolCall, user: &str, chat: &str, lang: Lang) -> Outcome {
         if call.name == UPDATE_MEMORY {
             Outcome::Memory(self.memory_tool(call, user).await)
+        } else if call.name == crate::diary::FOOD_DIARY {
+            Outcome::Diary(if self.ghost {
+                Err("nothing is kept from a ghost chat".into())
+            } else {
+                let today = time::OffsetDateTime::now_utc().date();
+                crate::diary::run(&self.pool, user, &call.arguments, today).await
+            })
         } else if matches!(
             call.name.as_str(),
             MAKE_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET
@@ -1611,6 +1627,7 @@ enum Outcome {
     File(Result<FileRef, String>),
     Memory(Result<String, String>),
     Read(Result<(String, String), String>),
+    Diary(Result<String, String>),
 }
 
 fn read_done(result: Result<(String, String), String>, lang: Lang) -> tools::Done {
