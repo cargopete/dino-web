@@ -93,4 +93,12 @@ impl Lang {
             Self::Bg => "запомнено".into(),
         }
     }
+
+    /// Shown in place of a blank failure when the model declines a request.
+    pub fn cannot_help(self) -> &'static str {
+        match self {
+            Self::En => "Sorry, I can't help with that one.",
+            Self::Bg => "Съжалявам, с това не мога да помогна.",
+        }
+    }
 }
