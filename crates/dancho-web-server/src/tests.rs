@@ -1732,7 +1732,13 @@ async fn an_empty_refusal_is_shown_as_a_short_reply_without_falling_back() {
     let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
     let chat = new_chat(&app).await;
     let uri = format!("/api/chats/{chat}/messages");
-    send(&app, "POST", &uri, Some(json!({ "content": "a question it will decline" }))).await;
+    send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "a question it will decline" })),
+    )
+    .await;
 
     // A refusal is not a money or quota failure: the first model answers it, and
     // no backup is tried. Only one session was created.

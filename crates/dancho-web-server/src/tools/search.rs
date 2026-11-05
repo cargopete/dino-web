@@ -85,11 +85,14 @@ impl Serper {
             let body = response.text().await.unwrap_or_default();
             // The free plan rejects quoted phrases and operators like `site:`
             // with a 400. Tell the model to rephrase rather than give up.
-            if status == reqwest::StatusCode::BAD_REQUEST && body.contains("Query pattern not allowed")
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && body.contains("Query pattern not allowed")
             {
-                return Err("this search plan does not allow quoted phrases or operators \
+                return Err(
+                    "this search plan does not allow quoted phrases or operators \
                             such as site:. Search again with plain keywords instead."
-                    .into());
+                        .into(),
+                );
             }
             return Err(format!(
                 "search returned {status}: {}",
@@ -353,7 +356,11 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, serper).await.unwrap() });
 
         let search = Serper::with_endpoint("key".into(), endpoint);
-        let error = search.search("\"sportino.eu\" отзиви", 6, None).await.err().unwrap();
+        let error = search
+            .search("\"sportino.eu\" отзиви", 6, None)
+            .await
+            .err()
+            .unwrap();
         assert!(error.contains("plain keywords"), "{error}");
         assert!(!error.contains("400"), "{error}");
     }
