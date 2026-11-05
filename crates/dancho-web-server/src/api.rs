@@ -42,6 +42,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/chats/{id}/live", get(follow_reply))
         .route("/api/chats/{id}/stop", post(stop_reply))
+        .route("/api/chats/{id}/split", post(split_chat))
         .route("/api/messages/{id}/feedback", post(feedback))
         .route("/api/models", get(models))
         .route(
@@ -446,6 +447,33 @@ async fn follow_reply(
     })
 }
 
+#[derive(Deserialize)]
+struct Split {
+    reply: String,
+}
+
+/// Moves a new subject, from the question `reply` answered, into a chat of its own.
+async fn split_chat(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<Split>,
+) -> ApiResult<(StatusCode, Json<db::Chat>)> {
+    let engine = place(&engine, &id)?;
+    if engine.is_answering(&id) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "busy",
+            "wait for the reply to finish",
+        ));
+    }
+    let (moved, first) = db::split_chat(&engine.pool, &user, &id, &body.reply)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    db::rename_chat(&engine.pool, &user, &id, &crate::chat::title_from(&first)).await?;
+    Ok((StatusCode::CREATED, Json(moved)))
+}
+
 async fn stop_reply(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
@@ -574,7 +602,14 @@ async fn upload(
     let Some(files) = &engine.files else {
         return Err(ApiError::bad_request("photos are not available"));
     };
-    if let Some(media_type) = crate::images::sniff_document(&body) {
+    let sent_name = headers
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .map(unpercent)
+        .filter(|n| !n.trim().is_empty());
+    if let Some(media_type) =
+        crate::images::sniff_document(&body, sent_name.as_deref().unwrap_or_default())
+    {
         if engine.extractor.is_none() {
             return Err(ApiError::coded(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -589,12 +624,8 @@ async fn upload(
                 "a document is at most 10 MB",
             ));
         }
-        let name = headers
-            .get("x-filename")
-            .and_then(|v| v.to_str().ok())
-            .map(unpercent)
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| format!("document.{}", crate::docs::extension(media_type)));
+        let name =
+            sent_name.unwrap_or_else(|| format!("document.{}", crate::docs::extension(media_type)));
         // The stored title is the name without its extension; downloads add it back.
         let title = name
             .rsplit_once('.')
@@ -625,7 +656,7 @@ async fn upload(
         ApiError::coded(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "not_supported",
-            "send a photo (JPEG, PNG, WebP), a PDF or a Word file",
+            "send a photo (JPEG, PNG, WebP), a PDF, a Word, PowerPoint or Excel file, or a CSV",
         )
     })?;
     let image = files.save(&user, "upload", media_type, &body, None).await?;

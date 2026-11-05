@@ -49,7 +49,7 @@ export type StreamEvent =
   | { event: "sources"; data: { sources: Source[] } }
   | { event: "file"; data: FileRef }
   | { event: "memory"; data: { memory: string } }
-  | { event: "title"; data: { title: string } }
+  | { event: "title"; data: { title: string; changed?: boolean } }
   | { event: "done"; data: Message }
   | { event: "error"; data: { message: string; code?: string } };
 

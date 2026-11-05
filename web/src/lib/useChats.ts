@@ -8,7 +8,7 @@ import { applyEvent, fromMessage, settle, withInterruption, type Turn } from "./
 import type { ChatSummary, FileRef, ImageRef } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
-export type ListError = { kind: "load" | "start" | "rename" | "delete"; detail: string };
+export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split"; detail: string };
 // `local` are files a sensitive chat reads in the browser instead of uploading.
 export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[] };
 // A sensitive chat is a ghost chat whose private details are masked in the tab.
@@ -306,6 +306,10 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
           if (ev.event === "memory") onMemory?.(ev.data.memory);
           if (ev.event === "title") touch(chatId, { title: ev.data.title });
           else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
+          // A sensitive chat's stand-ins and a ghost chat belong to this chat alone.
+          if (ev.event === "title" && ev.data.changed && !masker && !isGhost(chatId)) {
+            patchTurn(chatId, replyKey, (t) => ({ ...t, newSubject: true }));
+          }
           patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
         }
         // The stream ended without the reply finishing: follow it where it went on.
@@ -370,6 +374,21 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     [chats, touch],
   );
 
+  // Moves the subject a reply began, with everything after, into a new chat.
+  const split = useCallback(
+    async (chatId: string, replyId: string) => {
+      try {
+        const moved = await api.splitChat(chatId, replyId);
+        setThreads((all) => without(all, chatId));
+        api.listChats().then(setChats, () => setChats((cs) => [moved, ...cs]));
+        select(moved.id);
+      } catch (e) {
+        setListError({ kind: "split", detail: (e as Error).message });
+      }
+    },
+    [select],
+  );
+
   const remove = useCallback(
     async (id: string) => {
       try {
@@ -413,6 +432,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     stop,
     rename,
     remove,
+    split,
     dismissError: () => setListError(null),
   };
 }
