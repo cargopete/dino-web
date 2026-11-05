@@ -135,7 +135,7 @@ async fn main() -> anyhow::Result<()> {
     if config.serper_api_key.is_none() {
         tracing::warn!("SERPER_API_KEY is not set: web_search is off");
     }
-    let tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
+    let tools = tools_from(&config);
     let offer = models::Offer {
         claude: config.anthropic_api_key.is_some(),
         qwen: config.qwen_api_key.is_some(),
@@ -321,4 +321,14 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
             header::ACCEPT,
             header::HeaderName::from_static("x-filename"),
         ]))
+}
+
+fn tools_from(config: &Config) -> Tools {
+    let tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
+    if let Some(path) = config.transit.as_deref() {
+        tools.with_transit(tools::transit::Transit::open(path.as_ref()))
+    } else {
+        tracing::warn!("DANCHO_WEB_TRANSIT is not set: sofia_transport is off");
+        tools
+    }
 }

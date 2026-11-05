@@ -87,6 +87,13 @@ impl Lang {
         }
     }
 
+    pub fn timetable(self) -> String {
+        match self {
+            Self::En => "read the timetable".into(),
+            Self::Bg => "прочетено разписанието".into(),
+        }
+    }
+
     pub fn made(self, name: &str) -> String {
         match self {
             Self::En => format!("made {name}"),

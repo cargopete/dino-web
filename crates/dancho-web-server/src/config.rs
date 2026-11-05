@@ -44,6 +44,8 @@ pub struct Config {
     pub docgen: Option<String>,
     /// The command that reads text out of PDF, Office and CSV files.
     pub extract: Option<String>,
+    /// The Sofia timetable database `deploy/transit.py` builds.
+    pub transit: Option<String>,
 }
 
 impl Config {
@@ -154,6 +156,7 @@ impl Config {
                 .unwrap_or_default(),
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
             extract: non_empty("DANCHO_WEB_EXTRACT"),
+            transit: non_empty("DANCHO_WEB_TRANSIT"),
             public_url: non_empty("DANCHO_WEB_PUBLIC_URL")
                 .map(|u| u.trim_end_matches('/').to_owned()),
         })
