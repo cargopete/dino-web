@@ -129,6 +129,18 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     [patchTurn, touch, load, onMemory],
   );
 
+  // A reply that was replaced by a newer one leaves the chat's state to it.
+  const release = useCallback(
+    (chatId: string, ctl: AbortController) => {
+      if (controllers.current.get(chatId) === ctl) {
+        controllers.current.delete(chatId);
+        setStreaming((s) => without(s, chatId));
+      }
+      onSettled?.();
+    },
+    [onSettled],
+  );
+
   const resume = useCallback(
     async (chatId: string) => {
       if (controllers.current.has(chatId)) return;
@@ -146,12 +158,10 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         await follow(chatId, replyKey, ctl);
       } finally {
         if (ctl.signal.aborted) patchTurn(chatId, replyKey, (t) => ({ ...settle(t), stopped: true }));
-        controllers.current.delete(chatId);
-        setStreaming((s) => without(s, chatId));
-        onSettled?.();
+        release(chatId, ctl);
       }
     },
-    [follow, patchTurn, onSettled],
+    [follow, patchTurn, release],
   );
 
   const open_ = useCallback(
@@ -286,6 +296,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         },
       }));
 
+      // A question sent mid-reply replaces it; the server stops that reply as well.
+      controllers.current.get(chatId)?.abort();
       const ctl = new AbortController();
       controllers.current.set(chatId, ctl);
       setStreaming((s) => ({ ...s, [chatId]: true }));
@@ -343,12 +355,10 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
               },
         );
       } finally {
-        controllers.current.delete(chatId);
-        setStreaming((s) => without(s, chatId));
-        onSettled?.();
+        release(chatId, ctl);
       }
     },
-    [activeId, modeNext, projectNext, open, patchTurn, touch, lang, t, onSettled, limit, onMemory, follow],
+    [activeId, modeNext, projectNext, open, patchTurn, touch, lang, t, release, limit, onMemory, follow],
   );
 
   // A dropped connection no longer stops a reply, so Stop says so in words.

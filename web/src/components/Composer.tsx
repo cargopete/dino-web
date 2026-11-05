@@ -172,7 +172,9 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
   const ready = photos.flatMap((p) => (p.status === "ready" && p.ref ? [p.ref] : []));
   const readyDocs = docs.flatMap((d) => (d.status === "ready" && d.ref ? [d.ref] : []));
   const local = docs.flatMap((d) => (d.file ? [d.file] : []));
-  const sendable = !busy && !uploading && !failed && (!!text.trim() || ready.length > 0 || readyDocs.length > 0 || local.length > 0);
+  const filled = !!text.trim() || ready.length > 0 || readyDocs.length > 0 || local.length > 0;
+  // Sending while a reply is written stops it and asks this instead.
+  const sendable = !uploading && !failed && filled;
 
   const submit = () => {
     if (!sendable) return;
@@ -332,7 +334,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
             />
           )}
           <span className="flex-1" />
-          {busy ? (
+          {busy && !filled ? (
             <button
               type="button"
               onClick={onStop}

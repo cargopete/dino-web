@@ -3081,6 +3081,66 @@ async fn stop_ends_a_silent_reply_and_frees_the_chat() {
     );
 }
 
+#[tokio::test]
+async fn a_new_question_stops_the_reply_still_running() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), Arc::new(Hanging)));
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ask = |content: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/chats/{chat}/messages"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "content": content }).to_string()))
+            .unwrap()
+    };
+    let response = app.clone().oneshot(ask("meals")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let mut seen = String::new();
+    while !seen.contains("Thinking") {
+        let frame = body.frame().await.unwrap().unwrap();
+        if let Ok(data) = frame.into_data() {
+            seen.push_str(&String::from_utf8_lossy(&data));
+        }
+    }
+
+    // The page lost the first reply and asks again without pressing Stop.
+    let started = std::time::Instant::now();
+    let response = app
+        .clone()
+        .oneshot(ask("a table like yesterday"))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "not refused as answering"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    let mut body = response.into_body();
+    let mut seen = String::new();
+    while !seen.contains("event: user") {
+        let frame = body.frame().await.unwrap().unwrap();
+        if let Ok(data) = frame.into_data() {
+            seen.push_str(&String::from_utf8_lossy(&data));
+        }
+    }
+    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    let said: Vec<&str> = saved["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(said, ["meals", "Thinking", "a table like yesterday"]);
+}
+
 #[test]
 fn qwen_without_its_key_is_a_configuration_error() {
     let sessions = crate::Sessions {
