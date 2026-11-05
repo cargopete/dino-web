@@ -33,16 +33,17 @@ export type Turn = {
   interrupted?: { retry: string };
 };
 
-const TAG = "<suggestions>";
+const TAGS = ["<suggestions>", "<topic>"];
 
-// The suggestions block streams in as text; it is shown as buttons once the reply is done.
+// The suggestions and topic tags stream in as text; the server takes them off
+// once the reply is done, so they are hidden from the first "<".
 export function withoutSuggestions(text: string): string {
   const at = text.lastIndexOf("<");
   if (at < 0) return text;
   const tail = text.slice(at);
-  const full = text.indexOf(TAG);
-  if (full >= 0) return text.slice(0, full).trimEnd();
-  return TAG.startsWith(tail) ? text.slice(0, at).trimEnd() : text;
+  const found = TAGS.map((tag) => text.indexOf(tag)).filter((i) => i >= 0);
+  if (found.length) return text.slice(0, Math.min(...found)).trimEnd();
+  return TAGS.some((tag) => tag.startsWith(tail)) ? text.slice(0, at).trimEnd() : text;
 }
 
 const imageParts = (images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));

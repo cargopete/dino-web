@@ -3452,3 +3452,50 @@ async fn a_cross_origin_upload_may_name_its_file() {
         .to_owned();
     assert!(allowed.contains("x-filename"), "{allowed}");
 }
+
+#[tokio::test]
+async fn a_new_subject_retitles_the_chat() {
+    let factory = scripted(vec![
+        vec![saying("Oak, by the look of it.")],
+        vec![saying(
+            "About 2,400 kcal.\n<suggestions>Less oil | Add a snack</suggestions>\n<topic>Калории за деня</topic>",
+        )],
+        vec![saying("Yes, the pears count.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    let mut titles = Vec::new();
+    for question in [
+        "Is this chest real oak?",
+        "Calories for today?",
+        "And the pears?",
+    ] {
+        let (_, body) = send(&app, "POST", &uri, Some(json!({ "content": question }))).await;
+        let events = sse_events(&body);
+        titles.push(
+            events
+                .iter()
+                .find(|(name, _)| name == "title")
+                .map(|(_, data)| data["title"].as_str().unwrap().to_owned()),
+        );
+        let done = &events.last().unwrap().1;
+        assert!(!done["content"].as_str().unwrap().contains('<'), "{done}");
+    }
+    assert_eq!(
+        titles,
+        [
+            Some("Is this chest real oak?".to_owned()),
+            Some("Калории за деня".to_owned()),
+            None
+        ]
+    );
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(stored["title"], "Калории за деня");
+    assert_eq!(
+        stored["messages"][3]["suggestions"],
+        json!(["Less oil", "Add a snack"])
+    );
+}

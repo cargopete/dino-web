@@ -621,7 +621,7 @@ impl Engine {
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
-        let (text, suggestions) = self
+        let (text, suggestions, topic) = self
             .finish_text(&text, &sources, lang, model, finished, &mut recorder)
             .await;
         let trace = match &ending {
@@ -644,11 +644,7 @@ impl Engine {
                     .await?;
             }
             self.save_trace(&asked_id, Some(&reply.id), &trace).await?;
-            if chat.title == DEFAULT_TITLE {
-                let title = title_from(content);
-                db::rename_chat(&self.pool, user, &chat.id, &title).await?;
-                let _ = tx.send(Event::Title { title }).await;
-            }
+            self.retitle(user, chat, content, topic, tx).await?;
             if let Ending::Failed(message) = &ending {
                 let _ = tx.send(failure(message.clone())).await;
             }
@@ -773,7 +769,28 @@ impl Engine {
         db::save_trace(&self.pool, asked, reply, trace).await
     }
 
-    /// The stored text: suggestions taken off, stray scripts fixed, citations linked.
+    /// Names a new chat from its first message, or renames one whose subject
+    /// the model says has changed.
+    async fn retitle(
+        &self,
+        user: &str,
+        chat: &db::Chat,
+        content: &str,
+        topic: Option<String>,
+        tx: &mpsc::Sender<Event>,
+    ) -> anyhow::Result<()> {
+        let title = match topic {
+            Some(topic) if topic != chat.title => topic,
+            _ if chat.title == DEFAULT_TITLE => title_from(content),
+            _ => return Ok(()),
+        };
+        db::rename_chat(&self.pool, user, &chat.id, &title).await?;
+        let _ = tx.send(Event::Title { title }).await;
+        Ok(())
+    }
+
+    /// The stored text: suggestions and any new topic taken off, stray scripts
+    /// fixed, citations linked.
     async fn finish_text(
         &self,
         text: &str,
@@ -782,14 +799,19 @@ impl Engine {
         model: &str,
         finished: bool,
         recorder: &mut Recorder,
-    ) -> (String, Vec<String>) {
-        let (text, suggestions) = reply_text::split_suggestions(text);
+    ) -> (String, Vec<String>, Option<String>) {
+        let (text, topic) = reply_text::split_topic(text);
+        let (text, suggestions) = reply_text::split_suggestions(&text);
         let text = if finished {
             self.repair_script(model, text, lang, recorder).await
         } else {
             text
         };
-        (reply_text::link_citations(&text, sources), suggestions)
+        (
+            reply_text::link_citations(&text, sources),
+            suggestions,
+            topic,
+        )
     }
 
     /// Rewrites the lines of a reply that hold words in the wrong script.
@@ -1785,6 +1807,9 @@ fn system_prompt(
          Prices, dates, timetables and availability are always searched for, in follow-up \
          questions too: never carry them over from memory or from an earlier answer as if \
          checked. When a plan or budget rests on figures you could not check, say which. A \
+         \"from\" fare or lowest advertised price is a teaser: call it one, and give the price \
+         found for the actual dates when there is one. When the dates, the place or the number \
+         of people change, search again rather than rescaling the earlier figures. A \
          table described as ranked or sorted must be in that order, totals must agree with \
          their parts and with each other, and a cell that would say only \"low price\" gets \
          the price or is left out.\n\n\
@@ -1793,14 +1818,23 @@ fn system_prompt(
          support. A page you read has a number too: it is at the start of the page's text. \
          Cite the article or page that states the claim, not a site's front page or a section \
          index, which will say something else tomorrow; if only a front page carried the story, \
-         read the article first. Never invent a source or a number.\n\n\
+         read the article first. A link to a product, a place or an offer goes to its own \
+         page, the one you read for it, not to a shop's category or search page; when you \
+         have not found its own page, say so rather than link the list. Never invent a source \
+         or a number.\n\n\
          If the person refers to something you cannot see in this conversation, say that you \
          cannot see it and ask them to say it again; never guess what it was about. When a \
          name they give looks like a misspelling of one in your recent replies, check those \
          first and ask if unsure, before searching the web. Asked what a word means when it is \
          in no dictionary and you find no use of it, say so and give your likeliest candidates; \
          never invent a sense for it. Once the person has told you what they can, give your best \
-         guess and how sure you are rather than asking the same question again.\n\n\
+         guess and how sure you are rather than asking the same question again. An estimate \
+         changes only for a new fact: when the person doubts it without giving one, ask the one \
+         question that would change it, such as how much oil was in their portion rather than \
+         the pan, and recompute once with the answer; do not move the number to please them.\n\n\
+         You cannot draw, make or edit pictures. Asked for one, say so plainly, then offer \
+         what you can do: describe the result precisely, or find real photos of something \
+         like it. Do not write prompts for other image tools unless asked for them.\n\n\
          {}\n\n\
          People read this on a phone. Answer the question first, in a few short paragraphs \
          or a list; use at most one table unless asked for more, and few emoji or none. \
@@ -1810,7 +1844,13 @@ fn system_prompt(
          When you need something from the person to go further, or there are obvious next \
          steps, end the reply with one line listing two to four short replies they could tap, \
          in their language, like <suggestions>Only there | Return trip | Any airport</suggestions>. \
-         Each is what the person would say, at most a few words. Leave it out otherwise.\n\n\
+         Each is what the person would say, at most a few words. When you ask them to choose \
+         between options you listed, the suggestions are those options, shortened. Leave it out \
+         otherwise.\n\n\
+         When the person's latest message starts a subject unrelated to everything earlier in \
+         this chat, end the reply, after any suggestions, with a new title for the chat of at \
+         most six words in their language, like <topic>Калории за деня</topic>. Leave it out \
+         when the subject goes on.\n\n\
          {remembering}",
         lang.reply_rule()
     )
