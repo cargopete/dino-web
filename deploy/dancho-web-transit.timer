@@ -1,0 +1,11 @@
+[Unit]
+Description=dancho web nightly timetable rebuild
+
+[Timer]
+# Sofia Traffic publishes the feed at about 03:30.
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

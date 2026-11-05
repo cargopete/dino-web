@@ -1,0 +1,7 @@
+[Unit]
+Description=dancho web: rebuild the Sofia timetable from Sofia Traffic's GTFS feed
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /home/pepe/dancho-web/deploy/transit.py /home/pepe/dancho-web/data/transit.sqlite
