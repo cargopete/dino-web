@@ -41,6 +41,8 @@ export const api = {
   renameChat: (id: string, title: string) =>
     call<ChatSummary>(`/chats/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
   deleteChat: (id: string) => call<void>(`/chats/${id}`, { method: "DELETE" }),
+  splitChat: (id: string, reply: string) =>
+    call<ChatSummary>(`/chats/${id}/split`, { method: "POST", body: JSON.stringify({ reply }) }),
   // Survives the page closing; best effort, as the server sweeps idle ghosts anyway.
   deleteOnExit: (id: string) =>
     void fetch(`${BASE}/api/chats/${id}`, { method: "DELETE", credentials: "include", keepalive: true }).catch(() => {}),

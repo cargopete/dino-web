@@ -10,6 +10,26 @@ const CLOSE: &str = "</suggestions>";
 pub const MAX_SUGGESTIONS: usize = 4;
 const MAX_SUGGESTION_CHARS: usize = 80;
 
+const TOPIC_OPEN: &str = "<topic>";
+const TOPIC_CLOSE: &str = "</topic>";
+const MAX_TOPIC_CHARS: usize = 80;
+
+/// Takes a `<topic>New title</topic>` tag out of the reply, wherever it is:
+/// the model's title for a chat whose subject has just changed.
+pub fn split_topic(text: &str) -> (String, Option<String>) {
+    let Some(start) = text.find(TOPIC_OPEN) else {
+        return (text.to_owned(), None);
+    };
+    let rest = &text[start + TOPIC_OPEN.len()..];
+    let (inner, after) = rest.find(TOPIC_CLOSE).map_or((rest, ""), |end| {
+        (&rest[..end], &rest[end + TOPIC_CLOSE.len()..])
+    });
+    let topic = inner.split_whitespace().collect::<Vec<_>>().join(" ");
+    let topic = (!topic.is_empty() && topic.chars().count() <= MAX_TOPIC_CHARS).then_some(topic);
+    let text = format!("{}{}", text[..start].trim_end(), after.trim_end());
+    (text.trim_end().to_owned(), topic)
+}
+
 /// Takes the trailing `<suggestions>a | b</suggestions>` block off the reply.
 pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
     let Some(start) = text.rfind(OPEN) else {
@@ -44,9 +64,50 @@ pub fn link_citations(text: &str, sources: &[Source]) -> String {
         if fenced {
             out.push_str(line);
         } else {
-            link_line(line, sources, &mut out);
+            let mut linked = String::with_capacity(line.len());
+            link_line(line, sources, &mut linked);
+            out.push_str(&without_repeated_citations(&linked));
         }
     }
+    out
+}
+
+/// Drops a numbered citation whose URL the same line already links by name,
+/// as in `[See the sofa](u) [3](u)`, which shows one page twice.
+fn without_repeated_citations(line: &str) -> String {
+    // Each link as (start, end past its `)`, label, target).
+    let mut links: Vec<(usize, usize, &str, &str)> = Vec::new();
+    let mut from = 0;
+    while let Some(at) = line[from..].find("](").map(|at| from + at) {
+        let target_start = at + 2;
+        let Some(end) = line[target_start..].find(')').map(|e| target_start + e) else {
+            break;
+        };
+        if let Some(start) = line[..at].rfind('[') {
+            links.push((
+                start,
+                end + 1,
+                &line[start + 1..at],
+                &line[target_start..end],
+            ));
+        }
+        from = end + 1;
+    }
+    let numbered = |label: &str| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit());
+    let named: Vec<&str> = links
+        .iter()
+        .filter(|(_, _, label, _)| !numbered(label))
+        .map(|&(_, _, _, target)| target)
+        .collect();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    for &(start, end, label, target) in &links {
+        if numbered(label) && named.contains(&target) && start >= copied {
+            out.push_str(line[copied..start].trim_end_matches(' '));
+            copied = end;
+        }
+    }
+    out.push_str(&line[copied..]);
     out
 }
 
@@ -145,6 +206,43 @@ mod tests {
             url: url.into(),
             snippet: String::new(),
         }
+    }
+
+    #[test]
+    fn a_named_link_is_not_cited_again() {
+        let sources = vec![
+            source("https://mondo.bg/divani"),
+            source("https://mondo.bg/riga"),
+        ];
+        assert_eq!(
+            link_citations(
+                "- **Riga**: [Виж модела](https://mondo.bg/riga) [2](https://mondo.bg/riga)\n- Sidney [1]\n",
+                &sources
+            ),
+            "- **Riga**: [Виж модела](https://mondo.bg/riga)\n- Sidney [1](https://mondo.bg/divani)\n"
+        );
+        assert_eq!(
+            link_citations("[Riga](https://mondo.bg/riga) is plush [1].", &sources),
+            "[Riga](https://mondo.bg/riga) is plush [1](https://mondo.bg/divani)."
+        );
+    }
+
+    #[test]
+    fn topic_comes_out_wherever_it_is() {
+        let (text, topic) = split_topic(
+            "Answer.\n<suggestions>a | b</suggestions>\n<topic> Калории\n за деня </topic>\n",
+        );
+        assert_eq!(text, "Answer.\n<suggestions>a | b</suggestions>");
+        assert_eq!(topic.as_deref(), Some("Калории за деня"));
+        let (text, topic) =
+            split_topic("Answer.\n<topic>Sofas</topic>\n<suggestions>a</suggestions>");
+        assert_eq!(text, "Answer.\n<suggestions>a</suggestions>");
+        assert_eq!(topic.as_deref(), Some("Sofas"));
+        assert_eq!(
+            split_topic("Answer.\n<topic> </topic>"),
+            ("Answer.".to_owned(), None)
+        );
+        assert_eq!(split_topic("No tag."), ("No tag.".to_owned(), None));
     }
 
     #[test]

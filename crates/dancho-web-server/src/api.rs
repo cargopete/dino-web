@@ -42,6 +42,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/chats/{id}/live", get(follow_reply))
         .route("/api/chats/{id}/stop", post(stop_reply))
+        .route("/api/chats/{id}/split", post(split_chat))
         .route("/api/messages/{id}/feedback", post(feedback))
         .route("/api/models", get(models))
         .route(
@@ -444,6 +445,33 @@ async fn follow_reply(
         Some(rx) => events(rx).into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     })
+}
+
+#[derive(Deserialize)]
+struct Split {
+    reply: String,
+}
+
+/// Moves a new subject, from the question `reply` answered, into a chat of its own.
+async fn split_chat(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<Split>,
+) -> ApiResult<(StatusCode, Json<db::Chat>)> {
+    let engine = place(&engine, &id)?;
+    if engine.is_answering(&id) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "busy",
+            "wait for the reply to finish",
+        ));
+    }
+    let (moved, first) = db::split_chat(&engine.pool, &user, &id, &body.reply)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    db::rename_chat(&engine.pool, &user, &id, &crate::chat::title_from(&first)).await?;
+    Ok((StatusCode::CREATED, Json(moved)))
 }
 
 async fn stop_reply(

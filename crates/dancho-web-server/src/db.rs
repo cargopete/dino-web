@@ -236,6 +236,75 @@ pub async fn rename_chat(
     .await?)
 }
 
+/// Moves `reply`'s question and everything after it into a new chat under
+/// the current title, for a subject that started there. Both chats lose their
+/// saved model history and rebuild it from their messages. `None` when there
+/// is no such reply, or nothing before its question to leave behind. Returns
+/// the new chat and the first question left in the old one.
+pub async fn split_chat(
+    pool: &SqlitePool,
+    user: &str,
+    chat: &str,
+    reply: &str,
+) -> Result<Option<(Chat, String)>> {
+    let mut tx = pool.begin().await?;
+    let Some((title, project)): Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT title, project_id FROM chats WHERE id = ? AND user_id = ?")
+            .bind(chat)
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let from: Option<i64> = sqlx::query_scalar(
+        "SELECT max(q.seq) FROM messages q JOIN messages a ON a.chat_id = q.chat_id \
+         WHERE a.id = ? AND a.chat_id = ? AND a.role = 'assistant' \
+         AND q.role = 'user' AND q.seq < a.seq",
+    )
+    .bind(reply)
+    .bind(chat)
+    .fetch_one(&mut *tx)
+    .await?;
+    let Some(from) = from else {
+        return Ok(None);
+    };
+    let first: Option<String> = sqlx::query_scalar(
+        "SELECT content FROM messages WHERE chat_id = ? AND role = 'user' AND seq < ? \
+         ORDER BY seq LIMIT 1",
+    )
+    .bind(chat)
+    .bind(from)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(first) = first else {
+        return Ok(None);
+    };
+    let moved: Chat = sqlx::query_as(
+        "INSERT INTO chats (id, user_id, title, project_id) VALUES (?, ?, ?, ?) \
+         RETURNING id, title, updated_at, project_id",
+    )
+    .bind(new_id())
+    .bind(user)
+    .bind(&title)
+    .bind(&project)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE messages SET chat_id = ? WHERE chat_id = ? AND seq >= ?")
+        .bind(&moved.id)
+        .bind(chat)
+        .bind(from)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM chat_state WHERE chat_id IN (?, ?)")
+        .bind(chat)
+        .bind(&moved.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some((moved, first)))
+}
+
 pub async fn delete_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<bool> {
     let done = sqlx::query("DELETE FROM chats WHERE id = ? AND user_id = ?")
         .bind(chat)
