@@ -319,7 +319,10 @@ const MAX_DOCUMENTS: usize = 3;
 
 const MAX_IMAGES: usize = 4;
 
-fn claim(engine: &Engine, chat: &str) -> ApiResult<crate::chat::Busy> {
+/// The chat, free for a new reply. A question sent while one is still being
+/// written stops it first, as Stop would, so asking again is never refused
+/// for a reply the page had already given up on.
+async fn claim(engine: &Engine, chat: &str) -> ApiResult<crate::chat::Busy> {
     if engine.is_draining() {
         return Err(ApiError::coded(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -327,9 +330,25 @@ fn claim(engine: &Engine, chat: &str) -> ApiResult<crate::chat::Busy> {
             "the server is restarting; try again in a minute",
         ));
     }
+    if let Some(busy) = engine.claim(chat) {
+        return Ok(busy);
+    }
+    stop_and_wait(engine, chat).await;
     engine
         .claim(chat)
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "this chat is already answering"))
+}
+
+/// Stops the chat's reply and waits, up to 15 s, until it has saved what it kept.
+async fn stop_and_wait(engine: &Engine, chat: &str) {
+    if engine.live.stop(chat) {
+        for _ in 0..150 {
+            if !engine.is_answering(chat) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
 }
 
 async fn send_message(
@@ -387,7 +406,7 @@ async fn send_message(
             "choose a new password first",
         ));
     }
-    let busy = claim(&engine, &chat.id)?;
+    let busy = claim(&engine, &chat.id).await?;
     if !auth::take_message(&engine.accounts, &user, engine.daily_limit).await? {
         return Err(ApiError::coded(
             StatusCode::TOO_MANY_REQUESTS,
@@ -483,16 +502,8 @@ async fn stop_reply(
     db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    // Answer once the reply has saved what it kept, so the next question is not
-    // refused as the chat still answering.
-    if engine.live.stop(&id) {
-        for _ in 0..150 {
-            if !engine.is_answering(&id) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-    }
+    // Answer once the reply has saved what it kept.
+    stop_and_wait(&engine, &id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
