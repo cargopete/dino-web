@@ -229,6 +229,8 @@ pub enum Event {
     },
     Title {
         title: String,
+        /// Renamed for a new subject, not named for the first time.
+        changed: bool,
     },
     File(FileRef),
     Memory {
@@ -779,13 +781,14 @@ impl Engine {
         topic: Option<String>,
         tx: &mpsc::Sender<Event>,
     ) -> anyhow::Result<()> {
+        let changed = chat.title != DEFAULT_TITLE;
         let title = match topic {
             Some(topic) if topic != chat.title => topic,
-            _ if chat.title == DEFAULT_TITLE => title_from(content),
+            _ if !changed => title_from(content),
             _ => return Ok(()),
         };
         db::rename_chat(&self.pool, user, &chat.id, &title).await?;
-        let _ = tx.send(Event::Title { title }).await;
+        let _ = tx.send(Event::Title { title, changed }).await;
         Ok(())
     }
 
@@ -1935,7 +1938,7 @@ const GHOST_RULE: &str = "This is a ghost chat: it is not saved to the person's 
      earlier chats and remember nothing from this one. If asked to remember something, say that \
      a ghost chat cannot.";
 
-fn title_from(content: &str) -> String {
+pub fn title_from(content: &str) -> String {
     const MAX: usize = 60;
     let line = content
         .lines()

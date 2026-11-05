@@ -19,12 +19,13 @@ type Props = {
   restore?: (text: string) => string;
   // Absent while a reply is being written, so nothing can be sent twice.
   onSend?: (text: string) => void;
+  onSplit?: (replyId: string) => void;
 };
 
-export function TurnView({ turn, names, latest, ghost, restore, onSend }: Props) {
+export function TurnView({ turn, names, latest, ghost, restore, onSend, onSplit }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onSplit={onSplit} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -58,7 +59,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, onSend }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, onSend, onSplit }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -110,6 +111,15 @@ function AssistantTurn({ turn, names, latest, ghost, onSend }: Props) {
             </div>
           )}
         </div>
+      )}
+      {latest && onSplit && !turn.streaming && turn.newSubject && turn.messageId && (
+        <button
+          type="button"
+          onClick={() => onSplit(turn.messageId!)}
+          className="label mt-4 block text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent"
+        >
+          {t.moveToNewChat}
+        </button>
       )}
       {latest && onSend && !turn.streaming && !!turn.suggestions?.length && (
         <div role="group" aria-label={t.suggested} className="mt-4 flex flex-wrap gap-2">

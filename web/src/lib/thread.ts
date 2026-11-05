@@ -29,6 +29,8 @@ export type Turn = {
   messageId?: string;
   feedback?: Feedback | null;
   suggestions?: string[];
+  // This reply began a new subject, which can be moved to a chat of its own.
+  newSubject?: boolean;
   // Stands in for a reply that never arrived; `retry` is the question to send again.
   interrupted?: { retry: string };
 };
