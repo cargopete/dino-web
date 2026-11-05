@@ -80,6 +80,13 @@ impl Lang {
         }
     }
 
+    pub fn diary(self) -> String {
+        match self {
+            Self::En => "food diary".into(),
+            Self::Bg => "хранителен дневник".into(),
+        }
+    }
+
     pub fn made(self, name: &str) -> String {
         match self {
             Self::En => format!("made {name}"),

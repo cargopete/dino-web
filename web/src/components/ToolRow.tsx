@@ -25,6 +25,9 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "make_slides") {
     return { verb: running ? t.makingSlides : t.madeSlides, object: tool.input.title ?? "" };
   }
+  if (tool.name === "food_diary") {
+    return { verb: tool.input.action === "save_day" ? t.savedToDiary : t.readDiary, object: tool.input.day ?? "" };
+  }
   if (tool.name === "update_memory") {
     return { verb: running ? t.remembering : t.remembered, object: "" };
   }
