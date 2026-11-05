@@ -2005,7 +2005,17 @@ async fn documents_and_slides() {
                 "make_document",
                 json!({ "title": " ", "blocks": [{ "type": "paragraph", "text": "x" }] }),
             ),
-            saying("Both are ready."),
+            calling(
+                "m5",
+                "make_spreadsheet",
+                json!({ "title": "Бюджет", "sheets": [{ "name": "2027", "rows": [["Перо", "Сума"], ["Общо", "=SUM(B2:B3)"]] }] }),
+            ),
+            calling(
+                "m6",
+                "make_spreadsheet",
+                json!({ "title": "Empty", "sheets": [] }),
+            ),
+            saying("All are ready."),
         ]])),
         inputs: Arc::default(),
         restored: Arc::default(),
@@ -2060,7 +2070,7 @@ async fn documents_and_slides() {
         .filter(|(n, _)| n == "file")
         .map(|(_, d)| d)
         .collect();
-    assert_eq!(files.len(), 2, "{events:?}");
+    assert_eq!(files.len(), 3, "{events:?}");
     assert_eq!(files[0]["name"], "Писмо до общината.docx");
     assert_eq!(files[1]["name"], "Cats.pptx");
     assert!(
@@ -2077,6 +2087,12 @@ async fn documents_and_slides() {
     assert_eq!(summaries[0], "made Писмо до общината.docx");
     assert!(summaries[2].contains("no image nope"), "{summaries:?}");
     assert!(summaries[3].contains("title is needed"), "{summaries:?}");
+    assert_eq!(files[2]["name"], "Бюджет.xlsx");
+    assert_eq!(files[2]["media_type"], crate::docs::XLSX);
+    assert!(
+        summaries[5].contains("`sheets` holds 1 to 20"),
+        "{summaries:?}"
+    );
 
     // The generator got the outline, the kind, and the photo as a path on disk.
     let specs: Vec<Value> = std::fs::read_to_string(&seen)
@@ -2085,7 +2101,9 @@ async fn documents_and_slides() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(specs.len(), 2, "refused outlines never reach the generator");
+    assert_eq!(specs.len(), 3, "refused outlines never reach the generator");
+    assert_eq!(specs[2]["kind"], "xlsx");
+    assert_eq!(specs[2]["sheets"][0]["rows"][1][1], "=SUM(B2:B3)");
     assert_eq!(specs[0]["kind"], "docx");
     assert_eq!(
         specs[0]["blocks"][1]["path"],
@@ -2101,7 +2119,7 @@ async fn documents_and_slides() {
     let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
     let stored: Value = serde_json::from_str(&body).unwrap();
     let reply = &stored["messages"][1];
-    assert_eq!(reply["files"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["files"].as_array().unwrap().len(), 3);
     assert!(
         reply["images"].as_array().unwrap().is_empty(),
         "documents are not pictures"
@@ -2252,7 +2270,7 @@ async fn documents_read_back_in_their_own_chat() {
         refused["summary"]
             .as_str()
             .unwrap()
-            .contains("no document or deck has been made in this chat")
+            .contains("no document, deck or spreadsheet has been made in this chat")
     );
 }
 
@@ -2312,7 +2330,14 @@ async fn documents_in() {
     assert_eq!(pdf["name"], "Договор.pdf");
     assert_eq!(pdf["media_type"], "application/pdf");
     let (_, scan) = upload_named(&app, "scan.pdf", b"%PDF-1.4 scan").await;
-    let (status, body) = upload_named(&app, "sheet.xlsx", b"PK\x03\x04....xl/workbook.xml").await;
+    let (status, sheet) = upload_named(&app, "sheet.xlsx", b"PK\x03\x04....xl/workbook.xml").await;
+    assert_eq!(status, StatusCode::CREATED, "{sheet}");
+    assert_eq!(sheet["name"], "sheet.xlsx");
+    assert_eq!(sheet["media_type"], crate::docs::XLSX);
+    let (status, csv) = upload_named(&app, "bank.csv", "Дата;Сума\n".as_bytes()).await;
+    assert_eq!(status, StatusCode::CREATED, "{csv}");
+    assert_eq!(csv["media_type"], crate::docs::CSV);
+    let (status, body) = upload_named(&app, "archive.zip", b"PK\x03\x04....other").await;
     assert_eq!(
         (status, body["code"].as_str()),
         (StatusCode::UNSUPPORTED_MEDIA_TYPE, Some("not_supported"))

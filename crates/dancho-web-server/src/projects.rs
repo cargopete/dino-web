@@ -507,13 +507,10 @@ pub async fn read(
     };
     let parts = parts(text);
     let index = match (page, part) {
-        (Some(page), _) => {
-            let marker = format!("[page {page}]");
-            parts
-                .iter()
-                .position(|p| p.lines().any(|l| l == marker))
-                .ok_or_else(|| format!("{name} has no page {page}"))?
-        }
+        (Some(page), _) => parts
+            .iter()
+            .position(|p| p.lines().any(|l| marker(l) == Some(page)))
+            .ok_or_else(|| format!("{name} has no page {page}"))?,
         (None, Some(part)) => part.saturating_sub(1),
         (None, None) => 0,
     };
@@ -704,7 +701,7 @@ fn match_query(query: &str) -> Option<String> {
 }
 
 /// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, each
-/// within one page or slide where the text marks them, as `extract.py` does.
+/// within one page, slide or sheet where the text marks them, as `extract.py` does.
 fn passages(text: &str) -> Vec<(String, Option<i64>)> {
     let mut out = Vec::new();
     let mut page = None;
@@ -762,6 +759,9 @@ fn tidy(text: &str) -> String {
 
 fn marker(line: &str) -> Option<i64> {
     let inner = line.trim().strip_prefix('[')?.strip_suffix(']')?;
+    if let Some(sheet) = inner.strip_prefix("sheet ") {
+        return sheet.split_once(':')?.0.parse().ok();
+    }
     let number = inner
         .strip_prefix("page ")
         .or_else(|| inner.strip_prefix("slide "))?;
@@ -827,6 +827,16 @@ mod tests {
             tidy("[page 1]   \nЧл. 1.    Текст   \n\n\n\n  Още.  \n   \n"),
             "[page 1]\nЧл. 1. Текст\n\nОще."
         );
+    }
+
+    #[test]
+    fn sheets_count_as_pages() {
+        let text = "[sheet 1: Бюджет: 2027]\n1 | a\n\n[sheet 2: Други]\n1 | b";
+        assert_eq!(
+            passages(text),
+            [("1 | a".to_owned(), Some(1)), ("1 | b".to_owned(), Some(2))]
+        );
+        assert_eq!(marker("[sheet x]"), None);
     }
 
     #[test]
