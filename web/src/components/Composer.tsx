@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { Models } from "@/lib/models";
-import { kindOf, MAX_FILE_BYTES, type FileKind } from "@/lib/files";
+import { DOCUMENT_ACCEPT, kindOf, MAX_FILE_BYTES, type FileKind } from "@/lib/files";
 import { MAX_LOCAL_BYTES } from "@/lib/sensitive";
 import type { Mode } from "@/lib/useChats";
 import { toJpeg, Unreadable } from "@/lib/photos";
@@ -18,7 +18,7 @@ import { ModelPicker } from "./ModelPicker";
 
 const MAX_PHOTOS = 4;
 const MAX_FILES = 3;
-const ACCEPT = "image/*,.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const ACCEPT = `image/*,${DOCUMENT_ACCEPT}`;
 
 type Status = "uploading" | "ready" | "failed";
 type Photo = { key: number; preview: string; status: Status; ref?: ImageRef };
@@ -118,7 +118,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
     const notes: string[] = [];
     const typed = chosen.flatMap((file) => {
       const kind = kindOf(file.type, file.name);
-      if (kind !== "PDF" && kind !== "DOCX") {
+      if (!kind) {
         notes.push(t.notSupported);
         return [];
       }

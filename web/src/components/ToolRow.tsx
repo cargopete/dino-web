@@ -29,6 +29,9 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
     const object = [tool.input.line, tool.input.stop].filter(Boolean).join(", ");
     return { verb: running ? t.checkingTimetable : t.checkedTimetable, object };
   }
+  if (tool.name === "make_spreadsheet") {
+    return { verb: running ? t.makingSpreadsheet : t.madeSpreadsheet, object: tool.input.title ?? "" };
+  }
   if (tool.name === "update_memory") {
     return { verb: running ? t.remembering : t.remembered, object: "" };
   }

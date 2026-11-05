@@ -2005,7 +2005,17 @@ async fn documents_and_slides() {
                 "make_document",
                 json!({ "title": " ", "blocks": [{ "type": "paragraph", "text": "x" }] }),
             ),
-            saying("Both are ready."),
+            calling(
+                "m5",
+                "make_spreadsheet",
+                json!({ "title": "Бюджет", "sheets": [{ "name": "2027", "rows": [["Перо", "Сума"], ["Общо", "=SUM(B2:B3)"]] }] }),
+            ),
+            calling(
+                "m6",
+                "make_spreadsheet",
+                json!({ "title": "Empty", "sheets": [] }),
+            ),
+            saying("All are ready."),
         ]])),
         inputs: Arc::default(),
         restored: Arc::default(),
@@ -2060,7 +2070,7 @@ async fn documents_and_slides() {
         .filter(|(n, _)| n == "file")
         .map(|(_, d)| d)
         .collect();
-    assert_eq!(files.len(), 2, "{events:?}");
+    assert_eq!(files.len(), 3, "{events:?}");
     assert_eq!(files[0]["name"], "Писмо до общината.docx");
     assert_eq!(files[1]["name"], "Cats.pptx");
     assert!(
@@ -2077,6 +2087,12 @@ async fn documents_and_slides() {
     assert_eq!(summaries[0], "made Писмо до общината.docx");
     assert!(summaries[2].contains("no image nope"), "{summaries:?}");
     assert!(summaries[3].contains("title is needed"), "{summaries:?}");
+    assert_eq!(files[2]["name"], "Бюджет.xlsx");
+    assert_eq!(files[2]["media_type"], crate::docs::XLSX);
+    assert!(
+        summaries[5].contains("`sheets` holds 1 to 20"),
+        "{summaries:?}"
+    );
 
     // The generator got the outline, the kind, and the photo as a path on disk.
     let specs: Vec<Value> = std::fs::read_to_string(&seen)
@@ -2085,7 +2101,9 @@ async fn documents_and_slides() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(specs.len(), 2, "refused outlines never reach the generator");
+    assert_eq!(specs.len(), 3, "refused outlines never reach the generator");
+    assert_eq!(specs[2]["kind"], "xlsx");
+    assert_eq!(specs[2]["sheets"][0]["rows"][1][1], "=SUM(B2:B3)");
     assert_eq!(specs[0]["kind"], "docx");
     assert_eq!(
         specs[0]["blocks"][1]["path"],
@@ -2101,7 +2119,7 @@ async fn documents_and_slides() {
     let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
     let stored: Value = serde_json::from_str(&body).unwrap();
     let reply = &stored["messages"][1];
-    assert_eq!(reply["files"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["files"].as_array().unwrap().len(), 3);
     assert!(
         reply["images"].as_array().unwrap().is_empty(),
         "documents are not pictures"
@@ -2252,7 +2270,7 @@ async fn documents_read_back_in_their_own_chat() {
         refused["summary"]
             .as_str()
             .unwrap()
-            .contains("no document or deck has been made in this chat")
+            .contains("no document, deck or spreadsheet has been made in this chat")
     );
 }
 
@@ -2312,7 +2330,14 @@ async fn documents_in() {
     assert_eq!(pdf["name"], "Договор.pdf");
     assert_eq!(pdf["media_type"], "application/pdf");
     let (_, scan) = upload_named(&app, "scan.pdf", b"%PDF-1.4 scan").await;
-    let (status, body) = upload_named(&app, "sheet.xlsx", b"PK\x03\x04....xl/workbook.xml").await;
+    let (status, sheet) = upload_named(&app, "sheet.xlsx", b"PK\x03\x04....xl/workbook.xml").await;
+    assert_eq!(status, StatusCode::CREATED, "{sheet}");
+    assert_eq!(sheet["name"], "sheet.xlsx");
+    assert_eq!(sheet["media_type"], crate::docs::XLSX);
+    let (status, csv) = upload_named(&app, "bank.csv", "Дата;Сума\n".as_bytes()).await;
+    assert_eq!(status, StatusCode::CREATED, "{csv}");
+    assert_eq!(csv["media_type"], crate::docs::CSV);
+    let (status, body) = upload_named(&app, "archive.zip", b"PK\x03\x04....other").await;
     assert_eq!(
         (status, body["code"].as_str()),
         (StatusCode::UNSUPPORTED_MEDIA_TYPE, Some("not_supported"))
@@ -3451,4 +3476,93 @@ async fn a_cross_origin_upload_may_name_its_file() {
         .unwrap()
         .to_owned();
     assert!(allowed.contains("x-filename"), "{allowed}");
+}
+
+#[tokio::test]
+async fn a_new_subject_retitles_the_chat() {
+    let factory = scripted(vec![
+        vec![saying("Oak, by the look of it.")],
+        vec![saying(
+            "About 2,400 kcal.\n<suggestions>Less oil | Add a snack</suggestions>\n<topic>Калории за деня</topic>",
+        )],
+        vec![saying("Yes, the pears count.")],
+        vec![saying("About 300 kcal more.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    let mut titles = Vec::new();
+    for question in [
+        "Is this chest real oak?",
+        "Calories for today?",
+        "And the pears?",
+    ] {
+        let (_, body) = send(&app, "POST", &uri, Some(json!({ "content": question }))).await;
+        let events = sse_events(&body);
+        titles.push(
+            events
+                .iter()
+                .find(|(name, _)| name == "title")
+                .map(|(_, data)| data["title"].as_str().unwrap().to_owned()),
+        );
+        let done = &events.last().unwrap().1;
+        assert!(!done["content"].as_str().unwrap().contains('<'), "{done}");
+    }
+    assert_eq!(
+        titles,
+        [
+            Some("Is this chest real oak?".to_owned()),
+            Some("Калории за деня".to_owned()),
+            None
+        ]
+    );
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(stored["title"], "Калории за деня");
+    assert_eq!(
+        stored["messages"][3]["suggestions"],
+        json!(["Less oil", "Add a snack"])
+    );
+
+    // The new subject moves to a chat of its own, from the question it began with.
+    let reply = |n: usize| stored["messages"][n]["id"].as_str().unwrap().to_owned();
+    let split = format!("/api/chats/{id}/split");
+    let (status, _) = send(&app, "POST", &split, Some(json!({ "reply": reply(1) }))).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "nothing would be left behind"
+    );
+    let (status, body) = send(&app, "POST", &split, Some(json!({ "reply": reply(3) }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let moved: Value = serde_json::from_str(&body).unwrap();
+    let moved_id = moved["id"].as_str().unwrap();
+    assert_eq!(moved["title"], "Калории за деня");
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    let old: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(old["title"], "Is this chest real oak?");
+    assert_eq!(old["messages"].as_array().unwrap().len(), 2);
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{moved_id}"), None).await;
+    let new: Value = serde_json::from_str(&body).unwrap();
+    let asked: Vec<&str> = new["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(asked, ["Calories for today?", "And the pears?"]);
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{moved_id}/messages"),
+        Some(json!({ "content": "And a snack?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        sse_events(&body).last().unwrap().1["content"],
+        "About 300 kcal more."
+    );
 }

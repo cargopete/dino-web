@@ -42,7 +42,7 @@ pub struct Config {
     pub public_url: Option<String>,
     /// The command that builds documents, e.g. `python3 deploy/docgen.py`.
     pub docgen: Option<String>,
-    /// The command that reads text out of PDFs and Word files.
+    /// The command that reads text out of PDF, Office and CSV files.
     pub extract: Option<String>,
     /// The Sofia timetable database `deploy/transit.py` builds.
     pub transit: Option<String>,
