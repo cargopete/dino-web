@@ -85,7 +85,7 @@ const en = {
   privacy: "Privacy",
   consentLead: "Your conversations are kept.",
   consentBody:
-    "dancho stores your account and every conversation in full, including the searches it runs and the pages it reads, and any feedback you give. The operator reviews conversations to check that dancho behaves correctly and to improve it. To answer you, your messages and anything you attach are sent to the company running the level you pick: Moonshot AI (Singapore) for Normal, and Anthropic (USA) for Light and Ultra. When Normal's model is unavailable, Alibaba Cloud (Singapore) or Anthropic answers in its place. Search queries go to Serper and Google. Your data is kept until you delete your account, which you can do at any time from the menu; that removes everything.",
+    "dancho stores your account and every conversation in full, including the searches it runs and the pages it reads, and any feedback you give. If you ask it to count what you eat, it also keeps a food diary of those meals and its estimates, and deletes any day you ask it to. The operator reviews conversations to check that dancho behaves correctly and to improve it. To answer you, your messages and anything you attach are sent to the company running the level you pick: Moonshot AI (Singapore) for Normal, and Anthropic (USA) for Light and Ultra. When Normal's model is unavailable, Alibaba Cloud (Singapore) or Anthropic answers in its place. Search queries go to Serper and Google. Your data is kept until you delete your account, which you can do at any time from the menu; that removes everything.",
   contact: (email: string) => `Contact: ${email}`,
   accept: "Accept",
   decline: "Decline",
@@ -173,7 +173,7 @@ const en = {
   ghostLeave: "Leave the ghost chat",
   ghostTitle: "Nothing here is kept.",
   ghostBody:
-    "A ghost chat is not saved to your chats, the operator cannot see it, and dancho neither reads nor adds to its memory of you. It is deleted when you leave it, or a day after it was last used. Messages still go to the model to be answered, and count towards today's limit.",
+    "A ghost chat is not saved to your chats, the operator cannot see it, and dancho neither reads nor adds to its memory of you or your food diary. It is deleted when you leave it, or a day after it was last used. Messages still go to the model to be answered, and count towards today's limit.",
   ghostGone: "This ghost chat has ended. Start a new one.",
   sensitiveChat: "Sensitive chat",
   sensitiveStart: "Start a sensitive chat",
@@ -303,7 +303,7 @@ const bg: Strings = {
   privacy: "Поверителност",
   consentLead: "Разговорите ти се пазят.",
   consentBody:
-    "dancho съхранява профила ти и всеки разговор изцяло, включително търсенията, които прави, и страниците, които чете, както и оценките, които даваш. Операторът преглежда разговорите, за да провери дали dancho работи правилно и да го подобрява. За да ти отговори, съобщенията ти и всичко, което прикачиш, се изпращат до компанията зад избраното ниво: Moonshot AI (Сингапур) за „Нормален“ и Anthropic (САЩ) за „Лек“ и „Ултра“. Когато моделът на „Нормален“ не е достъпен, вместо него отговаря Alibaba Cloud (Сингапур) или Anthropic. Търсенията отиват до Serper и Google. Данните ти се пазят, докато не изтриеш профила си, което можеш да направиш по всяко време от менюто; това премахва всичко.",
+    "dancho съхранява профила ти и всеки разговор изцяло, включително търсенията, които прави, и страниците, които чете, както и оценките, които даваш. Ако го помолиш да брои какво ядеш, води и хранителен дневник с тези хранения и своите оценки, и изтрива всеки ден, който поискаш. Операторът преглежда разговорите, за да провери дали dancho работи правилно и да го подобрява. За да ти отговори, съобщенията ти и всичко, което прикачиш, се изпращат до компанията зад избраното ниво: Moonshot AI (Сингапур) за „Нормален“ и Anthropic (САЩ) за „Лек“ и „Ултра“. Когато моделът на „Нормален“ не е достъпен, вместо него отговаря Alibaba Cloud (Сингапур) или Anthropic. Търсенията отиват до Serper и Google. Данните ти се пазят, докато не изтриеш профила си, което можеш да направиш по всяко време от менюто; това премахва всичко.",
   contact: (email: string) => `Контакт: ${email}`,
   accept: "Приемам",
   decline: "Отказвам",
@@ -391,7 +391,7 @@ const bg: Strings = {
   ghostLeave: "Излез от анонимния чат",
   ghostTitle: "Тук нищо не се пази.",
   ghostBody:
-    "Анонимният чат не се записва в чатовете ти, операторът не може да го види, а dancho нито чете, нито допълва паметта си за теб. Изтрива се, когато го напуснеш, или ден след последното използване. Съобщенията все пак стигат до модела, за да получат отговор, и се броят към дневния лимит.",
+    "Анонимният чат не се записва в чатовете ти, операторът не може да го види, а dancho нито чете, нито допълва паметта си за теб или хранителния ти дневник. Изтрива се, когато го напуснеш, или ден след последното използване. Съобщенията все пак стигат до модела, за да получат отговор, и се броят към дневния лимит.",
   ghostGone: "Този анонимен чат е приключил. Започни нов.",
   sensitiveChat: "Поверителен чат",
   sensitiveStart: "Започни поверителен чат",
