@@ -1,6 +1,7 @@
 pub mod fetch;
 mod readable;
 pub mod search;
+pub mod transit;
 
 use dancho_protocol::ToolCall;
 use dancho_protocol::ToolDefinition;
@@ -19,6 +20,7 @@ pub const FETCH: &str = "web_fetch";
 
 pub struct Tools {
     serper: Option<Serper>,
+    transit: Option<transit::Transit>,
 }
 
 /// What a call produced, before it is numbered against the reply's sources.
@@ -27,6 +29,8 @@ pub enum Raw {
     Page(fetch::Page),
     /// Passages from a project's files, cited like pages.
     Passages(Vec<Passage>),
+    /// Times from the Sofia timetable, which is not a citable page.
+    Timetable(String),
     Failed(String),
 }
 
@@ -55,7 +59,16 @@ struct FetchArgs {
 
 impl Tools {
     pub fn new(serper: Option<Serper>) -> Self {
-        Self { serper }
+        Self {
+            serper,
+            transit: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_transit(mut self, transit: transit::Transit) -> Self {
+        self.transit = Some(transit);
+        self
     }
 
     /// Searches left on the Serper account, when it says.
@@ -94,6 +107,26 @@ impl Tools {
                 "required": ["url"]
             }),
         });
+        if self.transit.is_some() {
+            tools.push(ToolDefinition {
+                name: transit::TRANSIT.into(),
+                description: "Sofia's public transport timetable (bus, tram, trolleybus, \
+                              metro), from Sofia Traffic's own data. Give a line for its \
+                              stops in order in each direction and its first and last \
+                              departures; a stop, by name or number, for the next departures \
+                              from it; or both, for that line from that stop. Use it instead \
+                              of search or memory for any route, stop or time in Sofia."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "line": { "type": "string", "description": "e.g. 309, 7А, M2" },
+                        "stop": { "type": "string", "description": "a stop's name or its number, e.g. Сердика or 0328" },
+                        "date": { "type": "string", "description": "YYYY-MM-DD; today when left out" }
+                    }
+                }),
+            });
+        }
         tools
     }
 
@@ -129,6 +162,18 @@ impl Tools {
                     .map_or_else(Raw::Failed, Raw::Page),
                 Err(error) => Raw::Failed(format!("bad arguments: {error}")),
             },
+            transit::TRANSIT => {
+                let Some(transit) = &self.transit else {
+                    return Raw::Failed("the timetable is not available".into());
+                };
+                match serde_json::from_value::<transit::Args>(call.arguments.clone()) {
+                    Ok(args) => transit
+                        .answer(&args, time::OffsetDateTime::now_utc())
+                        .await
+                        .map_or_else(Raw::Failed, Raw::Timetable),
+                    Err(error) => Raw::Failed(format!("bad arguments: {error}")),
+                }
+            }
             other => Raw::Failed(format!("there is no tool called {other}")),
         }
     }
@@ -210,6 +255,11 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                 new_sources,
             }
         }
+        Raw::Timetable(text) => Done {
+            output: ToolOutput::success(text),
+            summary: lang.timetable(),
+            new_sources: Vec::new(),
+        },
         Raw::Failed(message) => Done {
             summary: message.clone(),
             output: ToolOutput::error(message),
