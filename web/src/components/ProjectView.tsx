@@ -2,14 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import { kindOf, MAX_FILE_BYTES } from "@/lib/files";
+import { DOCUMENT_ACCEPT, kindOf, MAX_FILE_BYTES } from "@/lib/files";
 import { useI18n } from "@/lib/i18n";
 import type { ChatSummary, Project, ProjectSummary } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
 import { IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 4000;
-const ACCEPT = ".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const ACCEPT = DOCUMENT_ACCEPT;
 
 type Pending = { key: number; name: string; error?: string };
 
@@ -101,7 +101,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       const fail = (error: string) => setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
       setPending((ps) => [...ps, { key, name: file.name }]);
       const kind = kindOf(file.type, file.name);
-      if (kind !== "PDF" && kind !== "DOCX") {
+      if (!kind) {
         fail(t.projectFileErrors.not_supported);
         continue;
       }

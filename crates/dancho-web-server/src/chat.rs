@@ -199,10 +199,12 @@ const MAKE_DOCUMENT: &str = "make_document";
 const UPDATE_MEMORY: &str = "update_memory";
 pub const MAX_MEMORY_CHARS: usize = 2_000;
 const MAKE_SLIDES: &str = "make_slides";
+const MAKE_SPREADSHEET: &str = "make_spreadsheet";
 const READ_DOCUMENT: &str = "read_document";
 const MAX_OUTLINE_BYTES: usize = 200_000;
 const MAX_BLOCKS: usize = 300;
 const MAX_SLIDES: usize = 40;
+const MAX_SHEETS: usize = 20;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
@@ -488,6 +490,7 @@ impl Engine {
         }
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
+            tools.push(spreadsheet_definition());
             if self.extractor.is_some() {
                 tools.push(read_document_definition());
             }
@@ -1196,7 +1199,10 @@ impl Engine {
     async fn run_one(&self, call: &ToolCall, user: &str, chat: &str, lang: Lang) -> Outcome {
         if call.name == UPDATE_MEMORY {
             Outcome::Memory(self.memory_tool(call, user).await)
-        } else if matches!(call.name.as_str(), MAKE_DOCUMENT | MAKE_SLIDES) {
+        } else if matches!(
+            call.name.as_str(),
+            MAKE_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET
+        ) {
             Outcome::File(self.document_tool(call, user, chat).await)
         } else if call.name == READ_DOCUMENT {
             Outcome::Read(self.read_document_tool(call, user, chat).await)
@@ -1303,12 +1309,13 @@ impl Engine {
             "SELECT f.id, f.prompt, f.media_type FROM message_images mi \
              JOIN messages m ON m.id = mi.message_id JOIN files f ON f.id = mi.file_id \
              WHERE m.chat_id = ? AND f.user_id = ? AND f.kind = 'generated' \
-             AND f.media_type IN (?, ?) ORDER BY m.seq DESC, mi.position DESC",
+             AND f.media_type IN (?, ?, ?) ORDER BY m.seq DESC, mi.position DESC",
         )
         .bind(chat)
         .bind(user)
         .bind(crate::docs::DOCX)
         .bind(crate::docs::PPTX)
+        .bind(crate::docs::XLSX)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -1333,7 +1340,7 @@ impl Engine {
         };
         let Some((id, title, media_type)) = found else {
             return Err(if made.is_empty() {
-                "no document or deck has been made in this chat".into()
+                "no document, deck or spreadsheet has been made in this chat".into()
             } else {
                 format!("none is called \"{wanted}\"; made here: {}", titles())
             });
@@ -1374,8 +1381,8 @@ impl Engine {
         Ok(note)
     }
 
-    /// Builds a document or a deck from the model's outline, with any pictures
-    /// it names checked and handed over by path.
+    /// Builds a document, deck or spreadsheet from the model's outline, with
+    /// any pictures it names checked and handed over by path.
     async fn document_tool(
         &self,
         call: &ToolCall,
@@ -1385,7 +1392,11 @@ impl Engine {
         let (Some(docgen), Some(files)) = (&self.docgen, &self.files) else {
             return Err("documents are not available".into());
         };
-        let slides = call.name == MAKE_SLIDES;
+        let (kind, media_type, list, limit) = match call.name.as_str() {
+            MAKE_SLIDES => ("pptx", crate::docs::PPTX, "slides", MAX_SLIDES),
+            MAKE_SPREADSHEET => ("xlsx", crate::docs::XLSX, "sheets", MAX_SHEETS),
+            _ => ("docx", crate::docs::DOCX, "blocks", MAX_BLOCKS),
+        };
         let mut spec = call.arguments.clone();
         if spec.to_string().len() > MAX_OUTLINE_BYTES {
             return Err("the outline is too long; make it shorter".into());
@@ -1394,11 +1405,7 @@ impl Engine {
         if title.is_empty() {
             return Err("a title is needed".into());
         }
-        let (list, image_key, limit) = if slides {
-            ("slides", "image_path", MAX_SLIDES)
-        } else {
-            ("blocks", "path", MAX_BLOCKS)
-        };
+        let image_key = if kind == "pptx" { "image_path" } else { "path" };
         let Some(items) = spec[list].as_array_mut() else {
             return Err(format!("`{list}` must be a list"));
         };
@@ -1411,12 +1418,7 @@ impl Engine {
                 item[image_key] = json!(files.path(&id).to_string_lossy());
             }
         }
-        spec["kind"] = json!(if slides { "pptx" } else { "docx" });
-        let media_type = if slides {
-            crate::docs::PPTX
-        } else {
-            crate::docs::DOCX
-        };
+        spec["kind"] = json!(kind);
         let bytes = docgen.build(&spec).await.map_err(|e| e.to_string())?;
         let saved = files
             .save(user, "generated", media_type, &bytes, Some(&title))
@@ -1650,17 +1652,23 @@ fn file_done(result: Result<FileRef, String>, lang: Lang) -> (tools::Done, Optio
 fn read_document_definition() -> ToolDefinition {
     ToolDefinition {
         name: READ_DOCUMENT.into(),
-        description: "Read a document or deck you made earlier in this chat, as it now \
+        description:
+            "Read a document, deck or spreadsheet you made earlier in this chat, as it now \
                       stands, before adding to it or changing it. Without a title, the \
                       latest one. When the person goes on with something you put in one, such \
                       as the next part of a story, offer to add it."
-            .into(),
+                .into(),
         input_schema: json!({
             "type": "object",
             "properties": { "title": { "type": "string", "description": "the title it was made with" } }
         }),
     }
 }
+
+/// Said once for every kind of file: a mistake noticed after making one is
+/// mended in the file, which is what the person keeps, not in the reply.
+const REMAKE: &str = " If you notice a mistake in a file you made, make it again \
+                      corrected at once; do not leave it and point it out in the reply.";
 
 fn document_definitions() -> [ToolDefinition; 2] {
     let image = json!({ "type": "string", "description": "id of a picture in this chat" });
@@ -1674,7 +1682,8 @@ fn document_definitions() -> [ToolDefinition; 2] {
                           voice: their contractions, idioms and turns of phrase stay, and only \
                           fillers, false starts and mistranscribed words go. To change one made \
                           earlier, read it with read_document and make it again in full."
-                .into(),
+                .to_owned()
+                + REMAKE,
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1704,7 +1713,8 @@ fn document_definitions() -> [ToolDefinition; 2] {
             description: "Make a PowerPoint presentation (.pptx) the user can download. A \
                           title slide, then one entry per slide: a short title, 3 to 6 short \
                           bullets, optional speaker notes and an optional picture."
-                .into(),
+                .to_owned()
+                + REMAKE,
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1728,6 +1738,43 @@ fn document_definitions() -> [ToolDefinition; 2] {
             }),
         },
     ]
+}
+
+fn spreadsheet_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: MAKE_SPREADSHEET.into(),
+        description: "Make an Excel workbook (.xlsx) the user can download, which also \
+                      opens in LibreOffice and Google Sheets: a budget, a calculation, a \
+                      financial model, a schedule, a list to keep. Each sheet is rows of \
+                      cells, the first row its header. Write numbers plainly with a dot for \
+                      decimals and no thousands separator (1234.5), percentages as 7.5%, \
+                      dates as 2026-11-05. For totals and anything worked out from other \
+                      cells, write a formula starting with = in English function names \
+                      with commas, such as =SUM(B2:B9) or =B4*B5-B3, so it recalculates \
+                      when the person changes an input; put inputs in cells of their own \
+                      rather than inside formulas. To change one made earlier, read it with \
+                      read_document and make it again in full."
+            .to_owned()
+            + REMAKE,
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string" },
+                "sheets": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "description": "at most 31 characters" },
+                            "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
+                        },
+                        "required": ["name", "rows"]
+                    }
+                }
+            },
+            "required": ["title", "sheets"]
+        }),
+    }
 }
 
 fn system_prompt(
@@ -1830,7 +1877,7 @@ fn project_rule(project: &crate::projects::Context) -> String {
     match &project.whole {
         _ if project.files.is_empty() => rule.push_str(
             "\n\nThe project has no files yet. If asked about its files or documents, say \
-             that none have been added, and that PDF and Word files can be added on the \
+             that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files can be added on the \
              project's page, which opens from its name.",
         ),
         Some(files) => {

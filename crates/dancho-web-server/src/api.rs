@@ -574,7 +574,14 @@ async fn upload(
     let Some(files) = &engine.files else {
         return Err(ApiError::bad_request("photos are not available"));
     };
-    if let Some(media_type) = crate::images::sniff_document(&body) {
+    let sent_name = headers
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .map(unpercent)
+        .filter(|n| !n.trim().is_empty());
+    if let Some(media_type) =
+        crate::images::sniff_document(&body, sent_name.as_deref().unwrap_or_default())
+    {
         if engine.extractor.is_none() {
             return Err(ApiError::coded(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -589,12 +596,8 @@ async fn upload(
                 "a document is at most 10 MB",
             ));
         }
-        let name = headers
-            .get("x-filename")
-            .and_then(|v| v.to_str().ok())
-            .map(unpercent)
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| format!("document.{}", crate::docs::extension(media_type)));
+        let name =
+            sent_name.unwrap_or_else(|| format!("document.{}", crate::docs::extension(media_type)));
         // The stored title is the name without its extension; downloads add it back.
         let title = name
             .rsplit_once('.')
@@ -625,7 +628,7 @@ async fn upload(
         ApiError::coded(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "not_supported",
-            "send a photo (JPEG, PNG, WebP), a PDF or a Word file",
+            "send a photo (JPEG, PNG, WebP), a PDF, a Word, PowerPoint or Excel file, or a CSV",
         )
     })?;
     let image = files.save(&user, "upload", media_type, &body, None).await?;

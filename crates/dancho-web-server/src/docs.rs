@@ -1,4 +1,4 @@
-//! Documents and slide decks, built by `deploy/docgen.py` from an outline the
+//! Documents, slide decks and spreadsheets, built by `deploy/docgen.py` from an outline the
 //! model writes. python-docx and python-pptx are far ahead of anything in Rust.
 
 use std::path::PathBuf;
@@ -12,6 +12,8 @@ use tokio::io::AsyncWriteExt;
 
 pub const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 pub const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+pub const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+pub const CSV: &str = "text/csv";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
 
@@ -153,6 +155,8 @@ pub fn extension(media_type: &str) -> &'static str {
     match media_type {
         DOCX => "docx",
         PPTX => "pptx",
+        XLSX => "xlsx",
+        CSV => "csv",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "application/pdf" => "pdf",

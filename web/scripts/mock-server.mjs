@@ -18,16 +18,23 @@ const MODELS = [
   { key: "claude-opus-5.5", name: "Claude Opus 5.5", level: "ultra", default: false, expensive: true },
 ];
 const MEMORY_LIMIT = 2000;
-const DOC_TYPES = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+const DOC_TYPES = {
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  csv: "text/csv",
+};
 const memories = new Map();
 const fileRef = (id) => ({ id, url: `${ORIGIN}/api/files/${id}` });
 const docRef = (id) => ({ ...fileRef(id), name: files.get(id).name, media_type: files.get(id).type });
 
-// By the bytes, as the server does: a .docx is a zip, so PK is as far as the mock looks.
-function sniff(buf) {
+// By the bytes, as the server does; Office files are zips, told apart here by the name.
+function sniff(buf, name) {
   if (buf.subarray(0, 4).toString("latin1") === "%PDF") return DOC_TYPES.pdf;
-  if (buf.subarray(0, 2).toString("latin1") === "PK") return DOC_TYPES.docx;
-  return null;
+  const ext = name.toLowerCase().split(".").pop();
+  if (buf.subarray(0, 2).toString("latin1") === "PK") return DOC_TYPES[ext] && ext !== "csv" ? DOC_TYPES[ext] : null;
+  return ext === "csv" ? DOC_TYPES.csv : null;
 }
 
 // Pictures drawn before drawing was removed still show in old chats.
@@ -329,11 +336,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "uploads" && req.method === "POST" && req.headers["x-filename"] !== undefined) {
       const buf = await readBody(req);
-      const type = sniff(buf);
-      if (!type) return json(res, 415, { error: "only PDF and Word (.docx) files", code: "not_supported" });
+      const name = decodeURIComponent(String(req.headers["x-filename"])) || "file";
+      const type = sniff(buf, name);
+      if (!type) return json(res, 415, { error: "only PDF, Word, PowerPoint, Excel and CSV files", code: "not_supported" });
       if (buf.length > 10 * 1024 * 1024) return json(res, 413, { error: "file is larger than 10 MB", code: "too_large" });
       const id = randomUUID();
-      const name = decodeURIComponent(String(req.headers["x-filename"])) || "file";
       files.set(id, { type, body: buf, generated: false, at: now(), name });
       return json(res, 200, docRef(id));
     }

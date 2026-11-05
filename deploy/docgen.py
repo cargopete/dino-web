@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds a .docx or .pptx from the outline dancho writes.
+"""Builds a .docx, .pptx or .xlsx from the outline dancho writes.
 
 Reads one JSON object on stdin, writes the file to the path in argv[1]. The
 outline is checked here as well as in the server, because it came from a model.
@@ -145,6 +145,73 @@ def pptx(spec, out):
     deck.save(out)
 
 
+NUMBER = re.compile(r"-?\d+(\.\d+)?")
+PERCENT = re.compile(r"(-?\d+(\.\d+)?)%")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# DDE links and functions that reach outside the workbook, which a model could
+# be talked into writing by a page it read.
+UNSAFE_FORMULA = re.compile(r"\||\b(CALL|REGISTER|REGISTER\.ID|EXEC|WEBSERVICE|FILTERXML|HYPERLINK|RTD)\s*\(", re.I)
+
+
+def xlsx(spec, out):
+    import datetime
+
+    from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    book = Workbook()
+    book.remove(book.active)
+    used = set()
+    for number, sheet in enumerate(spec.get("sheets", []), start=1):
+        # Excel allows 31 characters and none of these in a sheet's name.
+        name = re.sub(r"[\[\]:*?/\\]", " ", str(sheet.get("name") or f"Sheet{number}")).strip()[:31] or f"Sheet{number}"
+        while name.lower() in used:
+            name = f"{name[:28]} {number}"
+        used.add(name.lower())
+        ws = book.create_sheet(name)
+        widths = {}
+        for r, row in enumerate(sheet.get("rows", []), start=1):
+            if not isinstance(row, list):
+                continue
+            for c, raw in enumerate(row, start=1):
+                text = ILLEGAL_CHARACTERS_RE.sub("", str(raw if raw is not None else "")).strip()
+                if not text:
+                    continue
+                target = ws.cell(row=r, column=c)
+                if text.startswith("=") and len(text) > 1:
+                    target.value = text
+                    if UNSAFE_FORMULA.search(text):
+                        target.data_type = "s"
+                    widths[c] = max(widths.get(c, 0), 12)
+                    continue
+                if NUMBER.fullmatch(text):
+                    target.value = float(text) if "." in text else int(text)
+                elif PERCENT.fullmatch(text):
+                    target.value = float(PERCENT.fullmatch(text).group(1)) / 100
+                    target.number_format = "0.0%" if "." in text else "0%"
+                elif DATE.fullmatch(text):
+                    try:
+                        target.value = datetime.date.fromisoformat(text)
+                        target.number_format = "yyyy-mm-dd"
+                    except ValueError:
+                        target.value = text
+                else:
+                    target.value = text
+                widths[c] = max(widths.get(c, 0), len(text))
+        if sheet.get("header", True) and ws.max_row > 1:
+            for item in ws[1]:
+                item.font = Font(bold=True)
+                item.fill = PatternFill("solid", fgColor="EDE9E1")
+            ws.freeze_panes = "A2"
+        for c, width in widths.items():
+            ws.column_dimensions[get_column_letter(c)].width = min(max(width + 2, 8), 50)
+    # No values are cached for formulas here, so the reader must work them out.
+    book.calculation.fullCalcOnLoad = True
+    book.save(out)
+
+
 def main():
     spec = json.load(sys.stdin)
     kind = spec.get("kind")
@@ -152,6 +219,8 @@ def main():
         docx(spec, sys.argv[1])
     elif kind == "pptx":
         pptx(spec, sys.argv[1])
+    elif kind == "xlsx":
+        xlsx(spec, sys.argv[1])
     else:
         sys.exit(f"unknown kind {kind!r}")
 

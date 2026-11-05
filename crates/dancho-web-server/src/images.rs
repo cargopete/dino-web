@@ -174,15 +174,28 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// A PDF or a Word file, from the bytes. A `.docx` is a zip holding
-/// `word/document.xml`; other zips (`.xlsx`, `.pptx`) are not documents here.
-pub fn sniff_document(bytes: &[u8]) -> Option<&'static str> {
+/// A PDF, Word, `PowerPoint` or Excel file from the bytes, or a CSV from its
+/// name, since plain text has no signature. Office files are zips told apart
+/// by the part each must hold; Word is looked for first, as a chart in a
+/// document carries a workbook of its own.
+pub fn sniff_document(bytes: &[u8], name: &str) -> Option<&'static str> {
     if bytes.starts_with(b"%PDF-") {
         return Some(PDF);
     }
-    let zip = bytes.starts_with(b"PK\x03\x04");
-    let word = bytes.windows(17).any(|w| w == b"word/document.xml");
-    (zip && word).then_some(crate::docs::DOCX)
+    if bytes.starts_with(b"PK\x03\x04") {
+        let holds = |part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+        return if holds(b"word/document.xml") {
+            Some(crate::docs::DOCX)
+        } else if holds(b"ppt/presentation.xml") {
+            Some(crate::docs::PPTX)
+        } else if holds(b"xl/workbook.xml") {
+            Some(crate::docs::XLSX)
+        } else {
+            None
+        };
+    }
+    let csv = name.to_lowercase().ends_with(".csv");
+    (csv && !bytes.contains(&0)).then_some(crate::docs::CSV)
 }
 
 #[cfg(test)]
@@ -199,13 +212,35 @@ mod tests {
     }
 
     #[test]
-    fn documents_are_pdfs_and_word_files_only() {
-        assert_eq!(sniff_document(b"%PDF-1.7 ..."), Some(PDF));
+    fn documents_are_pdfs_office_files_and_csv() {
+        use crate::docs::{CSV, DOCX, PPTX, XLSX};
+        assert_eq!(sniff_document(b"%PDF-1.7 ...", "a.pdf"), Some(PDF));
         assert_eq!(
-            sniff_document(b"PK\x03\x04....word/document.xml...."),
-            Some(crate::docs::DOCX)
+            sniff_document(b"PK\x03\x04....word/document.xml....", "a.docx"),
+            Some(DOCX)
         );
-        assert_eq!(sniff_document(b"PK\x03\x04....xl/workbook.xml...."), None);
-        assert_eq!(sniff_document(b"\xD0\xCF\x11\xE0 old .doc"), None);
+        assert_eq!(
+            sniff_document(
+                b"PK\x03\x04..word/document.xml..xl/workbook.xml..",
+                "chart.docx"
+            ),
+            Some(DOCX)
+        );
+        assert_eq!(
+            sniff_document(b"PK\x03\x04....ppt/presentation.xml....", "a.pptx"),
+            Some(PPTX)
+        );
+        assert_eq!(
+            sniff_document(b"PK\x03\x04....xl/workbook.xml....", "a.xlsx"),
+            Some(XLSX)
+        );
+        assert_eq!(sniff_document(b"PK\x03\x04....other....", "a.zip"), None);
+        assert_eq!(
+            sniff_document("Име;Сума\n".as_bytes(), "Сметки.CSV"),
+            Some(CSV)
+        );
+        assert_eq!(sniff_document(b"a,b\0", "a.csv"), None);
+        assert_eq!(sniff_document(b"a,b\n", "a.txt"), None);
+        assert_eq!(sniff_document(b"\xD0\xCF\x11\xE0 old .doc", "a.doc"), None);
     }
 }
