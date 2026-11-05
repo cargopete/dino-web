@@ -121,7 +121,7 @@ impl Tools {
                     "type": "object",
                     "properties": {
                         "line": { "type": "string", "description": "e.g. 309, 7А, M2" },
-                        "stop": { "type": "string", "description": "a stop's name or its number, e.g. Сердика or 0328" },
+                        "stop": { "type": "string", "description": "a stop's name, e.g. Сердика; its number, e.g. 0328, only when the person or this tool gave it, never a guess" },
                         "date": { "type": "string", "description": "YYYY-MM-DD; today when left out" }
                     }
                 }),

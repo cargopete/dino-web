@@ -171,9 +171,20 @@ impl Transit {
             sqlx::query_as("SELECT stop_id, code, name FROM stops")
                 .fetch_all(&self.pool)
                 .await?;
-        let matched = match_stops(&stops, wanted);
+        let mut matched = match_stops(&stops, wanted);
         if matched.is_empty() {
             return Ok(format!("No stop is called or numbered {wanted:?}."));
+        }
+        // With a line, a name like Люлин means the stops that line calls at.
+        if let Some(line) = line {
+            let served = self.served_by(line).await?;
+            let named = listing(&matched);
+            matched.retain(|s| served.contains(&s.0));
+            if matched.is_empty() {
+                return Ok(format!(
+                    "Line {line} does not stop at any stop matching {wanted:?}: {named}"
+                ));
+            }
         }
         let names: Vec<&str> = {
             let mut names: Vec<&str> = matched.iter().map(|s| s.2.as_str()).collect();
@@ -182,10 +193,11 @@ impl Transit {
         };
         if names.len() > MAX_STOP_NAMES {
             return Ok(format!(
-                "Several stops match {wanted:?}; ask which, or give its number: {}",
-                names.join(", ")
+                "Several stops match {wanted:?}; ask which, or use one of these numbers: {}",
+                listing(&matched)
             ));
         }
+        let ahead = if line.is_some() { DAY } else { AHEAD_SECONDS };
         let line = line.map(fold);
         let cap = if matched.len() == 1 {
             MAX_DEPARTURES
@@ -211,7 +223,7 @@ impl Transit {
             .bind(gtfs_date(yesterday))
             .bind(stop_id)
             .bind(from)
-            .bind(from + AHEAD_SECONDS)
+            .bind(from + ahead)
             .fetch_all(&self.pool)
             .await?;
             let departures: Vec<String> = departures
@@ -226,21 +238,67 @@ impl Transit {
             }
             let _ = writeln!(out, "{name} ({code}):");
             if departures.is_empty() {
-                out.push_str("  nothing in the next 90 minutes\n");
+                out.push_str(if line.is_some() {
+                    "  no more departures that day\n"
+                } else {
+                    "  nothing in the next 90 minutes\n"
+                });
             }
             for d in departures {
                 let _ = writeln!(out, "  {d}");
             }
         }
+        let span = if line.is_some() {
+            "to the end of the day"
+        } else {
+            "for 90 minutes"
+        };
         let _ = write!(
             out,
-            "Departures {} from {}, for 90 minutes. Scheduled times, not live positions; \
+            "Departures {} from {}, {span}. Scheduled times, not live positions; \
              a stop has a number per direction.",
             day(date),
             clock(from)
         );
         Ok(out)
     }
+
+    /// Every stop a line calls at, on any day.
+    async fn served_by(&self, line: &str) -> Result<Vec<String>, sqlx::Error> {
+        let routes: Vec<(String, String)> = sqlx::query_as("SELECT route_id, line FROM routes")
+            .fetch_all(&self.pool)
+            .await?;
+        let wanted = fold(line);
+        let mut served = Vec::new();
+        for (route, _) in routes.iter().filter(|r| fold(&r.1) == wanted) {
+            let stops: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT st.stop_id FROM trips t JOIN stop_times st ON st.trip_id = t.trip_id \
+                 WHERE t.route_id = ?",
+            )
+            .bind(route)
+            .fetch_all(&self.pool)
+            .await?;
+            served.extend(stops);
+        }
+        Ok(served)
+    }
+}
+
+/// Names with their numbers, for the model to pick from rather than guess.
+fn listing(stops: &[&(String, String, String)]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for (_, code, name) in stops.iter().map(|s| (&s.0, &s.1, &s.2)) {
+        match out.last_mut() {
+            Some(last) if last.starts_with(&format!("{name} (")) => {
+                if !last.contains(&format!("({code}")) && !last.contains(&format!(" {code}")) {
+                    last.truncate(last.len() - 1);
+                    let _ = write!(last, ", {code})");
+                }
+            }
+            _ => out.push(format!("{name} ({code})")),
+        }
+    }
+    out.join("; ")
 }
 
 /// Stops by number, or else every stop whose name holds the words, exact first.
@@ -366,7 +424,7 @@ mod tests {
             "CREATE TABLE stop_times (trip_id TEXT NOT NULL, seq INTEGER NOT NULL, stop_id TEXT NOT NULL, departure INTEGER NOT NULL)",
             "CREATE TABLE service_dates (service_id TEXT NOT NULL, date TEXT NOT NULL)",
             "INSERT INTO routes VALUES ('A59', '309', 'КВ. ОРЛАНДОВЦИ - КВ. БЕНКОВСКИ', 3), ('N1', 'N1', 'НОЩЕН', 3)",
-            "INSERT INTO stops VALUES ('s1', '0805', 'КВ. БЕНКОВСКИ'), ('s2', '0040', '60-ТО ОУ'), ('s3', '0650', 'Ж.К. ЛЮЛИН-1,2')",
+            "INSERT INTO stops VALUES ('s1', '0805', 'КВ. БЕНКОВСКИ'), ('s2', '0040', '60-ТО ОУ'), ('s3', '0650', 'Ж.К. ЛЮЛИН-1,2'), ('s4', '1142', 'Ж.К. ЛЮЛИН-5')",
             "INSERT INTO trips VALUES ('t1', 'A59', 'weekday', 'Ж.К. ЛЮЛИН-1,2'), ('t2', 'A59', 'weekday', 'Ж.К. ЛЮЛИН-1,2'), ('t3', 'N1', 'weekday', 'Ж.К. ЛЮЛИН-1,2')",
             "INSERT INTO stop_times VALUES ('t1', 1, 's1', 16200), ('t1', 2, 's2', 16320), ('t1', 3, 's3', 17400), \
              ('t2', 1, 's1', 72000), ('t2', 2, 's2', 72120), ('t3', 1, 's2', 87000)",
@@ -429,6 +487,26 @@ mod tests {
                 .contains("no line 999")
         );
         assert!(transit.answer(&args(None, None), evening).await.is_err());
+
+        // A name shared by many stops means the ones the line calls at.
+        let lyulin = transit
+            .answer(&args(Some("309"), Some("люлин")), evening)
+            .await
+            .unwrap();
+        assert!(
+            lyulin.contains("Ж.К. ЛЮЛИН-1,2 (0650)") && !lyulin.contains("1142"),
+            "{lyulin}"
+        );
+        let guessed = transit
+            .answer(&args(Some("309"), Some("1142")), evening)
+            .await
+            .unwrap();
+        assert!(
+            guessed.contains(
+                "Line 309 does not stop at any stop matching \"1142\": Ж.К. ЛЮЛИН-5 (1142)"
+            ),
+            "{guessed}"
+        );
     }
 
     #[test]
