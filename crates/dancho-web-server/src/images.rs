@@ -174,16 +174,25 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// A PDF, Word, `PowerPoint` or Excel file from the bytes, or a CSV from its
-/// name, since plain text has no signature. Office files are zips told apart
-/// by the part each must hold; Word is looked for first, as a chart in a
-/// document carries a workbook of its own.
+/// A PDF, Word, `PowerPoint`, Excel or `OpenDocument` spreadsheet from the
+/// bytes, or a CSV from its name, since plain text has no signature. Office
+/// files are zips told apart by the part each must hold; Word is looked for
+/// first, as a chart in a document carries a workbook of its own.
 pub fn sniff_document(bytes: &[u8], name: &str) -> Option<&'static str> {
+    let holds = |part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+    let ext = std::path::Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase());
     if bytes.starts_with(b"%PDF-") {
         return Some(PDF);
     }
     if bytes.starts_with(b"PK\x03\x04") {
-        let holds = |part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
+        // An OpenDocument zip opens with its type, stored uncompressed.
+        if bytes.get(30..).is_some_and(|b| {
+            b.starts_with(b"mimetypeapplication/vnd.oasis.opendocument.spreadsheet")
+        }) {
+            return Some(crate::docs::ODS);
+        }
         return if holds(b"word/document.xml") {
             Some(crate::docs::DOCX)
         } else if holds(b"ppt/presentation.xml") {
@@ -194,8 +203,20 @@ pub fn sniff_document(bytes: &[u8], name: &str) -> Option<&'static str> {
             None
         };
     }
-    let csv = name.to_lowercase().ends_with(".csv");
-    (csv && !bytes.contains(&0)).then_some(crate::docs::CSV)
+    // Old Office files share one container; a workbook is a stream by that name.
+    if bytes.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
+        let stream =
+            |name: &str| -> Vec<u8> { name.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let other = holds(&stream("WordDocument")) || holds(&stream("PowerPoint Document"));
+        let workbook = holds(&stream("Workbook")) || holds(&stream("Book"));
+        return (workbook && !other).then_some(crate::docs::XLS);
+    }
+    let text = !bytes.contains(&0);
+    if ext.as_deref() == Some("csv") {
+        return text.then_some(crate::docs::CSV);
+    }
+    // Banks and accounting programs save HTML or XML tables as .xls, which Excel opens.
+    (ext.as_deref() == Some("xls") && text).then_some(crate::docs::XLS)
 }
 
 #[cfg(test)]
@@ -242,5 +263,42 @@ mod tests {
         assert_eq!(sniff_document(b"a,b\0", "a.csv"), None);
         assert_eq!(sniff_document(b"a,b\n", "a.txt"), None);
         assert_eq!(sniff_document(b"\xD0\xCF\x11\xE0 old .doc", "a.doc"), None);
+    }
+
+    #[test]
+    fn old_excel_and_opendocument_spreadsheets() {
+        use crate::docs::{ODS, XLS};
+        let ole = |streams: &[&str]| {
+            let mut bytes = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1....".to_vec();
+            for s in streams {
+                bytes.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
+                bytes.extend([0, 0]);
+            }
+            bytes
+        };
+        assert_eq!(sniff_document(&ole(&["Workbook"]), "a.xls"), Some(XLS));
+        assert_eq!(sniff_document(&ole(&["Book"]), "old"), Some(XLS));
+        assert_eq!(
+            sniff_document(&ole(&["WordDocument", "Workbook"]), "a.doc"),
+            None
+        );
+        assert_eq!(
+            sniff_document(&ole(&["PowerPoint Document"]), "a.ppt"),
+            None
+        );
+        let zip = |kind: &str| {
+            let mut bytes = b"PK\x03\x04".to_vec();
+            bytes.extend([0; 26]);
+            bytes.extend(format!("mimetypeapplication/vnd.oasis.opendocument.{kind}PK").bytes());
+            bytes
+        };
+        assert_eq!(sniff_document(&zip("spreadsheet"), "a.ods"), Some(ODS));
+        assert_eq!(sniff_document(&zip("text"), "a.odt"), None);
+        assert_eq!(
+            sniff_document(b"<html><table><tr><td>1</td></tr></table>", "Bank.XLS"),
+            Some(XLS)
+        );
+        assert_eq!(sniff_document(b"<html>", "a.htm"), None);
+        assert_eq!(sniff_document(b"a\0b", "a.xls"), None);
     }
 }

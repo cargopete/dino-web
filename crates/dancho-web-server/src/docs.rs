@@ -14,6 +14,8 @@ pub const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordproces
 pub const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 pub const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 pub const CSV: &str = "text/csv";
+pub const XLS: &str = "application/vnd.ms-excel";
+pub const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
 
@@ -157,6 +159,8 @@ pub fn extension(media_type: &str) -> &'static str {
         PPTX => "pptx",
         XLSX => "xlsx",
         CSV => "csv",
+        XLS => "xls",
+        ODS => "ods",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "application/pdf" => "pdf",

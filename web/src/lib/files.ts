@@ -1,19 +1,21 @@
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
-export type FileKind = "PDF" | "DOCX" | "PPTX" | "XLSX" | "CSV";
+export type FileKind = "PDF" | "DOCX" | "PPTX" | "XLSX" | "XLS" | "ODS" | "CSV";
 
 const TYPES: Record<string, FileKind> = {
   "application/pdf": "PDF",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PPTX",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "XLSX",
+  "application/vnd.ms-excel": "XLS",
+  "application/vnd.oasis.opendocument.spreadsheet": "ODS",
   "text/csv": "CSV",
 };
 
-const EXTENSIONS = new Set(["pdf", "docx", "pptx", "xlsx", "csv"]);
+const EXTENSIONS = new Set(["pdf", "docx", "pptx", "xlsx", "xls", "ods", "csv"]);
 
 /** What the file picker offers for documents the server reads. */
-export const DOCUMENT_ACCEPT = [".pdf", ".docx", ".pptx", ".xlsx", ".csv", ...Object.keys(TYPES)].join(",");
+export const DOCUMENT_ACCEPT = [".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".ods", ".csv", ...Object.keys(TYPES)].join(",");
 
 // Browsers often give an empty type for Office files, so the extension decides then.
 export function kindOf(mediaType: string, name: string): FileKind | null {
