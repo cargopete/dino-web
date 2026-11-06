@@ -23,7 +23,8 @@ echo "releasing $version ($commit)"
 
 rsync -az --exclude .git --exclude target --exclude data --exclude ops --exclude web/node_modules \
     --exclude web/.next --exclude .venv ./ thinkpad:dancho-web/
-ssh thinkpad "cd ~/dancho-web && . ~/.cargo/env 2>/dev/null; DANCHO_WEB_COMMIT=$commit cargo build --release -q \
+ssh thinkpad "cd ~/dancho-web && . ~/.cargo/env 2>/dev/null; .venv/bin/pip install -q -r deploy/requirements.txt \
+    && DANCHO_WEB_COMMIT=$commit cargo build --release -q \
     && cp deploy/dancho-web.service ~/.config/systemd/user/ && systemctl --user daemon-reload \
     && systemctl --user restart dancho-web"
 (cd web && vercel deploy --prod --yes --scope nbgn \

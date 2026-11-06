@@ -34,8 +34,8 @@ export async function readLocal(file: File, masker: Masker): Promise<LocalText> 
   if (TABLE_EXT.has(kind) || file.type === "text/csv") {
     return { name: file.name, text: masker.table(bytes) };
   }
-  if (kind === "xlsx") {
-    const sheets = await xlsxSheets(bytes);
+  if (kind === "xlsx" || kind === "ods") {
+    const sheets = kind === "xlsx" ? await xlsxSheets(bytes) : await odsSheets(bytes);
     const text = sheets.map(([name, csv]) => `Sheet ${masker.mask(name)}: ${masker.table(new TextEncoder().encode(csv))}`).join("\n");
     return { name: file.name, text };
   }
@@ -46,7 +46,7 @@ export async function readLocal(file: File, masker: Masker): Promise<LocalText> 
 async function plainText(kind: string, type: string, bytes: Uint8Array): Promise<string> {
   if (kind === "pdf" || type === "application/pdf") return pdfText(bytes);
   if (kind === "docx") return xmlText(await unzipOne(bytes, /^word\/document\.xml$/), ["p"]);
-  if (kind === "odt" || kind === "ods" || kind === "odp") return xmlText(await unzipOne(bytes, /^content\.xml$/), ["p", "h"]);
+  if (kind === "odt" || kind === "odp") return xmlText(await unzipOne(bytes, /^content\.xml$/), ["p", "h"]);
   if (kind === "pptx") {
     const files = await unzip(bytes, /^ppt\/slides\/slide\d+\.xml$/);
     const ordered = Object.keys(files).sort((a, b) => slideNo(a) - slideNo(b));
@@ -116,18 +116,71 @@ async function xlsxSheets(bytes: Uint8Array): Promise<[string, string][]> {
     .filter((f) => f.startsWith("xl/worksheets/"))
     .sort((a, b) => slideNo(a) - slideNo(b));
   return sheets.map((file, i) => {
-    const rows: string[][] = [];
+    const rows: Numbered[] = [];
     for (const row of parse(file)?.getElementsByTagName("row") ?? []) {
       const cells: string[] = [];
       for (const c of row.getElementsByTagName("c")) {
         const col = colIndex(c.getAttribute("r") ?? "");
         const t = c.getAttribute("t");
         const v = c.getElementsByTagName("v")[0]?.textContent ?? "";
-        cells[col < 0 ? cells.length : col] = t === "s" ? (shared[Number(v)] ?? "") : t === "inlineStr" ? (c.textContent ?? "") : v;
+        cells[col < 0 ? cells.length : col] =
+          t === "s" ? (shared[Number(v)] ?? "") : t === "inlineStr" ? (c.textContent ?? "") : t === "b" ? (v === "1" ? "TRUE" : "FALSE") : v;
       }
-      rows.push(Array.from(cells, (x) => x ?? ""));
+      rows.push([Number(row.getAttribute("r")) || (rows.at(-1)?.[0] ?? 0) + 1, Array.from(cells, (x) => x ?? "")]);
     }
-    return [names[i] || `${i + 1}`, rows.map((r) => r.map(csvCell).join(",")).join("\n")];
+    return [names[i] || `${i + 1}`, sheetCsv(rows)];
+  });
+}
+
+type Numbered = [number, string[]];
+
+/** A sheet as CSV headed `#,A,B,…` with each row's own number, as the server
+ * shows sheets: the first row is often a title, which would not do as headings. */
+function sheetCsv(rows: Numbered[]): string {
+  const kept = rows.filter(([, cells]) => cells.some((c) => c));
+  const width = Math.max(0, ...kept.map(([, cells]) => cells.length));
+  const header = ["#", ...Array.from({ length: width }, (_, i) => columnName(i))];
+  const lines = kept.map(([n, cells]) => [String(n), ...cells, ...Array(width - cells.length).fill("")].map(csvCell).join(","));
+  return [header.join(","), ...lines].join("\n");
+}
+
+function columnName(i: number): string {
+  let name = "";
+  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+  return name;
+}
+
+const TABLE_NS = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
+// Repeats past the last cell fill a sheet out to its edge; only what is used is kept.
+const MAX_REPEAT = 16384;
+
+/** Every sheet of an OpenDocument spreadsheet as CSV, like `xlsxSheets`. */
+async function odsSheets(bytes: Uint8Array): Promise<[string, string][]> {
+  const xml = await unzipOne(bytes, /^content\.xml$/);
+  const doc = new DOMParser().parseFromString(new TextDecoder().decode(xml), "application/xml");
+  const repeat = (el: Element, attr: string) => Math.max(1, Number(el.getAttributeNS(TABLE_NS, attr)) || 1);
+  return [...doc.getElementsByTagNameNS(TABLE_NS, "table")].map((table, i) => {
+    const rows: Numbered[] = [];
+    let at = 0;
+    for (const row of table.getElementsByTagNameNS(TABLE_NS, "table-row")) {
+      const cells: string[] = [];
+      let gap = 0;
+      for (const c of row.children) {
+        if (c.namespaceURI !== TABLE_NS || (c.localName !== "table-cell" && c.localName !== "covered-table-cell")) continue;
+        const text = [...c.children].filter((p) => p.localName === "p").map((p) => p.textContent ?? "").join(" ");
+        const n = repeat(c, "number-columns-repeated");
+        if (!text) {
+          gap += n;
+          continue;
+        }
+        cells.push(...Array(gap).fill(""), ...Array(Math.min(n, MAX_REPEAT)).fill(text));
+        gap = 0;
+      }
+      const n = repeat(row, "number-rows-repeated");
+      if (cells.length) for (let k = 0; k < Math.min(n, MAX_REPEAT); k++) rows.push([at + k + 1, cells]);
+      at += n;
+    }
+    return [table.getAttributeNS(TABLE_NS, "name") || `${i + 1}`, sheetCsv(rows)];
   });
 }
 
