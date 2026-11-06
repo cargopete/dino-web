@@ -22,6 +22,8 @@ export type Turn = {
   stopped?: boolean;
   // How many private details a sensitive chat masked in this message.
   masked?: number;
+  // Sent while a reply was being written, and not yet taken in or answered.
+  queued?: boolean;
   error?: string;
   /** Every model is out of money or quota. */
   spent?: boolean;
@@ -149,4 +151,27 @@ export function settle(turn: Turn): Turn {
     streaming: false,
     parts: turn.parts.map((p) => (p.kind === "tool" && p.status === "running" ? { ...p, status: "failed", summary: "interrupted" } : p)),
   };
+}
+
+// A question the running reply took in goes above that reply, where the saved
+// chat has it too.
+export function foldIn(turns: Turn[], userKey: string, sent: Message, keepFiles: boolean): Turn[] {
+  const at = turns.findIndex((t) => t.key === userKey);
+  if (at < 0) return turns;
+  const asked: Turn = {
+    ...turns[at],
+    queued: false,
+    images: keepFiles ? turns[at].images : (sent.images ?? turns[at].images),
+    files: keepFiles ? turns[at].files : (sent.files ?? turns[at].files),
+  };
+  const rest = turns.filter((_, i) => i !== at);
+  let reply = -1;
+  for (let i = Math.min(at, rest.length) - 1; i >= 0; i--) {
+    if (rest[i].role === "assistant" && rest[i].streaming) {
+      reply = i;
+      break;
+    }
+  }
+  if (reply < 0) return turns.map((t, i) => (i === at ? asked : t));
+  return [...rest.slice(0, reply), asked, ...rest.slice(reply)];
 }

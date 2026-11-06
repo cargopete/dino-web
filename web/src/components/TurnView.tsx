@@ -55,6 +55,7 @@ function UserTurn({ turn }: { turn: Turn }) {
         </div>
       )}
       {!!turn.masked && <p className="label text-faint">{t.masked(turn.masked)}</p>}
+      {turn.queued && <p className="label text-faint">{t.queued}</p>}
     </div>
   );
 }

@@ -3081,56 +3081,57 @@ async fn stop_ends_a_silent_reply_and_frees_the_chat() {
     );
 }
 
+async fn read_until(body: &mut Body, what: &str) -> String {
+    let mut seen = String::new();
+    while !seen.contains(what) {
+        let frame = body.frame().await.unwrap().unwrap();
+        if let Ok(data) = frame.into_data() {
+            seen.push_str(&String::from_utf8_lossy(&data));
+        }
+    }
+    seen
+}
+
+fn asking(chat: &str, content: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(format!("/api/chats/{chat}/messages"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "content": content }).to_string()))
+        .unwrap()
+}
+
 #[tokio::test]
-async fn a_new_question_stops_the_reply_still_running() {
+async fn a_question_sent_mid_reply_waits_and_stop_lets_it_through() {
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool, Tools::new(None), Arc::new(Hanging)));
-    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
-    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let ask = |content: &str| {
-        Request::builder()
-            .method("POST")
-            .uri(format!("/api/chats/{chat}/messages"))
-            .header("content-type", "application/json")
-            .body(Body::from(json!({ "content": content }).to_string()))
-            .unwrap()
-    };
-    let response = app.clone().oneshot(ask("meals")).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut body = response.into_body();
-    let mut seen = String::new();
-    while !seen.contains("Thinking") {
-        let frame = body.frame().await.unwrap().unwrap();
-        if let Ok(data) = frame.into_data() {
-            seen.push_str(&String::from_utf8_lossy(&data));
-        }
-    }
+    let chat = new_chat(&app).await;
+    let first = app.clone().oneshot(asking(&chat, "meals")).await.unwrap();
+    let mut first = first.into_body();
+    read_until(&mut first, "Thinking").await;
 
-    // The page lost the first reply and asks again without pressing Stop.
-    let started = std::time::Instant::now();
-    let response = app
+    let second = app
         .clone()
-        .oneshot(ask("a table like yesterday"))
+        .oneshot(asking(&chat, "a table like yesterday"))
         .await
         .unwrap();
+    assert_eq!(second.status(), StatusCode::OK, "not refused as answering");
+    let mut second = second.into_body();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(saved["answering"], true);
     assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "not refused as answering"
+        saved["messages"].as_array().unwrap().len(),
+        1,
+        "the first goes on"
     );
-    assert!(started.elapsed() < std::time::Duration::from_secs(3));
-    let mut body = response.into_body();
-    let mut seen = String::new();
-    while !seen.contains("event: user") {
-        let frame = body.frame().await.unwrap().unwrap();
-        if let Ok(data) = frame.into_data() {
-            seen.push_str(&String::from_utf8_lossy(&data));
-        }
-    }
-    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+
+    let (status, _) = send(&app, "POST", &format!("/api/chats/{chat}/stop"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let seen = read_until(&mut second, "Thinking").await;
+    assert!(seen.contains("event: user"), "{seen}");
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
     let saved: Value = serde_json::from_str(&body).unwrap();
     let said: Vec<&str> = saved["messages"]
         .as_array()
@@ -3139,6 +3140,95 @@ async fn a_new_question_stops_the_reply_still_running() {
         .map(|m| m["content"].as_str().unwrap())
         .collect();
     assert_eq!(said, ["meals", "Thinking", "a table like yesterday"]);
+}
+
+/// A search that answers only once `gate` is opened.
+async fn gated_serper(gate: Arc<tokio::sync::Notify>) -> String {
+    let app = Router::new().route(
+        "/search",
+        axum::routing::post(move || {
+            let gate = gate.clone();
+            async move {
+                gate.notified().await;
+                axum::Json(json!({
+                    "organic": [{ "title": "Sofia forecast", "link": "https://weather.example/sofia",
+                                  "snippet": "Sunny, 18C" }]
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/search")
+}
+
+#[tokio::test]
+async fn a_plain_question_sent_mid_search_is_answered_in_the_same_reply() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let endpoint = gated_serper(gate.clone()).await;
+    let factory = scripted(vec![vec![
+        searching("s1"),
+        saying("Sunny today and tomorrow [1]."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let chat = new_chat(&app).await;
+
+    let first = app
+        .clone()
+        .oneshot(asking(&chat, "Weather?"))
+        .await
+        .unwrap();
+    let mut first = first.into_body();
+    read_until(&mut first, "event: tool").await;
+    let second = app
+        .clone()
+        .oneshot(asking(&chat, "and tomorrow?"))
+        .await
+        .unwrap();
+    gate.notify_one();
+
+    let bytes = second.into_body().collect().await.unwrap().to_bytes();
+    let events = sse_events(&String::from_utf8_lossy(&bytes));
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].0, "folded");
+    assert_eq!(events[0].1["content"], "and tomorrow?");
+
+    let rest = first.collect().await.unwrap().to_bytes();
+    let events = sse_events(&String::from_utf8_lossy(&rest));
+    let users: Vec<&Value> = events
+        .iter()
+        .filter(|(n, _)| n == "user")
+        .map(|(_, d)| &d["content"])
+        .collect();
+    assert_eq!(users, [&json!("and tomorrow?")]);
+    let last = factory.inputs.lock().unwrap().last().cloned().unwrap();
+    let TurnInput::ToolResults {
+        note: Some(note), ..
+    } = last
+    else {
+        panic!("no note beside the results");
+    };
+    assert!(note.contains("and tomorrow?"), "{note}");
+
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    let said: Vec<&str> = saved["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Weather?",
+            "and tomorrow?",
+            "Sunny today and tomorrow [1](https://weather.example/sofia)."
+        ]
+    );
 }
 
 #[test]
