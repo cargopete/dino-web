@@ -95,6 +95,7 @@ pub struct Engine {
     research_budget: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
     pub live: Arc<crate::live::Live>,
+    pub queue: Arc<crate::queue::Queue>,
     draining: Arc<AtomicBool>,
     alerter: Option<Arc<crate::alert::Alerter>>,
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
@@ -327,6 +328,7 @@ impl Engine {
             research_budget: RESEARCH_BUDGET,
             busy: Arc::default(),
             live: Arc::default(),
+            queue: Arc::default(),
             draining: Arc::default(),
             alerter: None,
             moonshot: None,
@@ -1117,10 +1119,39 @@ impl Engine {
             };
             input = TurnInput::ToolResults {
                 results,
-                note: None,
+                note: self.take_followups(tx, draft).await,
             };
         }
         Ending::Finished
+    }
+
+    /// Plain questions sent since the reply began, saved in order and put to
+    /// the model beside the tool results, so it answers them in this reply.
+    async fn take_followups(&self, tx: &mpsc::Sender<Event>, draft: &mut Draft) -> Option<String> {
+        let mut said = Vec::new();
+        for crate::queue::Taken { content, folded } in self.queue.take(&draft.chat) {
+            match db::add_message(&self.pool, &draft.chat, "user", &content, &[], None).await {
+                Ok(asked) => {
+                    draft
+                        .recorder
+                        .note(format!("took in a question sent meanwhile: {content}"));
+                    let _ = tx.send(Event::User(asked.clone())).await;
+                    let _ = folded.send(asked);
+                    said.push(content);
+                }
+                // Dropping `folded` tells the asker it was not saved.
+                Err(error) => {
+                    tracing::error!(chat = %draft.chat, "a question sent meanwhile was not saved: {error:#}");
+                }
+            }
+        }
+        (!said.is_empty()).then(|| {
+            format!(
+                "While you were working, the person sent this as well. Answer it in this same reply, \
+                 together with what they asked before:\n\n{}",
+                said.join("\n\n")
+            )
+        })
     }
 
     /// Runs one round's calls together. `None` when the browser has gone.

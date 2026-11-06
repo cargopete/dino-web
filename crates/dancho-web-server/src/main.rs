@@ -14,6 +14,7 @@ mod live;
 mod models;
 mod prices;
 mod projects;
+mod queue;
 mod reply_text;
 mod report;
 mod tools;

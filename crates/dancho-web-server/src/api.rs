@@ -319,26 +319,6 @@ const MAX_DOCUMENTS: usize = 3;
 
 const MAX_IMAGES: usize = 4;
 
-/// The chat, free for a new reply. A question sent while one is still being
-/// written stops it first, as Stop would, so asking again is never refused
-/// for a reply the page had already given up on.
-async fn claim(engine: &Engine, chat: &str) -> ApiResult<crate::chat::Busy> {
-    if engine.is_draining() {
-        return Err(ApiError::coded(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "restarting",
-            "the server is restarting; try again in a minute",
-        ));
-    }
-    if let Some(busy) = engine.claim(chat) {
-        return Ok(busy);
-    }
-    stop_and_wait(engine, chat).await;
-    engine
-        .claim(chat)
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "this chat is already answering"))
-}
-
 /// Stops the chat's reply and waits, up to 15 s, until it has saved what it kept.
 async fn stop_and_wait(engine: &Engine, chat: &str) {
     if engine.live.stop(chat) {
@@ -406,7 +386,9 @@ async fn send_message(
             "choose a new password first",
         ));
     }
-    let busy = claim(&engine, &chat.id).await?;
+    if engine.is_draining() {
+        return Err(restarting());
+    }
     if !auth::take_message(&engine.accounts, &user, engine.daily_limit).await? {
         return Err(ApiError::coded(
             StatusCode::TOO_MANY_REQUESTS,
@@ -418,11 +400,6 @@ async fn send_message(
         ));
     }
 
-    let tx = engine.live.start(&chat.id);
-    let rx = engine
-        .live
-        .follow(&chat.id)
-        .expect("the reply was just started");
     let ask = Ask {
         user,
         chat,
@@ -434,18 +411,87 @@ async fn send_message(
         texts: body.texts,
         sensitive: body.sensitive,
     };
-    tokio::spawn(engine.reply(ask, tx, busy));
-    Ok(events(rx))
+    let plain = ask.images.is_empty() && ask.documents.is_empty() && ask.texts.is_empty();
+    let (ticket, folded) = engine.queue.push(&ask.chat.id, ask.content.clone(), plain);
+    let (out, rx) = mpsc::unbounded_channel();
+    tokio::spawn(take_turn(engine, ask, ticket, folded, out));
+    Ok(Sse::new(UnboundedReceiverStream::new(rx).map(Ok)).keep_alive(KeepAlive::default()))
+}
+
+fn restarting() -> ApiError {
+    ApiError::coded(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "restarting",
+        "the server is restarting; try again in a minute",
+    )
+}
+
+/// Answers the question once the chat is free and it is first in line, or
+/// says `folded` if the reply already running took it in. A question sent
+/// mid-reply no longer stops that reply; Stop does.
+async fn take_turn(
+    engine: Engine,
+    ask: Ask,
+    ticket: u64,
+    mut folded: tokio::sync::oneshot::Receiver<db::Message>,
+    out: mpsc::UnboundedSender<sse::Event>,
+) {
+    let chat = ask.chat.id.clone();
+    loop {
+        if engine.queue.is_first(&chat, ticket)
+            && let Some(busy) = engine.claim(&chat)
+        {
+            if engine.queue.leave(&chat, ticket) {
+                let tx = engine.live.start(&chat);
+                let mut rx = engine
+                    .live
+                    .follow(&chat)
+                    .expect("the reply was just started");
+                tokio::spawn(engine.clone().reply(ask, tx, busy));
+                // The reply carries on if the browser leaves.
+                while let Some(event) = rx.recv().await {
+                    if out.send(to_sse(&event)).is_err() {
+                        break;
+                    }
+                }
+                return;
+            }
+            drop(busy);
+        }
+        if engine.is_draining() && engine.queue.leave(&chat, ticket) {
+            let _ = out.send(to_sse(&crate::chat::Event::Error {
+                message: "the server is restarting; try again in a minute".into(),
+                code: Some("restarting".into()),
+            }));
+            return;
+        }
+        tokio::select! {
+            asked = &mut folded => {
+                let event = match asked {
+                    Ok(asked) => sse::Event::default().event("folded").data(json!(asked).to_string()),
+                    Err(_) => to_sse(&crate::chat::Event::Error {
+                        message: "the question could not be saved".into(),
+                        code: None,
+                    }),
+                };
+                let _ = out.send(event);
+                return;
+            }
+            () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+        }
+    }
+}
+
+fn to_sse(event: &crate::chat::Event) -> sse::Event {
+    sse::Event::default()
+        .event(event.name())
+        .data(event.data().to_string())
 }
 
 fn events(
     rx: mpsc::UnboundedReceiver<crate::chat::Event>,
 ) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
-    let stream = UnboundedReceiverStream::new(rx).map(|event| {
-        Ok(sse::Event::default()
-            .event(event.name())
-            .data(event.data().to_string()))
-    });
+    let stream = UnboundedReceiverStream::new(rx).map(|event| Ok(to_sse(&event)));
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 

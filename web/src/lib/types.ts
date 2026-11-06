@@ -42,6 +42,8 @@ export type Chat = ChatSummary & { messages: Message[]; answering?: boolean };
 
 export type StreamEvent =
   | { event: "user"; data: Message }
+  // The reply already running took this question in; it answers both.
+  | { event: "folded"; data: Message }
   | { event: "text"; data: { text: string } }
   | { event: "reasoning"; data: { text: string } }
   | { event: "tool"; data: { id: string; name: string; input: ToolInput } }

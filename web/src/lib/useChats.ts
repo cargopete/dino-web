@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, followReply, sendMessage } from "./api";
 import { useI18n } from "./i18n";
 import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from "./sensitive";
-import { applyEvent, fromMessage, settle, withInterruption, type Turn } from "./thread";
+import { applyEvent, foldIn, fromMessage, settle, withInterruption, type Turn } from "./thread";
 import type { ChatSummary, FileRef, ImageRef } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
@@ -40,6 +40,18 @@ function whenVisible(): Promise<void> {
   });
 }
 
+// A chat's open streams, oldest first: the reply being written, then any
+// questions sent while it was.
+type Streams = Map<string, AbortController[]>;
+
+function hold(streams: Streams, id: string, ctl: AbortController) {
+  streams.set(id, [...(streams.get(id) ?? []), ctl]);
+}
+
+function abortAll(streams: Streams, id: string) {
+  for (const ctl of streams.get(id) ?? []) ctl.abort();
+}
+
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record };
   delete next[key];
@@ -60,7 +72,11 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const maskers = useRef(new Map<string, Masker>());
   const [threads, setThreads] = useState<Record<string, Thread>>({});
   const [streaming, setStreaming] = useState<Record<string, true>>({});
-  const controllers = useRef(new Map<string, AbortController>());
+  const controllers = useRef<Streams>(new Map());
+  // Chats where a waiting question lost its connection; its reply is followed
+  // once the chat's other streams have ended.
+  const lost = useRef(new Set<string>());
+  const resumeRef = useRef<(chatId: string) => Promise<void>>(async () => {});
 
   const patchTurn = useCallback((chatId: string, key: string, fn: (t: Turn) => Turn) => {
     setThreads((all) => {
@@ -129,21 +145,28 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     [patchTurn, touch, load, onMemory],
   );
 
-  // A reply that was replaced by a newer one leaves the chat's state to it.
   const release = useCallback(
     (chatId: string, ctl: AbortController) => {
-      if (controllers.current.get(chatId) === ctl) {
+      const left = (controllers.current.get(chatId) ?? []).filter((c) => c !== ctl);
+      if (left.length) {
+        controllers.current.set(chatId, left);
+      } else {
         controllers.current.delete(chatId);
         setStreaming((s) => without(s, chatId));
+        if (lost.current.delete(chatId)) {
+          void load(chatId).then((answering) => {
+            if (answering) void resumeRef.current(chatId);
+          });
+        }
       }
       onSettled?.();
     },
-    [onSettled],
+    [onSettled, load],
   );
 
   const resume = useCallback(
     async (chatId: string) => {
-      if (controllers.current.has(chatId)) return;
+      if (controllers.current.get(chatId)?.length) return;
       const replyKey = `a-live-${chatId}`;
       setThreads((all) => {
         const th = all[chatId];
@@ -152,7 +175,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         return { ...all, [chatId]: { ...th, turns: [...turns, { key: replyKey, role: "assistant", parts: [], sources: [], streaming: true }] } };
       });
       const ctl = new AbortController();
-      controllers.current.set(chatId, ctl);
+      hold(controllers.current, chatId, ctl);
       setStreaming((s) => ({ ...s, [chatId]: true }));
       try {
         await follow(chatId, replyKey, ctl);
@@ -163,6 +186,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     },
     [follow, patchTurn, release],
   );
+  resumeRef.current = resume;
 
   const open_ = useCallback(
     async (id: string) => {
@@ -176,7 +200,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const open = useCallback((id: string | null) => {
     const left = active.current;
     if (left && left !== id && isGhost(left)) {
-      controllers.current.get(left)?.abort();
+      abortAll(controllers.current, left);
       maskers.current.get(left)?.free();
       maskers.current.delete(left);
       setThreads((all) => without(all, left));
@@ -192,7 +216,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       setModeNext("kept");
       setProjectNext(null);
       if (push) setHash(id);
-      if (id && !controllers.current.has(id)) void open_(id);
+      if (id && !controllers.current.get(id)?.length) void open_(id);
     },
     [open, open_],
   );
@@ -285,30 +309,59 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       const stamp = Date.now().toString(36);
       const userKey = `u-${stamp}`;
       const replyKey = `a-${stamp}`;
+      // A question sent mid-reply waits its turn, and the running reply may take it in.
+      const queued = !!controllers.current.get(chatId)?.length;
+      const replyTurn: Turn = { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true };
       setThreads((all) => ({
         ...all,
         [chatId]: {
           turns: [
             ...(all[chatId]?.turns ?? []).filter((t) => !t.interrupted),
-            { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [], images, files, masked },
-            { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true },
+            { key: userKey, role: "user", parts: [{ kind: "text", text: content }], sources: [], images, files, masked, queued },
+            ...(queued ? [] : [replyTurn]),
           ],
         },
       }));
+      // A waiting question's reply turn appears once its reply starts.
+      let started = !queued;
+      const start = () => {
+        if (started) return;
+        started = true;
+        setThreads((all) => {
+          const th = all[chatId];
+          if (!th) return all;
+          const turns = th.turns.map((t) => (t.key === userKey ? { ...t, queued: false } : t));
+          const at = turns.findIndex((t) => t.key === userKey);
+          turns.splice(at < 0 ? turns.length : at + 1, 0, replyTurn);
+          return { ...all, [chatId]: { ...th, turns } };
+        });
+      };
 
-      // A question sent mid-reply replaces it; the server stops that reply as well.
-      controllers.current.get(chatId)?.abort();
       const ctl = new AbortController();
-      controllers.current.set(chatId, ctl);
+      hold(controllers.current, chatId, ctl);
       setStreaming((s) => ({ ...s, [chatId]: true }));
       try {
         const outgoing = masker
           ? { content: sent, model, sensitive: true, texts }
           : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id) };
         let finished = false;
+        let asked = false;
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
+          if (ev.event === "folded") {
+            finished = true;
+            const taken = ev.data;
+            setThreads((all) => {
+              const th = all[chatId];
+              return th ? { ...all, [chatId]: { ...th, turns: foldIn(th.turns, userKey, taken, !!masker) } } : all;
+            });
+            continue;
+          }
+          start();
           if (ev.event === "done" || ev.event === "error") finished = true;
           if (ev.event === "user") {
+            // Any after the first are questions this reply took in; their own streams place them.
+            if (asked) continue;
+            asked = true;
             // The server saw only stand-ins and no files; the turn keeps what was typed.
             if (masker) continue;
             const sent = ev.data;
@@ -324,12 +377,18 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
           }
           patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
         }
+        if (!finished && !started) throw new Error("the connection dropped while the question waited");
         // The stream ended without the reply finishing: follow it where it went on.
         if (!finished) await follow(chatId, replyKey, ctl);
       } catch (e) {
         const aborted = ctl.signal.aborted;
         // The question reached the server before the connection went, so the
         // reply is being written; anything refused up front is an ApiError.
+        if (!aborted && !(e instanceof ApiError) && !started) {
+          // Still waiting on the server: its reply is followed once this chat's streams end.
+          lost.current.add(chatId);
+          return;
+        }
         if (!aborted && !(e instanceof ApiError)) {
           await follow(chatId, replyKey, ctl);
           if (ctl.signal.aborted) patchTurn(chatId, replyKey, (t) => ({ ...settle(t), stopped: true }));
@@ -340,6 +399,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         const consent = e instanceof ApiError && e.code === "consent_required";
         const known = e instanceof ApiError && e.code ? strings.sendErrors[e.code] : undefined;
         const gone = e instanceof ApiError && e.status === 404 && isGhost(chatId);
+        start();
         patchTurn(chatId, replyKey, (t) =>
           aborted
             ? { ...settle(t), stopped: true }
@@ -364,7 +424,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   // A dropped connection no longer stops a reply, so Stop says so in words.
   const stop = useCallback(() => {
     if (!activeId) return;
-    const ctl = controllers.current.get(activeId);
+    // Only the reply being written; a question waiting its turn is answered next.
+    const ctl = controllers.current.get(activeId)?.[0];
     // The server answers once the reply has ended, so the chat is free to ask again.
     void api.stopReply(activeId).catch(() => {}).finally(() => ctl?.abort());
   }, [activeId]);
@@ -402,7 +463,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const remove = useCallback(
     async (id: string) => {
       try {
-        controllers.current.get(id)?.abort();
+        abortAll(controllers.current, id);
         await api.deleteChat(id);
         setChats((cs) => cs.filter((c) => c.id !== id));
         setThreads((all) => without(all, id));
@@ -417,7 +478,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   // The project and its chats are gone on the server already.
   const dropProject = useCallback(
     (project: string) => {
-      for (const c of chats) if (c.project_id === project) controllers.current.get(c.id)?.abort();
+      for (const c of chats) if (c.project_id === project) abortAll(controllers.current, c.id);
       setChats((cs) => cs.filter((c) => c.project_id !== project));
       select(null);
     },
