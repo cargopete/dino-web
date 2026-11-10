@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Onest, Space_Grotesk } from "next/font/google";
 import "./globals.css";
+import { TEXT_SIZE_SCRIPT } from "@/lib/textSizeScript";
 
 // next/font downloads at build time and serves the files from this origin.
 const sans = Space_Grotesk({ variable: "--font-space-grotesk", subsets: ["latin"] });
@@ -26,7 +27,11 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${sans.variable} ${cyrillic.variable} ${mono.variable}`}>
+    // The script below sets data-text-size on <html> before React hydrates.
+    <html lang="en" className={`${sans.variable} ${cyrillic.variable} ${mono.variable}`} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: TEXT_SIZE_SCRIPT }} />
+      </head>
       <body>{children}</body>
     </html>
   );
