@@ -5,6 +5,9 @@ After=network-online.target
 [Service]
 EnvironmentFile=/home/pepe/dancho-web/ops/secrets.env
 WorkingDirectory=/home/pepe/dancho-web
+# A user unit cannot order itself after tailscaled, so wait for the tailnet address to exist.
+ExecStartPre=/bin/sh -c 'a=$${DANCHO_WEB_ADDR%%:*}; until ip -4 -o addr show | grep -qF " $$a/"; do sleep 1; done'
+TimeoutStartSec=120
 ExecStart=/home/pepe/dancho-web/target/release/dancho-web-server
 Restart=on-failure
 RestartSec=5

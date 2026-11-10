@@ -26,17 +26,24 @@ impl Moonshot {
         Self { client, key, base }
     }
 
-    /// USD left, when Moonshot says.
-    pub async fn balance(&self) -> Option<f64> {
+    /// USD left, or why Moonshot did not say.
+    pub async fn balance(&self) -> Result<f64, String> {
         let response = self
             .client
             .get(format!("{}/users/me/balance", self.base))
             .bearer_auth(&self.key)
             .send()
             .await
-            .ok()?;
-        let body: serde_json::Value = response.error_for_status().ok()?.json().await.ok()?;
-        body["data"]["available_balance"].as_f64()
+            .map_err(|e| e.to_string())?;
+        let body: serde_json::Value = response
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+        body["data"]["available_balance"]
+            .as_f64()
+            .ok_or_else(|| "no data.available_balance in the reply".into())
     }
 }
 
@@ -60,7 +67,7 @@ impl LowBalance {
         }
     }
 
-    pub async fn check(&self) -> Option<f64> {
+    pub async fn check(&self) -> Result<f64, String> {
         let balance = self.moonshot.balance().await?;
         let due = {
             let mut last = self.last.lock().expect("low balance time");
@@ -82,15 +89,15 @@ impl LowBalance {
                 self.threshold
             ));
         }
-        Some(balance)
+        Ok(balance)
     }
 
     pub async fn watch(self) {
         let mut every = tokio::time::interval(EVERY);
         loop {
             every.tick().await;
-            if self.check().await.is_none() {
-                tracing::warn!("could not read the Moonshot balance");
+            if let Err(error) = self.check().await {
+                tracing::warn!(%error, "could not read the Moonshot balance");
             }
         }
     }
@@ -146,7 +153,7 @@ mod tests {
         let mut seen = Vec::new();
         for available in [10.0, 4.0, 3.0, 6.0, 4.5] {
             *balance.lock().unwrap() = available;
-            assert_eq!(low.check().await, Some(available));
+            assert_eq!(low.check().await, Ok(available));
             tokio::time::sleep(Duration::from_millis(100)).await;
             seen.push(posts.load(Ordering::SeqCst));
         }

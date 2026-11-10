@@ -462,7 +462,7 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
         None => Value::Null,
     };
     let moonshot = match &engine.moonshot {
-        Some(moonshot) => json!({ "balance": moonshot.balance().await }),
+        Some(moonshot) => json!({ "balance": moonshot.balance().await.ok() }),
         None => Value::Null,
     };
     let users = |spend: Vec<crate::report::Spend>| crate::report::totals(&spend, |s| &s.user);
