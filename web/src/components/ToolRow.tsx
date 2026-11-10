@@ -32,6 +32,13 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
     const object = [tool.input.line, tool.input.stop].filter(Boolean).join(", ");
     return { verb: running ? t.checkingTimetable : t.checkedTimetable, object };
   }
+  if (tool.name === "flight_prices") {
+    const object = [tool.input.from, tool.input.to].filter(Boolean).join(" → ");
+    return { verb: running ? t.checkingFares : t.checkedFares, object };
+  }
+  if (tool.name === "hotel_prices") {
+    return { verb: running ? t.checkingHotels : t.checkedHotels, object: tool.input.query ?? "" };
+  }
   if (tool.name === "make_spreadsheet") {
     return { verb: running ? t.makingSpreadsheet : t.madeSpreadsheet, object: tool.input.title ?? "" };
   }
