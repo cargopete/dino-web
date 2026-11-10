@@ -724,13 +724,19 @@ impl Engine {
             Some(id) if !self.ghost => crate::projects::context(&self.pool, id).await?,
             _ => None,
         };
-        let prompt = system_prompt(
+        let mut prompt = system_prompt(
             ask.lang,
             model,
             memory.as_deref(),
             ask.sensitive,
             project.as_ref(),
         );
+        if !self.ghost {
+            let family = db::family_note(&self.accounts).await?;
+            if !family.trim().is_empty() {
+                prompt.push_str(&family_rule(family.trim()));
+            }
+        }
         let search = project
             .as_ref()
             .is_some_and(crate::projects::Context::searchable);
@@ -1540,6 +1546,14 @@ impl Engine {
 
 /// Restores `state` with `messages` added at its end, each question followed
 /// by its answer, or by a stand-in where none was kept.
+/// The operator's note on who is who, which every person's chats are given.
+fn family_rule(note: &str) -> String {
+    format!(
+        "\n\nThe family you were set up for, as Petko describes it; use it to know who people \
+         are, not to tell one person what another said:\n<family>\n{note}\n</family>"
+    )
+}
+
 const PHOTO_GONE: &str = "[A photo sent earlier, no longer shown.]";
 
 /// Takes the pixels out of all but the last `keep` messages with photos, so a

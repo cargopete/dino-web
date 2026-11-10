@@ -106,6 +106,7 @@ export function Admin() {
       </header>
       <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
         {!user && <Usage usage={usage} />}
+        {!user && <FamilyNote />}
         <nav className="mb-6 flex flex-wrap items-center gap-2 text-sm" aria-label="Breadcrumb">
           <button type="button" className={user ? crumb : "text-ink"} onClick={() => {
               setUser(null);
@@ -164,6 +165,79 @@ export function Admin() {
 }
 
 const num = (n: number) => n.toLocaleString();
+
+const FAMILY_LIMIT = 2000;
+
+/** Who is who in the family, which dancho is given in every person's chats. */
+function FamilyNote() {
+  const [saved, setSaved] = useState<string | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const value = draft ?? saved ?? "";
+
+  useEffect(() => {
+    api.admin.family().then(
+      (r) => setSaved(r.note),
+      () => setStatus("The family note could not be loaded."),
+    );
+  }, []);
+
+  const save = async () => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const r = await api.admin.setFamily(value);
+      setSaved(r.note);
+      setDraft(null);
+      setStatus("Saved. New replies use it.");
+    } catch {
+      setStatus("Not saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="mb-10 flex flex-col gap-2" aria-label="Family note">
+      <p className="label text-muted">Family note</p>
+      <p className="text-sm text-muted">
+        Who is who, given to dancho in everyone&apos;s chats (not ghost chats). Everyone&apos;s dancho reads it, so keep it to
+        what they would all be happy for it to know.
+      </p>
+      <textarea
+        value={value}
+        readOnly={saved === null}
+        maxLength={FAMILY_LIMIT}
+        rows={5}
+        placeholder="Petko set dancho up. Vania is his mother..."
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setStatus(null);
+        }}
+        className="w-full resize-y rounded-[8px] border border-line-hi bg-elev px-3 py-2 text-sm leading-relaxed text-ink outline-none placeholder:text-faint focus:border-accent"
+      />
+      <div className="flex flex-wrap items-center gap-3">
+        <span className={`label mr-auto ${value.length >= FAMILY_LIMIT ? "text-rust" : "text-faint"}`}>
+          {value.length} / {FAMILY_LIMIT}
+        </span>
+        {status && (
+          <span role="status" className="label text-faint">
+            {status}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={busy || draft === null}
+          className="rounded-[8px] border border-line-hi px-3 py-2 text-sm font-medium text-ink transition hover:border-accent hover:text-accent disabled:opacity-60"
+        >
+          Save
+        </button>
+      </div>
+    </section>
+  );
+}
 
 function Usage({ usage }: { usage: PlanUsage | string | null }) {
   if (usage === null) return <p className="mb-8 text-sm text-muted">Loading usage...</p>;

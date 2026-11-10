@@ -85,6 +85,9 @@ export const api = {
   },
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
+    family: () => call<{ note: string }>("/admin/family"),
+    setFamily: (note: string) =>
+      call<{ note: string }>("/admin/family", { method: "PUT", body: JSON.stringify({ note }) }),
     users: () => call<AdminUser[]>("/admin/users"),
     chats: (userId: string) => call<AdminChatSummary[]>(`/admin/users/${userId}/chats`),
     chat: (id: string) => call<AdminChat>(`/admin/chats/${id}`),

@@ -44,7 +44,9 @@ pub fn definition() -> ToolDefinition {
                       count it, save that day with save_day, every item of the day with your \
                       estimate; a correction saves the whole day again. Use read for a day, a \
                       week or a comparison between days, rather than recounting from the chat, \
-                      and delete_day when they ask. Days are YYYY-MM-DD."
+                      and delete_day when they ask. Show a day the same way each time, one table of \
+                      food, kcal, protein, carbs and fat with a total row, unless they ask for \
+                      another layout. Days are YYYY-MM-DD."
             .into(),
         input_schema: json!({
             "type": "object",
