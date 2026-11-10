@@ -217,6 +217,14 @@ impl Painter {
             .json()
             .await
             .context("the image service replied oddly")?;
+        // Google's 429 text invites the model to invent a wait; say only what is known.
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            bail!(
+                "drawing is not available right now: the image service refused for lack of quota. \
+                 Tell the person the picture could not be made and to try again later; do not \
+                 guess when it will work"
+            );
+        }
         if !status.is_success() {
             let message = reply["error"]["message"].as_str().unwrap_or("no message");
             bail!("the image service refused ({status}): {message}");

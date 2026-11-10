@@ -318,7 +318,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                 .collect();
             Done {
                 output: ToolOutput::success(fares::render(&found, &numbers)),
-                summary: lang.offers(found.offers.len()),
+                summary: lang.offers(found.offers.iter().map(|offer| offer.lines.len()).sum()),
                 new_sources,
             }
         }
