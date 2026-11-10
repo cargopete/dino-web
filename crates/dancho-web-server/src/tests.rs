@@ -3856,3 +3856,150 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
         "{prompt}"
     );
 }
+
+async fn fake_gemini(seen: Arc<Mutex<Vec<Value>>>) -> String {
+    use base64::Engine as _;
+    let app = Router::new().route(
+        "/draw",
+        axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
+            let seen = seen.clone();
+            async move {
+                assert_eq!(headers["x-goog-api-key"], "gemini-key");
+                let body: Value = serde_json::from_str(&body).unwrap();
+                seen.lock().unwrap().push(body.clone());
+                let prompt = body["contents"][0]["parts"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                if prompt.contains("refuse") {
+                    return axum::Json(
+                        json!({ "candidates": [{ "finishReason": "IMAGE_SAFETY" }] }),
+                    );
+                }
+                let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+                png.extend_from_slice(prompt.as_bytes());
+                let data = base64::engine::general_purpose::STANDARD.encode(png);
+                axum::Json(json!({ "candidates": [{ "content": { "parts": [
+                    { "inlineData": { "mimeType": "image/png", "data": data } }
+                ] } }] }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/draw")
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn pictures_are_drawn_edited_and_counted() {
+    use base64::Engine as _;
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "d1",
+                "generate_image",
+                json!({ "prompt": "a yorkie on a sofa" }),
+            ),
+            saying("Here he is."),
+        ],
+        vec![
+            calling(
+                "d2",
+                "generate_image",
+                json!({ "prompt": "please refuse this" }),
+            ),
+            saying("That one was refused."),
+        ],
+        vec![
+            calling(
+                "e1",
+                "edit_image",
+                json!({ "prompt": "make the sofa green" }),
+            ),
+            saying("Green now."),
+        ],
+        vec![
+            calling("d3", "generate_image", json!({ "prompt": "a cat" })),
+            saying("No more today."),
+        ],
+    ]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = fake_gemini(seen.clone()).await;
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let painter = crate::images::Painter::with_endpoint(endpoint, "gemini-key".into());
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_painter(painter, 2),
+    );
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    let ask = |content: &'static str| {
+        let app = app.clone();
+        let uri = uri.clone();
+        async move {
+            sse_events(
+                &send(&app, "POST", &uri, Some(json!({ "content": content })))
+                    .await
+                    .1,
+            )
+        }
+    };
+
+    let events = ask("Draw me a yorkie").await;
+    let drawn = &events.iter().find(|(n, _)| n == "image").unwrap().1;
+    assert_eq!(drawn["prompt"], "a yorkie on a sofa");
+    let first = drawn["id"].as_str().unwrap().to_owned();
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["images"][0]["id"], first.as_str());
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("You can draw a picture with generate_image")
+    );
+
+    let events = ask("Now something odd").await;
+    let refused = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["summary"]
+            .as_str()
+            .unwrap()
+            .contains("IMAGE_SAFETY"),
+        "{refused}"
+    );
+
+    let events = ask("Make the sofa green").await;
+    assert!(
+        events.iter().any(|(n, _)| n == "image"),
+        "the refusal was not charged"
+    );
+    let edit = seen.lock().unwrap()[2].clone();
+    let sent = edit["contents"][0]["parts"][1]["inline_data"]["data"]
+        .as_str()
+        .unwrap();
+    let sent = base64::engine::general_purpose::STANDARD
+        .decode(sent)
+        .unwrap();
+    assert!(
+        sent.ends_with(b"a yorkie on a sofa"),
+        "the latest picture was edited"
+    );
+
+    let events = ask("And a cat").await;
+    let exhausted = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert!(
+        exhausted["summary"]
+            .as_str()
+            .unwrap()
+            .contains("allowance of 2"),
+        "{exhausted}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}

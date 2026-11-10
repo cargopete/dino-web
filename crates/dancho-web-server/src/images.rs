@@ -1,10 +1,15 @@
-//! Photos people send and files dancho makes, kept on disk.
+//! Photos people send, files and pictures dancho makes, and the API that draws them.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context;
+use anyhow::bail;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
+use serde_json::Value;
+use serde_json::json;
 use sqlx::SqlitePool;
 
 use crate::db;
@@ -151,6 +156,94 @@ impl Store {
 }
 
 /// The image type from the bytes themselves, not from what the client claimed.
+pub const DEFAULT_IMAGE_MODEL: &str = "gemini-nano-banana-2.1";
+const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1/models";
+
+/// Google's Gemini image model, which draws from a prompt or changes a photo.
+pub struct Painter {
+    client: reqwest::Client,
+    endpoint: String,
+    key: String,
+}
+
+impl Painter {
+    pub fn new(key: String, model: &str) -> Self {
+        Self::with_endpoint(format!("{GEMINI_BASE}/{model}:generateContent"), key)
+    }
+
+    pub fn with_endpoint(endpoint: String, key: String) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(180))
+            .user_agent(concat!("dancho-web/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("a client with a timeout and an agent builds");
+        Self {
+            client,
+            endpoint,
+            key,
+        }
+    }
+
+    /// A new picture, or `source` (its media type and bytes) changed as `prompt`
+    /// says. Returns the image's media type and bytes.
+    pub async fn paint(
+        &self,
+        prompt: &str,
+        source: Option<(&str, &[u8])>,
+    ) -> anyhow::Result<(&'static str, Vec<u8>)> {
+        let mut parts = vec![json!({ "text": prompt })];
+        if let Some((media_type, bytes)) = source {
+            parts.push(json!({
+                "inline_data": { "mime_type": media_type, "data": STANDARD.encode(bytes) }
+            }));
+        }
+        let body = json!({
+            "contents": [{ "role": "user", "parts": parts }],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "imageConfig": { "imageSize": "1K" }
+            }
+        });
+        let response = self
+            .client
+            .post(&self.endpoint)
+            .header("x-goog-api-key", &self.key)
+            .json(&body)
+            .send()
+            .await
+            .context("the image service could not be reached")?;
+        let status = response.status();
+        let reply: Value = response
+            .json()
+            .await
+            .context("the image service replied oddly")?;
+        if !status.is_success() {
+            let message = reply["error"]["message"].as_str().unwrap_or("no message");
+            bail!("the image service refused ({status}): {message}");
+        }
+        let parts = reply["candidates"][0]["content"]["parts"].as_array();
+        let Some(data) = parts.and_then(|parts| {
+            parts.iter().find_map(|part| {
+                let inline = part.get("inlineData").or_else(|| part.get("inline_data"))?;
+                inline["data"].as_str()
+            })
+        }) else {
+            // A refused prompt comes back as a finish reason and no picture.
+            let reason = reply["candidates"][0]["finishReason"]
+                .as_str()
+                .or_else(|| reply["promptFeedback"]["blockReason"].as_str())
+                .unwrap_or("none given");
+            bail!("the image service drew nothing (reason: {reason}); try a different description");
+        };
+        let bytes = STANDARD
+            .decode(data)
+            .context("the image service returned a broken image")?;
+        let media_type =
+            sniff(&bytes).context("the image service returned something that is not an image")?;
+        Ok((media_type, bytes))
+    }
+}
+
 pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),

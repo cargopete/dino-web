@@ -54,7 +54,7 @@ pub fn routes() -> Router<Engine> {
 }
 
 /// Shown to people before they can chat. Bump it when the notice changes.
-pub const CONSENT_VERSION: &str = "2026-11-05";
+pub const CONSENT_VERSION: &str = "2026-11-10";
 
 /// Whether this person has accepted the notice. Development needs no notice.
 pub async fn consented(engine: &Engine, user: &str) -> anyhow::Result<bool> {
@@ -159,6 +159,34 @@ fn client(headers: &HeaderMap) -> String {
 }
 
 /// Counts one message against today's allowance. `false` once it is spent.
+/// Counts one picture against today's allowance. `false` once it is spent.
+pub async fn take_image(pool: &SqlitePool, user: &str, limit: u32) -> anyhow::Result<bool> {
+    sqlx::query("INSERT INTO usage (user_id, day) VALUES (?, date('now')) ON CONFLICT DO NOTHING")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let taken: Option<i64> = sqlx::query_scalar(
+        "UPDATE usage SET images = images + 1 \
+         WHERE user_id = ? AND day = date('now') AND images < ? RETURNING images",
+    )
+    .bind(user)
+    .bind(limit)
+    .fetch_optional(pool)
+    .await?;
+    Ok(taken.is_some())
+}
+
+/// A drawing that failed is not charged.
+pub async fn give_back_image(pool: &SqlitePool, user: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE usage SET images = images - 1 WHERE user_id = ? AND day = date('now') AND images > 0",
+    )
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn take_message(pool: &SqlitePool, user: &str, limit: u32) -> anyhow::Result<bool> {
     sqlx::query("INSERT INTO usage (user_id, day) VALUES (?, date('now')) ON CONFLICT DO NOTHING")
         .bind(user)
@@ -191,13 +219,19 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
     let admin = username
         .as_ref()
         .is_some_and(|name| engine.admins.contains(name));
-    let today: i64 =
-        sqlx::query_scalar("SELECT messages FROM usage WHERE user_id = ? AND day = date('now')")
-            .bind(user)
-            .fetch_optional(&engine.pool)
-            .await
-            .map_err(anyhow::Error::from)?
-            .unwrap_or(0);
+    let (today, images_today): (i64, i64) = sqlx::query_as(
+        "SELECT messages, images FROM usage WHERE user_id = ? AND day = date('now')",
+    )
+    .bind(user)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?
+    .unwrap_or((0, 0));
+    let mut usage = json!({ "used": today, "limit": engine.daily_limit });
+    if engine.painter.is_some() {
+        usage["images_used"] = images_today.into();
+        usage["images_limit"] = engine.daily_images.into();
+    }
     Ok(json!({
         "id": user,
         "name": name,
@@ -205,10 +239,7 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
         "consent": consent,
         "must_change_password": must_change_password && !matches!(*engine.auth, Auth::Dev),
         "admin": admin,
-        "usage": {
-            "used": today,
-            "limit": engine.daily_limit,
-        },
+        "usage": usage,
     }))
 }
 

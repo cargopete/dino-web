@@ -177,6 +177,7 @@ async fn main() -> anyhow::Result<()> {
         .with_files(files)
         .with_ghosts(ghosts, Some(ghost_files));
     let engine = with_alerts(engine, &config);
+    let engine = with_painter(engine, &config);
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {
         engine.with_extractor(extractor)
@@ -322,6 +323,18 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
             header::ACCEPT,
             header::HeaderName::from_static("x-filename"),
         ]))
+}
+
+fn with_painter(engine: Engine, config: &Config) -> Engine {
+    if let Some(key) = config.gemini_api_key.clone() {
+        engine.with_painter(
+            images::Painter::new(key, &config.image_model),
+            config.daily_images,
+        )
+    } else {
+        tracing::warn!("GEMINI_API_KEY is not set: drawing is off");
+        engine
+    }
 }
 
 fn tools_from(config: &Config) -> Tools {

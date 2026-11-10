@@ -44,6 +44,10 @@ pub struct Config {
     pub docgen: Option<String>,
     /// The command that reads text out of PDF, Office and CSV files.
     pub extract: Option<String>,
+    /// Google's key for drawing; absent leaves drawing off.
+    pub gemini_api_key: Option<String>,
+    pub image_model: String,
+    pub daily_images: u32,
     /// The Sofia timetable database `deploy/transit.py` builds.
     pub transit: Option<String>,
 }
@@ -107,6 +111,12 @@ impl Config {
         if model == crate::models::DEFAULT && qwen_api_key.is_none() {
             bail!("{model} needs QWEN_API_KEY; set it, or MOONSHOT_API_KEY to run Normal on Kimi");
         }
+        let daily_images = match non_empty("DANCHO_WEB_DAILY_IMAGES") {
+            Some(raw) => raw
+                .parse()
+                .with_context(|| format!("DANCHO_WEB_DAILY_IMAGES={raw} is not a count"))?,
+            None => 10,
+        };
         let daily_limit = match non_empty("DANCHO_WEB_DAILY_LIMIT") {
             Some(raw) => raw
                 .parse()
@@ -156,6 +166,10 @@ impl Config {
                 .unwrap_or_default(),
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
             extract: non_empty("DANCHO_WEB_EXTRACT"),
+            gemini_api_key: non_empty("GEMINI_API_KEY"),
+            image_model: non_empty("DANCHO_WEB_IMAGE_MODEL")
+                .unwrap_or_else(|| crate::images::DEFAULT_IMAGE_MODEL.into()),
+            daily_images,
             transit: non_empty("DANCHO_WEB_TRANSIT"),
             public_url: non_empty("DANCHO_WEB_PUBLIC_URL")
                 .map(|u| u.trim_end_matches('/').to_owned()),

@@ -29,7 +29,7 @@ function page(article: HTMLElement, turn: Turn, lang: string, sourcesLabel: stri
   const body = turn.parts
     .map((part) => {
       if (part.kind === "text") return texts[next++]?.innerHTML ?? "";
-      if (part.kind === "image") return `<figure><img src="${attr(part.url)}" alt=""></figure>`;
+      if (part.kind === "image") return `<figure><img src="${attr(part.url)}" alt="${attr(part.prompt ?? "")}"></figure>`;
       return "";
     })
     .join("");

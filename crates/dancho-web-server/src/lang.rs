@@ -47,6 +47,15 @@ impl Lang {
         }
     }
 
+    pub fn drew(self, edited: bool) -> String {
+        match (self, edited) {
+            (Self::En, false) => "drawn".into(),
+            (Self::En, true) => "edited".into(),
+            (Self::Bg, false) => "нарисувано".into(),
+            (Self::Bg, true) => "редактирано".into(),
+        }
+    }
+
     pub fn results(self, count: usize) -> String {
         match self {
             Self::En => format!("{count} new result{}", if count == 1 { "" } else { "s" }),

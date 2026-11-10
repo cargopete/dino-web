@@ -6,7 +6,7 @@ export type Part =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string }
   | { kind: "tool"; id: string; name: string; input: ToolInput; status: ToolStatus; summary?: string }
-  | { kind: "image"; id: string; url: string }
+  | { kind: "image"; id: string; url: string; prompt?: string }
   | ({ kind: "file" } & FileRef);
 
 export type Turn = {
@@ -114,6 +114,8 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
       return { ...turn, sources: mergeSources(turn.sources, ev.data.sources) };
     case "file":
       return { ...turn, parts: [...turn.parts, { kind: "file", ...ev.data }] };
+    case "image":
+      return { ...turn, parts: [...turn.parts, { kind: "image", ...ev.data }] };
     case "done": {
       const final = ev.data;
       // The stored message is authoritative; keep the tool rows unless the text disagrees.
