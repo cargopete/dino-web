@@ -1847,6 +1847,14 @@ fn refusals(calls: &[ToolCall], draft: &mut Draft, late: bool) -> Vec<Option<&'s
     calls
         .iter()
         .map(|call| {
+            // Long arguments are hollowed out in saved history, and a model may copy
+            // the placeholder into a new call: a memory note would be overwritten with it.
+            if dancho_model::holds_elided_marker(&call.arguments) {
+                return Some(
+                    "an argument holds the placeholder left where an earlier call was shortened; \
+                     write every argument out in full and call again",
+                );
+            }
             let over = match call.name.as_str() {
                 tools::SEARCH => {
                     draft.searches += 1;
@@ -1959,8 +1967,9 @@ fn image_done(
         Ok((image, prompt)) => (
             tools::Done {
                 output: dancho_protocol::ToolOutput::success(format!(
-                    "Picture {} is made and already shown to the person in your reply. Say a \
-                     line about it if useful; do not paste a link to it.",
+                    "Picture {} is made and already shown to the person in your reply. You \
+                     have not seen it, so do not say what it shows or that the change worked; \
+                     ask them to say if anything should change. Do not paste a link to it.",
                     image.id
                 )),
                 summary: lang.drew(call.name == EDIT_IMAGE),

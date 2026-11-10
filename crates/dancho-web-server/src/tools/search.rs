@@ -149,6 +149,7 @@ pub fn without_tracking(raw: &str) -> String {
     };
     let tracking = |name: &str| {
         name.starts_with("utm_")
+            || name.to_ascii_lowercase().starts_with("wt.")
             || matches!(
                 name,
                 "srsltid"
@@ -380,6 +381,10 @@ mod tests {
         assert_eq!(
             without_tracking("https://a.example/p?id=7&utm_source=x&utm_medium=y#top"),
             "https://a.example/p?id=7#top"
+        );
+        assert_eq!(
+            without_tracking("https://www.travelodge.co.uk/hotels/355/aldgate?WT.tsrc=GHA_Organic"),
+            "https://www.travelodge.co.uk/hotels/355/aldgate"
         );
         let plain = "https://a.example/search?q=a+b&page=2";
         assert_eq!(without_tracking(plain), plain);

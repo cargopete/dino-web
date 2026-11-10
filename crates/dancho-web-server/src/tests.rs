@@ -3858,6 +3858,7 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
 }
 
 async fn fake_gemini(seen: Arc<Mutex<Vec<Value>>>) -> String {
+    use axum::response::IntoResponse as _;
     use base64::Engine as _;
     let app = Router::new().route(
         "/draw",
@@ -3871,10 +3872,13 @@ async fn fake_gemini(seen: Arc<Mutex<Vec<Value>>>) -> String {
                     .as_str()
                     .unwrap()
                     .to_owned();
+                if prompt.contains("quota") {
+                    let error = json!({ "error": { "message": "You exceeded your current quota. Retry in 19h40m." } });
+                    return (StatusCode::TOO_MANY_REQUESTS, axum::Json(error)).into_response();
+                }
                 if prompt.contains("refuse") {
-                    return axum::Json(
-                        json!({ "candidates": [{ "finishReason": "IMAGE_SAFETY" }] }),
-                    );
+                    let refused = json!({ "candidates": [{ "finishReason": "IMAGE_SAFETY" }] });
+                    return axum::Json(refused).into_response();
                 }
                 let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
                 png.extend_from_slice(prompt.as_bytes());
@@ -3882,6 +3886,7 @@ async fn fake_gemini(seen: Arc<Mutex<Vec<Value>>>) -> String {
                 axum::Json(json!({ "candidates": [{ "content": { "parts": [
                     { "inlineData": { "mimeType": "image/png", "data": data } }
                 ] } }] }))
+                .into_response()
             }
         }),
     );
@@ -4149,4 +4154,61 @@ async fn dictation_is_transcribed_when_voice_is_set_up() {
         post(&without, "audio/webm").await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn a_drawing_refused_for_quota_says_so_without_a_guessed_wait() {
+    let factory = scripted(vec![vec![
+        calling("q1", "generate_image", json!({ "prompt": "over quota" })),
+        saying("It could not be drawn."),
+    ]]);
+    let endpoint = fake_gemini(Arc::default()).await;
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let painter = crate::images::Painter::with_endpoint(endpoint, "gemini-key".into());
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_painter(painter, 1),
+    );
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    send(&app, "POST", &uri, Some(json!({ "content": "Draw a cat" }))).await;
+    let inputs = factory.inputs.lock().unwrap();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("the second turn is the tool results");
+    };
+    let said = &results[0].output.content;
+    assert!(said.contains("do not guess when it will work"), "{said}");
+    assert!(!said.contains("19h40m"), "{said}");
+}
+
+#[tokio::test]
+async fn a_call_copying_the_elided_placeholder_is_refused() {
+    let hollow = "[dino elided 176 bytes of this earlier argument. The call ran as sent; read the file if you need what it wrote.]";
+    let factory = scripted(vec![vec![
+        calling("m1", "update_memory", json!({ "memory": hollow })),
+        saying("Noted."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Remember that I like tea" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(done["ok"], false);
+    assert!(
+        done["summary"].as_str().unwrap().contains("in full"),
+        "{done}"
+    );
+    assert!(!events.iter().any(|(n, _)| n == "memory"));
+    let (_, body) = send(&app, "GET", "/api/me/memory", None).await;
+    assert_eq!(body, r#"{"memory":""}"#);
 }
