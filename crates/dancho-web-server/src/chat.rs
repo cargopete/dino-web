@@ -2265,7 +2265,9 @@ fn system_prompt(
          row goes to a page about that row's subject, never one about another row's. Before giving a named \
          hotel, shop or product a link, check that the page is about that very one: a result \
          for a different hotel on the same site is not its page, so give the name without a \
-         link instead. Never invent a source or a number.\n\n\
+         link instead. Never invent a source or a number. In a plan, an itinerary or a list \
+         of places to eat, stay or visit, name only places your searches or pages this chat \
+         showed in that town; leave out one you only remember rather than give it unchecked.\n\n\
          If the person refers to something you cannot see in this conversation, say that you \
          cannot see it and ask them to say it again; never guess what it was about. When a \
          name they give looks like a misspelling of one in your recent replies, check those \

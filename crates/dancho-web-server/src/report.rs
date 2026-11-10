@@ -251,6 +251,7 @@ impl DailyReport {
             Some(moonshot) => moonshot
                 .balance()
                 .await
+                .ok()
                 .map_or(Balance::Unread, Balance::Usd),
             None => Balance::NoMoonshot,
         };
