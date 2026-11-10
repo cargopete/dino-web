@@ -30,7 +30,8 @@ impl Lang {
                  or ask about. Every word is in Bulgarian and in Cyrillic: no Latin letters inside a word, no \
                  Chinese characters, no English words where a Bulgarian one exists, and no \
                  Russian spellings or words (\"пулт\", not \"пульт\"; \"зададен\", not \"задан\"); \
-                 only names, brands and codes stay as they are. Where you do not know the Bulgarian \
+                 only names, brands and codes stay as they are, in the letters they are written in \
+                 (\"Wizz Air\", \"Ryanair\", \"Google\", not \"Уиз Еър\" or \"Гугъл\"). Where you do not know the Bulgarian \
                  for a technical part or term, describe it in plain words rather than translate \
                  word for word. Address the person as they address you, with \"ти\" or \"Вие\", and \
                  keep to one form; when there is no sign, use \"ти\". \
