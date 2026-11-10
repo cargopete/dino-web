@@ -4183,3 +4183,32 @@ async fn a_drawing_refused_for_quota_says_so_without_a_guessed_wait() {
     assert!(said.contains("do not guess when it will work"), "{said}");
     assert!(!said.contains("19h40m"), "{said}");
 }
+
+#[tokio::test]
+async fn a_call_copying_the_elided_placeholder_is_refused() {
+    let hollow = "[dino elided 176 bytes of this earlier argument. The call ran as sent; read the file if you need what it wrote.]";
+    let factory = scripted(vec![vec![
+        calling("m1", "update_memory", json!({ "memory": hollow })),
+        saying("Noted."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Remember that I like tea" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(done["ok"], false);
+    assert!(
+        done["summary"].as_str().unwrap().contains("in full"),
+        "{done}"
+    );
+    assert!(!events.iter().any(|(n, _)| n == "memory"));
+    let (_, body) = send(&app, "GET", "/api/me/memory", None).await;
+    assert_eq!(body, r#"{"memory":""}"#);
+}
