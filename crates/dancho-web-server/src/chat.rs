@@ -44,6 +44,8 @@ const MAX_TOOL_ROUNDS: usize = 8;
 /// cited them stays, and a follow-up searches again. Keeping even four pages
 /// made a one-word "thanks" cost 34k input tokens.
 const KEEP_RECENT_RESULTS: usize = 0;
+/// Messages whose photos stay in the history as pixels; older ones keep their ids only.
+const KEEP_RECENT_PHOTOS: usize = 2;
 const MAX_SEARCHES: usize = 6;
 const MAX_FETCHES: usize = 4;
 const MAX_PROJECT_SEARCHES: usize = 6;
@@ -1000,7 +1002,8 @@ impl Engine {
     ) -> anyhow::Result<()> {
         let _ = session.elide_tool_results(KEEP_RECENT_RESULTS);
         match session.export_state() {
-            Ok(state) => {
+            Ok(mut state) => {
+                drop_old_photos(&mut state.payload, KEEP_RECENT_PHOTOS);
                 db::save_state(&self.pool, chat, &serde_json::to_string(&state)?, reply).await?;
             }
             Err(error) => tracing::warn!(chat = %chat, "history not saved: {error}"),
@@ -1537,6 +1540,46 @@ impl Engine {
 
 /// Restores `state` with `messages` added at its end, each question followed
 /// by its answer, or by a stand-in where none was kept.
+const PHOTO_GONE: &str = "[A photo sent earlier, no longer shown.]";
+
+/// Takes the pixels out of all but the last `keep` messages with photos, so a
+/// chat of many photos does not send every one again with each question. The
+/// message text still names each photo's id.
+fn drop_old_photos(payload: &mut Value, keep: usize) {
+    let Some(history) = payload.as_array_mut() else {
+        return;
+    };
+    let is_photo = |part: &Value| matches!(part["type"].as_str(), Some("image" | "image_url"));
+    let has_photos = |message: &Value| {
+        message["images"].as_array().is_some_and(|i| !i.is_empty())
+            || message["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(is_photo))
+    };
+    let mut seen = 0;
+    for message in history.iter_mut().rev() {
+        if !has_photos(message) {
+            continue;
+        }
+        seen += 1;
+        if seen <= keep {
+            continue;
+        }
+        if let Some(object) = message.as_object_mut()
+            && object.remove("images").is_some()
+            && let Some(Value::String(text)) = object.get_mut("content")
+        {
+            text.push('\n');
+            text.push_str(PHOTO_GONE);
+        }
+        if let Some(parts) = message["content"].as_array_mut() {
+            for part in parts.iter_mut().filter(|p| is_photo(p)) {
+                *part = json!({ "type": "text", "text": PHOTO_GONE });
+            }
+        }
+    }
+}
+
 fn restore_with(
     session: &mut dyn ModelSession,
     mut state: SessionState,
@@ -2238,6 +2281,33 @@ pub(crate) mod tests {
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
         assert!(bg.contains("not of a word or name they quote"));
         assert!(en.contains("not a site's front page") && en.contains("is at least two"));
+    }
+
+    #[test]
+    fn only_the_latest_photos_stay_in_the_history() {
+        let photo = |n: u8| json!({ "role": "user", "content": format!("q{n}"), "images": [format!("data:{n}")] });
+        let mut qwen = json!([
+            photo(1),
+            { "role": "assistant", "content": "a1" },
+            photo(2),
+            { "role": "user", "content": "text only" },
+            photo(3),
+        ]);
+        drop_old_photos(&mut qwen, 2);
+        assert_eq!(qwen[0]["content"], format!("q1\n{PHOTO_GONE}"));
+        assert!(qwen[0].get("images").is_none());
+        assert_eq!(qwen[2]["images"], json!(["data:2"]));
+        assert_eq!(qwen[4]["images"], json!(["data:3"]));
+        assert_eq!(qwen[3]["content"], "text only");
+
+        let part = json!({ "type": "image", "source": { "data": "x" } });
+        let mut anthropic = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "q1" }, part.clone()] },
+            { "role": "user", "content": [part.clone()] },
+        ]);
+        drop_old_photos(&mut anthropic, 1);
+        assert_eq!(anthropic[0]["content"][1]["text"], PHOTO_GONE);
+        assert_eq!(anthropic[1]["content"][0], part);
     }
 
     #[test]
