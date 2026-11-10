@@ -3716,3 +3716,143 @@ async fn a_new_subject_retitles_the_chat() {
         "About 300 kcal more."
     );
 }
+
+#[tokio::test]
+async fn a_health_detail_is_not_kept_unless_asked() {
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "m1",
+                "update_memory",
+                json!({ "memory": "Pregnant, due in May." }),
+            ),
+            saying("Shall I remember that you're pregnant?"),
+        ],
+        vec![
+            calling(
+                "m2",
+                "update_memory",
+                json!({ "memory": "Pregnant, due in May." }),
+            ),
+            saying("Noted."),
+        ],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "I'm pregnant, what should I avoid eating?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = events.iter().find(|(n, _)| n == "tool_done").unwrap();
+    assert_eq!(done.1["ok"], false, "{}", done.1);
+    assert!(!events.iter().any(|(n, _)| n == "memory"));
+
+    let (_, body) = send(&app, "POST", &uri, Some(json!({ "content": "yes" }))).await;
+    let events = sse_events(&body);
+    let memory = events.iter().find(|(n, _)| n == "memory").unwrap();
+    assert_eq!(memory.1["memory"], "Pregnant, due in May.");
+}
+
+#[tokio::test]
+async fn a_search_result_says_what_is_left_for_the_reply() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits, Arc::default()).await;
+    let factory = scripted(vec![vec![searching("s1"), saying("Sunny.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let id = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Weather?" })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("the second turn is the tool results");
+    };
+    let content = &results[0].output.content;
+    assert!(
+        content.ends_with("[Left for this reply: 5 searches and 4 page reads.]"),
+        "{content}"
+    );
+}
+
+#[tokio::test]
+async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("Petko set me up.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_auth(auth, 10)
+            .with_admins(vec!["root".into()]),
+    );
+    let (_, root, _) = account(&app, "register", "root", "root password").await;
+    let root = root.unwrap();
+    let (_, carol, _) = account(&app, "register", "carol", "carols password").await;
+    let carol = carol.unwrap();
+    for who in [&root, &carol] {
+        call(
+            &app,
+            "POST",
+            "/api/consent",
+            Some(who),
+            Some(json!({"accept": true})),
+        )
+        .await;
+    }
+    let note = json!({ "note": "  Petko runs dancho. Carol is his aunt.  " });
+    let (status, _, _) = call(
+        &app,
+        "PUT",
+        "/api/admin/family",
+        Some(&carol),
+        Some(note.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, body) = call(&app, "PUT", "/api/admin/family", Some(&root), Some(note)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, _, body) = call(&app, "GET", "/api/admin/family", Some(&root), None).await;
+    assert_eq!(body, r#"{"note":"Petko runs dancho. Carol is his aunt."}"#);
+
+    let (_, _, body) = call(&app, "POST", "/api/chats", Some(&carol), Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(&carol),
+        Some(json!({ "content": "Who is Petko?" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("<family>\nPetko runs dancho. Carol is his aunt.\n</family>"),
+        "{prompt}"
+    );
+}

@@ -462,6 +462,26 @@ pub async fn memory(pool: &SqlitePool, user: &str) -> Result<String> {
         .unwrap_or_default())
 }
 
+pub async fn family_note(pool: &SqlitePool) -> Result<String> {
+    Ok(
+        sqlx::query_scalar("SELECT note FROM family_note WHERE id = 1")
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
+pub async fn set_family_note(pool: &SqlitePool, note: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO family_note (id, note) VALUES (1, ?) \
+         ON CONFLICT (id) DO UPDATE SET note = excluded.note",
+    )
+    .bind(note)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn set_memory(pool: &SqlitePool, user: &str, memory: &str) -> Result<()> {
     sqlx::query("UPDATE users SET memory = ? WHERE id = ?")
         .bind(memory)

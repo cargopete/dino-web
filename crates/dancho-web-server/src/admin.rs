@@ -34,6 +34,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/admin/chats/{id}", get(chat))
         .route("/api/admin/export", get(export))
         .route("/api/admin/usage", get(usage))
+        .route("/api/admin/family", get(get_family).put(put_family))
 }
 
 /// Whether this user may see everything. Development is all admin.
@@ -413,6 +414,37 @@ async fn last_spent(engine: &Engine, since: &str) -> anyhow::Result<Option<Value
         .into_iter()
         .find(|(_, reason)| crate::alert::spent(reason))
         .map(|(at, error)| json!({ "at": at, "error": error })))
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Family {
+    note: String,
+}
+
+async fn get_family(State(engine): State<Engine>, _: Admin) -> Result<Json<Family>, ApiError> {
+    Ok(Json(Family {
+        note: db::family_note(&engine.accounts).await?,
+    }))
+}
+
+async fn put_family(
+    State(engine): State<Engine>,
+    _: Admin,
+    Json(body): Json<Family>,
+) -> Result<Json<Family>, ApiError> {
+    let note = body.note.trim().to_owned();
+    if note.chars().count() > crate::chat::MAX_MEMORY_CHARS {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "too_long",
+            format!(
+                "the note is at most {} characters",
+                crate::chat::MAX_MEMORY_CHARS
+            ),
+        ));
+    }
+    db::set_family_note(&engine.accounts, &note).await?;
+    Ok(Json(Family { note }))
 }
 
 async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, ApiError> {

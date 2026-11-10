@@ -21,6 +21,7 @@ pub const FETCH: &str = "web_fetch";
 pub struct Tools {
     serper: Option<Serper>,
     transit: Option<transit::Transit>,
+    extractor: Option<crate::docs::Extractor>,
 }
 
 /// What a call produced, before it is numbered against the reply's sources.
@@ -62,6 +63,39 @@ impl Tools {
         Self {
             serper,
             transit: None,
+            extractor: None,
+        }
+    }
+
+    /// Lets `web_fetch` read PDFs, with the reader uploads use.
+    pub fn with_extractor(mut self, extractor: crate::docs::Extractor) -> Self {
+        self.extractor = Some(extractor);
+        self
+    }
+
+    async fn read_pdf(&self, url: String, bytes: &[u8]) -> Raw {
+        let Some(extractor) = &self.extractor else {
+            return Raw::Failed("application/pdf is not a text page".into());
+        };
+        let path = std::env::temp_dir().join(format!("dancho-fetch-{}.pdf", uuid::Uuid::now_v7()));
+        if let Err(error) = tokio::fs::write(&path, bytes).await {
+            return Raw::Failed(format!("the PDF could not be kept for reading: {error}"));
+        }
+        let read = extractor
+            .text_up_to(&path, "application/pdf", readable::MAX_CHARS)
+            .await;
+        let _ = tokio::fs::remove_file(&path).await;
+        match read {
+            Ok((text, _)) if text.trim().is_empty() => Raw::Failed(
+                "the PDF has no text to read, perhaps a scan; use the snippet or another source"
+                    .into(),
+            ),
+            Ok((text, _)) => Raw::Page(fetch::Page {
+                url,
+                title: None,
+                text,
+            }),
+            Err(error) => Raw::Failed(format!("the PDF could not be read: {error}")),
         }
     }
 
@@ -157,9 +191,11 @@ impl Tools {
                 }
             }
             FETCH => match serde_json::from_value::<FetchArgs>(call.arguments.clone()) {
-                Ok(args) => fetch::fetch(&args.url)
-                    .await
-                    .map_or_else(Raw::Failed, Raw::Page),
+                Ok(args) => match fetch::fetch(&args.url).await {
+                    Ok(fetch::Fetched::Page(page)) => Raw::Page(page),
+                    Ok(fetch::Fetched::Pdf { url, bytes }) => self.read_pdf(url, &bytes).await,
+                    Err(error) => Raw::Failed(error),
+                },
                 Err(error) => Raw::Failed(format!("bad arguments: {error}")),
             },
             transit::TRANSIT => {
@@ -200,7 +236,8 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                 new_sources,
             }
         }
-        Raw::Page(page) => {
+        Raw::Page(mut page) => {
+            page.url = search::without_tracking(&page.url);
             let existing = sources.iter().position(|s| s.url == page.url);
             let (number, new_sources) = if let Some(index) = existing {
                 (index + 1, Vec::new())
@@ -319,5 +356,35 @@ mod tests {
         assert!(done.output.content.starts_with("[2] B"));
         assert!(done.new_sources.is_empty());
         assert_eq!(sources.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_fetched_pdf_is_read_with_the_upload_reader() {
+        let dir = std::env::temp_dir().join(format!("dancho-pdf-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("extract.sh");
+        std::fs::write(
+            &script,
+            "if grep -q scan \"$1\"; then exit 0; fi; printf 'Use 1 g per 10 L.'\n",
+        )
+        .unwrap();
+        let reader = crate::docs::Extractor::parse(&format!("sh {}", script.display())).unwrap();
+        let tools = Tools::new(None).with_extractor(reader);
+        let url = "https://example.edu/fs-52-w.pdf".to_owned();
+        let Raw::Page(page) = tools.read_pdf(url.clone(), b"%PDF-1.4 dose").await else {
+            panic!("the PDF is read");
+        };
+        assert_eq!(
+            (page.url.as_str(), page.text.as_str()),
+            (url.as_str(), "Use 1 g per 10 L.")
+        );
+        let Raw::Failed(why) = tools.read_pdf(url.clone(), b"%PDF-1.4 scan").await else {
+            panic!("a scan has no text");
+        };
+        assert!(why.contains("no text"), "{why}");
+        let Raw::Failed(why) = Tools::new(None).read_pdf(url, b"%PDF").await else {
+            panic!("no reader, no PDF");
+        };
+        assert!(why.contains("not a text page"), "{why}");
     }
 }

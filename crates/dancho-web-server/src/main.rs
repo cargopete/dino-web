@@ -325,7 +325,10 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
 }
 
 fn tools_from(config: &Config) -> Tools {
-    let tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
+    let mut tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
+    if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse) {
+        tools = tools.with_extractor(extractor);
+    }
     if let Some(path) = config.transit.as_deref() {
         tools.with_transit(tools::transit::Transit::open(path.as_ref()))
     } else {

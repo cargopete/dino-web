@@ -44,6 +44,8 @@ const MAX_TOOL_ROUNDS: usize = 8;
 /// cited them stays, and a follow-up searches again. Keeping even four pages
 /// made a one-word "thanks" cost 34k input tokens.
 const KEEP_RECENT_RESULTS: usize = 0;
+/// Messages whose photos stay in the history as pixels; older ones keep their ids only.
+const KEEP_RECENT_PHOTOS: usize = 2;
 const MAX_SEARCHES: usize = 6;
 const MAX_FETCHES: usize = 4;
 const MAX_PROJECT_SEARCHES: usize = 6;
@@ -124,6 +126,8 @@ struct Draft {
     user: String,
     chat: String,
     project: Option<String>,
+    /// What the person said for this reply, follow-ups included.
+    asked: String,
     text: String,
     sources: Vec<Source>,
     files: Vec<FileRef>,
@@ -703,6 +707,7 @@ impl Engine {
             user: ask.user.clone(),
             chat: ask.chat.id.clone(),
             project: ask.chat.project_id.clone(),
+            asked: ask.content.clone(),
             text: String::new(),
             sources: Vec::new(),
             files: Vec::new(),
@@ -719,13 +724,19 @@ impl Engine {
             Some(id) if !self.ghost => crate::projects::context(&self.pool, id).await?,
             _ => None,
         };
-        let prompt = system_prompt(
+        let mut prompt = system_prompt(
             ask.lang,
             model,
             memory.as_deref(),
             ask.sensitive,
             project.as_ref(),
         );
+        if !self.ghost {
+            let family = db::family_note(&self.accounts).await?;
+            if !family.trim().is_empty() {
+                prompt.push_str(&family_rule(family.trim()));
+            }
+        }
         let search = project
             .as_ref()
             .is_some_and(crate::projects::Context::searchable);
@@ -997,7 +1008,8 @@ impl Engine {
     ) -> anyhow::Result<()> {
         let _ = session.elide_tool_results(KEEP_RECENT_RESULTS);
         match session.export_state() {
-            Ok(state) => {
+            Ok(mut state) => {
+                drop_old_photos(&mut state.payload, KEEP_RECENT_PHOTOS);
                 db::save_state(&self.pool, chat, &serde_json::to_string(&state)?, reply).await?;
             }
             Err(error) => tracing::warn!(chat = %chat, "history not saved: {error}"),
@@ -1137,6 +1149,8 @@ impl Engine {
                         .note(format!("took in a question sent meanwhile: {content}"));
                     let _ = tx.send(Event::User(asked.clone())).await;
                     let _ = folded.send(asked);
+                    draft.asked.push_str("\n\n");
+                    draft.asked.push_str(&content);
                     said.push(content);
                 }
                 // Dropping `folded` tells the asker it was not saved.
@@ -1173,7 +1187,11 @@ impl Engine {
         }
         let late = draft.out_of_time();
         let refused = refusals(calls, draft, late);
-        let (user, chat) = (draft.user.as_str(), draft.chat.as_str());
+        let (user, chat, asked) = (
+            draft.user.as_str(),
+            draft.chat.as_str(),
+            draft.asked.as_str(),
+        );
         let project = draft.project.as_deref();
         let outcomes = join_all(calls.iter().zip(refused).map(|(call, refused)| async move {
             let started = Instant::now();
@@ -1184,7 +1202,7 @@ impl Engine {
             } else if call.name == crate::projects::READ {
                 Outcome::Read(self.read_project_file(call, project).await)
             } else {
-                self.run_one(call, user, chat, lang).await
+                self.run_one(call, user, chat, asked, lang).await
             };
             (outcome, started.elapsed())
         }))
@@ -1216,11 +1234,9 @@ impl Engine {
                     tools::finish(tools::Raw::Failed(message), &mut draft.sources, lang)
                 }
             };
-            if last_round || out_of_time {
-                done.output.content.push_str(
-                    "\n\n[No more tool calls are available for this reply. Answer now with what you have.]",
-                );
-            }
+            done.output
+                .content
+                .push_str(&budget_note(call, draft, last_round || out_of_time));
             // Recorded before anything is sent, so a browser that leaves mid-round
             // does not take the record with it.
             draft.recorder.tool(ToolTrace {
@@ -1261,9 +1277,16 @@ impl Engine {
         Some(results)
     }
 
-    async fn run_one(&self, call: &ToolCall, user: &str, chat: &str, lang: Lang) -> Outcome {
+    async fn run_one(
+        &self,
+        call: &ToolCall,
+        user: &str,
+        chat: &str,
+        asked: &str,
+        lang: Lang,
+    ) -> Outcome {
         if call.name == UPDATE_MEMORY {
-            Outcome::Memory(self.memory_tool(call, user).await)
+            Outcome::Memory(self.memory_tool(call, user, asked).await)
         } else if call.name == crate::diary::FOOD_DIARY {
             Outcome::Diary(if self.ghost {
                 Err("nothing is kept from a ghost chat".into())
@@ -1433,7 +1456,12 @@ impl Engine {
         ))
     }
 
-    async fn memory_tool(&self, call: &ToolCall, user: &str) -> Result<String, String> {
+    async fn memory_tool(
+        &self,
+        call: &ToolCall,
+        user: &str,
+        asked: &str,
+    ) -> Result<String, String> {
         if self.ghost {
             return Err("nothing is remembered from a ghost chat".into());
         }
@@ -1446,6 +1474,17 @@ impl Engine {
             return Err(format!(
                 "the note is over {MAX_MEMORY_CHARS} characters; keep only what matters"
             ));
+        }
+        // The prompt alone did not stop Kimi keeping a stranger's diagnosis.
+        let before = db::memory(&self.accounts, user)
+            .await
+            .map_err(|e| e.to_string())?;
+        if adds_health(&before, &note) && !asked_to_keep(asked) {
+            return Err(
+                "health details are kept only when the person asks: ask them whether \
+                        to remember it, and save it only after they say yes"
+                    .into(),
+            );
         }
         db::set_memory(&self.accounts, user, &note)
             .await
@@ -1507,6 +1546,54 @@ impl Engine {
 
 /// Restores `state` with `messages` added at its end, each question followed
 /// by its answer, or by a stand-in where none was kept.
+/// The operator's note on who is who, which every person's chats are given.
+fn family_rule(note: &str) -> String {
+    format!(
+        "\n\nThe family you were set up for, as Petko describes it; use it to know who people \
+         are, not to tell one person what another said:\n<family>\n{note}\n</family>"
+    )
+}
+
+const PHOTO_GONE: &str = "[A photo sent earlier, no longer shown.]";
+
+/// Takes the pixels out of all but the last `keep` messages with photos, so a
+/// chat of many photos does not send every one again with each question. The
+/// message text still names each photo's id.
+fn drop_old_photos(payload: &mut Value, keep: usize) {
+    let Some(history) = payload.as_array_mut() else {
+        return;
+    };
+    let is_photo = |part: &Value| matches!(part["type"].as_str(), Some("image" | "image_url"));
+    let has_photos = |message: &Value| {
+        message["images"].as_array().is_some_and(|i| !i.is_empty())
+            || message["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(is_photo))
+    };
+    let mut seen = 0;
+    for message in history.iter_mut().rev() {
+        if !has_photos(message) {
+            continue;
+        }
+        seen += 1;
+        if seen <= keep {
+            continue;
+        }
+        if let Some(object) = message.as_object_mut()
+            && object.remove("images").is_some()
+            && let Some(Value::String(text)) = object.get_mut("content")
+        {
+            text.push('\n');
+            text.push_str(PHOTO_GONE);
+        }
+        if let Some(parts) = message["content"].as_array_mut() {
+            for part in parts.iter_mut().filter(|p| is_photo(p)) {
+                *part = json!({ "type": "text", "text": PHOTO_GONE });
+            }
+        }
+    }
+}
+
 fn restore_with(
     session: &mut dyn ModelSession,
     mut state: SessionState,
@@ -1605,6 +1692,23 @@ fn model_input(
                 data: base64::engine::general_purpose::STANDARD.encode(&a.bytes),
             })
             .collect(),
+    }
+}
+
+/// What a tool result ends with: that the reply must answer now, or for a
+/// search or a read, how many of each are left.
+fn budget_note(call: &ToolCall, draft: &Draft, last: bool) -> String {
+    if last {
+        "\n\n[No more tool calls are available for this reply. Answer now with what you have.]"
+            .into()
+    } else if matches!(call.name.as_str(), tools::SEARCH | tools::FETCH) {
+        format!(
+            "\n\n[Left for this reply: {} searches and {} page reads.]",
+            MAX_SEARCHES.saturating_sub(draft.searches),
+            MAX_FETCHES.saturating_sub(draft.fetches)
+        )
+    } else {
+        String::new()
     }
 }
 
@@ -1886,31 +1990,28 @@ fn system_prompt(
          written by the model {model}; name it or its maker only if asked which model or company \
          is behind you. If asked how you compare with other assistants, say plainly what you are \
          and do not praise yourself or make claims about other products that you have not \
-         checked. Today's date is {today} (UTC).\n\n\
+         checked. When a comparison includes {model}, say that it writes this reply, give the \
+         evidence on each side and leave the choice to the person. Today's date is {today} (UTC).\n\n\
          Use web_search whenever the answer could depend on current or checkable information: \
          news, prices, opening hours, schedules, people, products, laws, sports, weather, or \
          anything after your training. Search again with a better query if the first results \
          are weak. Use web_fetch to read a page when the snippets are not enough or the user \
-         gives a link. Do not search for things you can answer reliably from general knowledge. \
+         gives a link. Do not search for things you can answer reliably from general knowledge, but a named \
+         brand, product or shop is always searched before you say what it costs, where to buy \
+         it or where it comes from, and never name a shop or site you did not see in the \
+         results. A further search must differ from the earlier ones in language, source or \
+         question, not only in the order of its words. \
          When the person reports that something you suggested did not work, such as an error \
          or a command not found, take it as evidence that your answer was wrong or out of \
          date: say so, search for the cause and the current way to do it, and do not offer \
          another guess from memory. \
          Make independent searches together in one step rather than one after another; a reply \
-         may search at most six times. When a search needs details the person has not given, \
+         may search at most six times and read at most four pages, so choose them. When a search needs details the person has not given, \
          such as dates, where they leave from or how many are going, search on a sensible \
          default (from where they live or else Sofia, the month they named, two adults, and \
          never fewer than they imply: \"we\" is at least two), say what you assumed, and ask \
          your question at the end, not instead of searching.\n\n\
-         Prices, dates, timetables and availability are always searched for, in follow-up \
-         questions too: never carry them over from memory or from an earlier answer as if \
-         checked. When a plan or budget rests on figures you could not check, say which. A \
-         \"from\" fare or lowest advertised price is a teaser: call it one, and give the price \
-         found for the actual dates when there is one. When the dates, the place or the number \
-         of people change, search again rather than rescaling the earlier figures. A \
-         table described as ranked or sorted must be in that order, totals must agree with \
-         their parts and with each other, and a cell that would say only \"low price\" gets \
-         the price or is left out.\n\n\
+         {PRICES_RULE}\n\n\
          When you use search results or a page you read, cite them inline as Markdown links \
          with their numbers, like [1](https://example.com), right after the claim they \
          support. A page you read has a number too: it is at the start of the page's text. \
@@ -1918,7 +2019,8 @@ fn system_prompt(
          index, which will say something else tomorrow; if only a front page carried the story, \
          read the article first. A link to a product, a place or an offer goes to its own \
          page, the one you read for it, not to a shop's category or search page; when you \
-         have not found its own page, say so rather than link the list. Before giving a named \
+         have not found its own page, say so rather than link the list. A citation in a table \
+         row goes to a page about that row's subject, never one about another row's. Before giving a named \
          hotel, shop or product a link, check that the page is about that very one: a result \
          for a different hotel on the same site is not its page, so give the name without a \
          link instead. Never invent a source or a number.\n\n\
@@ -1935,9 +2037,7 @@ fn system_prompt(
          When an amount they give could be for the whole dish or for their share of it, such \
          as spoons of oil in a tray of moussaka, ask which before counting it, and count \
          nothing until they say.\n\n\
-         You cannot draw, make or edit pictures. Asked for one, say so plainly, then offer \
-         what you can do: describe the result precisely, or find real photos of something \
-         like it. Do not write prompts for other image tools unless asked for them.\n\n\
+         {LIMITS_RULE}\n\n\
          {}\n\n\
          People read this on a phone. Answer the question first, in a few short paragraphs \
          or a list; use at most one table unless asked for more, and few emoji or none. \
@@ -2021,11 +2121,126 @@ fn project_rule(project: &crate::projects::Context) -> String {
     rule
 }
 
+/// Word stems that mark a health detail; the short ones must match whole.
+const HEALTH_STEMS: &[&str] = &[
+    "бремен",
+    "кърм",
+    "алерги",
+    "диабет",
+    "килограм",
+    "тегло",
+    "теглото",
+    "диагноз",
+    "лекарств",
+    "болест",
+    "заболява",
+    "хапч",
+    "операци",
+    "кръвн",
+    "холестерол",
+    "депреси",
+    "тревожн",
+    "щитовид",
+    "инсулин",
+    "астм",
+    "епилеп",
+    "онколог",
+    "химиотерап",
+    "pregnan",
+    "breastfe",
+    "allerg",
+    "diabet",
+    "weigh",
+    "cancer",
+    "diagnos",
+    "medicat",
+    "illness",
+    "disease",
+    "surgery",
+    "cholesterol",
+    "depress",
+    "anxiety",
+    "thyroid",
+    "insulin",
+    "asthma",
+    "epilep",
+    "chemo",
+];
+const HEALTH_WORDS: &[&str] = &["кг", "kg", "рак", "рака"];
+
+fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// Whether the new note brings in a health word the old one did not have.
+fn adds_health(before: &str, after: &str) -> bool {
+    let known: HashSet<String> = words(before).collect();
+    words(after).filter(|w| !known.contains(w)).any(|w| {
+        HEALTH_WORDS.contains(&w.as_str()) || HEALTH_STEMS.iter().any(|s| w.starts_with(s))
+    })
+}
+
+/// Whether the person asked for something to be kept, or said yes to being asked.
+fn asked_to_keep(asked: &str) -> bool {
+    let asked = asked.trim().to_lowercase();
+    let keep = [
+        "запомн",
+        "запиши",
+        "запамет",
+        "remember",
+        "note that",
+        "keep that",
+        "save that",
+    ];
+    let yes = [
+        "да",
+        "yes",
+        "ok",
+        "okay",
+        "окей",
+        "добре",
+        "може",
+        "разбира",
+        "sure",
+        "please",
+    ];
+    let first = words(&asked).next().unwrap_or_default();
+    keep.iter().any(|k| asked.contains(k))
+        || (asked.chars().count() <= 24 && yes.contains(&first.as_str()))
+}
+
+const PRICES_RULE: &str = "Prices, dates, timetables and availability are always searched for, in follow-up \
+     questions too: never carry them over from memory or from an earlier answer as if \
+     checked. When a plan or budget rests on figures you could not check, say which. A \
+     \"from\" fare or lowest advertised price is a teaser: call it one, and give the price \
+     found for the actual dates when there is one. When the dates, the place or the number \
+     of people change, search again rather than rescaling the earlier figures. A \
+     table described as ranked or sorted must be in that order, totals must agree with \
+     their parts and with each other, and a cell that would say only \"low price\" gets \
+     the price or is left out. To scale or convert an amount, such as a dose, a quantity or \
+     a price, start from the figure the source gives, work it out step by step, and give \
+     the one result asked for rather than several equivalents. When the person weighs \
+     several products or places over a chat, keep the ones still in the running with their \
+     key figures in one short list, and offer it as a spreadsheet.";
+
+const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
+     If you find a mistake in a document, deck or spreadsheet you just made, make it \
+     again with the fix rather than describing the mistake. When new material arrives \
+     for one made earlier in this chat, offer to add it: read it back with read_document \
+     and make it again with the addition.\n\n\
+     You cannot draw, make or edit pictures. Asked for one, say so plainly, then offer \
+     what you can do: describe the result precisely, or find real photos of something \
+     like it. Do not write prompts for other image tools unless asked for them.";
+
 const MEMORY_RULE: &str = "When they tell you something lasting about themselves that would help \
-     later (where they live, family, diet, interests, how they like answers), call update_memory \
+     later (where they live, family, diet, interests, how they like answers; a town or region given \
+     in passing for one answer counts too), call update_memory \
      with the whole note rewritten to include it, short and factual, and say in a few words that \
      you will remember. If they ask you to forget something, rewrite the note without it. Do not \
-     store passwords, card or ID numbers, health or other sensitive details unless they ask you to.";
+     store passwords, card or ID numbers, health or other sensitive details unless they ask you to; if one seems worth keeping, ask \
+     first and save it only after they say yes.";
 
 const SENSITIVE_RULE: &str = "Private details in this chat, such as email addresses, IBANs, \
      card, phone and personal ID numbers, were replaced in the person's browser with stand-ins \
@@ -2080,6 +2295,73 @@ pub(crate) mod tests {
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
         assert!(bg.contains("not of a word or name they quote"));
         assert!(en.contains("not a site's front page") && en.contains("is at least two"));
+    }
+
+    #[test]
+    fn only_the_latest_photos_stay_in_the_history() {
+        let photo = |n: u8| json!({ "role": "user", "content": format!("q{n}"), "images": [format!("data:{n}")] });
+        let mut qwen = json!([
+            photo(1),
+            { "role": "assistant", "content": "a1" },
+            photo(2),
+            { "role": "user", "content": "text only" },
+            photo(3),
+        ]);
+        drop_old_photos(&mut qwen, 2);
+        assert_eq!(qwen[0]["content"], format!("q1\n{PHOTO_GONE}"));
+        assert!(qwen[0].get("images").is_none());
+        assert_eq!(qwen[2]["images"], json!(["data:2"]));
+        assert_eq!(qwen[4]["images"], json!(["data:3"]));
+        assert_eq!(qwen[3]["content"], "text only");
+
+        let part = json!({ "type": "image", "source": { "data": "x" } });
+        let mut anthropic = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "q1" }, part.clone()] },
+            { "role": "user", "content": [part.clone()] },
+        ]);
+        drop_old_photos(&mut anthropic, 1);
+        assert_eq!(anthropic[0]["content"][1]["text"], PHOTO_GONE);
+        assert_eq!(anthropic[1]["content"][0], part);
+    }
+
+    #[test]
+    fn health_details_are_kept_only_when_asked() {
+        let before = "Lives in Sofia.";
+        let after = "Lives in Sofia. 34, 68 кг, кърми; детето е алергично към яйца.";
+        assert!(adds_health(before, after));
+        assert!(adds_health("", "Pregnant, due in May."));
+        assert!(!adds_health(
+            before,
+            "Lives in Sofia. Likes ракия and hiking."
+        ));
+        assert!(!adds_health(after, after), "already in the note");
+        assert!(!asked_to_keep("Какво да ям днес, кърмя и съм 68 кг?"));
+        assert!(asked_to_keep("Запомни, че кърмя"));
+        assert!(asked_to_keep("да"));
+        assert!(asked_to_keep("Yes please"));
+        assert!(!asked_to_keep("дай рецепта"));
+        assert!(!asked_to_keep(
+            "да ми кажеш ли колко калории има в баницата с масло?"
+        ));
+    }
+
+    #[test]
+    fn the_10_nov_rules_are_in_the_prompt() {
+        let bg = system_prompt(Lang::Bg, "kimi", None, false, None);
+        for rule in [
+            "work it out step by step",
+            "never name a shop or site you did not see",
+            "never one about another row's",
+            "kimi, say that it writes this reply",
+            "so never offer to",
+            "again with the fix",
+            "read it back with read_document",
+            "offer it as a spreadsheet",
+            "not only in the order of its words",
+            "Speak of yourself in the masculine",
+        ] {
+            assert!(bg.contains(rule), "{rule}");
+        }
     }
 
     #[test]

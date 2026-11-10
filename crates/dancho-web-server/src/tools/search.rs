@@ -113,13 +113,14 @@ impl Serper {
     async fn unwrap_redirects(&self, hits: Vec<Source>) -> Vec<Source> {
         let resolved = futures_util::future::join_all(hits.into_iter().map(|mut hit| async {
             let Some(redirect) = Url::parse(&hit.url).ok().filter(is_google_redirect) else {
+                hit.url = without_tracking(&hit.url);
                 return Some(hit);
             };
             let target = match spelled_out(&redirect) {
                 Some(target) => target,
                 None => self.follow(redirect).await?,
             };
-            hit.url = target.into();
+            hit.url = without_tracking(target.as_str());
             Some(hit)
         }))
         .await;
@@ -138,6 +139,44 @@ impl Serper {
             .ok()?;
         redirect.join(location).ok().filter(is_article)
     }
+}
+
+/// The URL without the parameters that only say where a click came from,
+/// such as Google's `srsltid` and `utm_source`.
+pub fn without_tracking(raw: &str) -> String {
+    let Ok(mut url) = Url::parse(raw) else {
+        return raw.to_owned();
+    };
+    let tracking = |name: &str| {
+        name.starts_with("utm_")
+            || matches!(
+                name,
+                "srsltid"
+                    | "gclid"
+                    | "gbraid"
+                    | "wbraid"
+                    | "gad_source"
+                    | "fbclid"
+                    | "yclid"
+                    | "mc_cid"
+                    | "mc_eid"
+                    | "_ga"
+            )
+    };
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(name, _)| !tracking(name))
+        .map(|(n, v)| (n.into_owned(), v.into_owned()))
+        .collect();
+    if url.query_pairs().count() == kept.len() {
+        return raw.to_owned();
+    }
+    if kept.is_empty() {
+        url.set_query(None);
+    } else {
+        url.query_pairs_mut().clear().extend_pairs(kept);
+    }
+    url.into()
 }
 
 /// Serper passes on some results, news mostly, as `google.com/goto?url=` or
@@ -330,6 +369,21 @@ mod tests {
                 "https://news.example/story"
             ]
         );
+    }
+
+    #[test]
+    fn tracking_parameters_are_dropped() {
+        assert_eq!(
+            without_tracking("https://dvoratbg.com/product/gherkins-paris/?srsltid=AYCX9vKU"),
+            "https://dvoratbg.com/product/gherkins-paris/"
+        );
+        assert_eq!(
+            without_tracking("https://a.example/p?id=7&utm_source=x&utm_medium=y#top"),
+            "https://a.example/p?id=7#top"
+        );
+        let plain = "https://a.example/search?q=a+b&page=2";
+        assert_eq!(without_tracking(plain), plain);
+        assert_eq!(without_tracking("not a url"), "not a url");
     }
 
     #[test]

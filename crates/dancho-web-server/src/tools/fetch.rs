@@ -19,6 +19,14 @@ use super::readable;
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD: usize = 2 * 1024 * 1024;
+/// A cut PDF cannot be read at all, so it gets more room than a page.
+const MAX_PDF: usize = 20 * 1024 * 1024;
+
+/// What a fetch brought back: a page's text, or a PDF still to be read.
+pub enum Fetched {
+    Page(Page),
+    Pdf { url: String, bytes: Vec<u8> },
+}
 
 pub struct Page {
     pub url: String,
@@ -44,16 +52,18 @@ fn blocked(host: &str, status: Option<reqwest::StatusCode>) -> String {
     match status {
         Some(status) => format!(
             "the page returned {status}; {host} blocks automated reading. \
-             Use the search result's snippet, or a different source, rather than retrying it."
+             Use the search result's snippet, or find the same story elsewhere by its headline or the \
+             source it cites, rather than retrying it or searching this site again."
         ),
         None => format!(
             "{host} blocks automated reading, so fetching it will not work. \
-             Use the search result's snippet, or a different source, rather than retrying it."
+             Use the search result's snippet, or find the same story elsewhere by its headline or the \
+             source it cites, rather than retrying it or searching this site again."
         ),
     }
 }
 
-pub async fn fetch(raw: &str) -> Result<Page, String> {
+pub async fn fetch(raw: &str) -> Result<Fetched, String> {
     let mut url = Url::parse(raw).map_err(|error| format!("not a URL: {error}"))?;
     if let Some(host) = url.host_str()
         && blocks_automated_reads(host)
@@ -101,8 +111,18 @@ pub async fn fetch(raw: &str) -> Result<Page, String> {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("text/html")
             .to_ascii_lowercase();
-        let body = read_capped(response).await?;
-        return to_page(&url, &content_type, &body);
+        if content_type.split(';').next().unwrap_or_default().trim() == "application/pdf" {
+            let (bytes, cut) = read_capped(response, MAX_PDF).await?;
+            if cut {
+                return Err("the PDF is over 20 MB, too large to read".into());
+            }
+            return Ok(Fetched::Pdf {
+                url: url.to_string(),
+                bytes,
+            });
+        }
+        let (body, _) = read_capped(response, MAX_DOWNLOAD).await?;
+        return to_page(&url, &content_type, &body).map(Fetched::Page);
     }
     Err(format!("more than {MAX_REDIRECTS} redirects"))
 }
@@ -133,18 +153,19 @@ async fn public_addrs(url: &Url) -> Result<(String, Vec<SocketAddr>), String> {
     Ok((host, addrs))
 }
 
-async fn read_capped(response: reqwest::Response) -> Result<Vec<u8>, String> {
+/// The body up to `limit` bytes, and whether there was more.
+async fn read_capped(response: reqwest::Response, limit: usize) -> Result<(Vec<u8>, bool), String> {
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|error| format!("reading the page failed: {error}"))?;
-        let room = MAX_DOWNLOAD - body.len();
+        let room = limit - body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-        if body.len() >= MAX_DOWNLOAD {
-            break;
+        if chunk.len() > room {
+            return Ok((body, true));
         }
     }
-    Ok(body)
+    Ok((body, false))
 }
 
 fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
