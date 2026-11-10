@@ -3856,3 +3856,241 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
         "{prompt}"
     );
 }
+
+async fn fake_gemini(seen: Arc<Mutex<Vec<Value>>>) -> String {
+    use base64::Engine as _;
+    let app = Router::new().route(
+        "/draw",
+        axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
+            let seen = seen.clone();
+            async move {
+                assert_eq!(headers["x-goog-api-key"], "gemini-key");
+                let body: Value = serde_json::from_str(&body).unwrap();
+                seen.lock().unwrap().push(body.clone());
+                let prompt = body["contents"][0]["parts"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                if prompt.contains("refuse") {
+                    return axum::Json(
+                        json!({ "candidates": [{ "finishReason": "IMAGE_SAFETY" }] }),
+                    );
+                }
+                let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+                png.extend_from_slice(prompt.as_bytes());
+                let data = base64::engine::general_purpose::STANDARD.encode(png);
+                axum::Json(json!({ "candidates": [{ "content": { "parts": [
+                    { "inlineData": { "mimeType": "image/png", "data": data } }
+                ] } }] }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/draw")
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn pictures_are_drawn_edited_and_counted() {
+    use base64::Engine as _;
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "d1",
+                "generate_image",
+                json!({ "prompt": "a yorkie on a sofa" }),
+            ),
+            saying("Here he is."),
+        ],
+        vec![
+            calling(
+                "d2",
+                "generate_image",
+                json!({ "prompt": "please refuse this" }),
+            ),
+            saying("That one was refused."),
+        ],
+        vec![
+            calling(
+                "e1",
+                "edit_image",
+                json!({ "prompt": "make the sofa green" }),
+            ),
+            saying("Green now."),
+        ],
+        vec![
+            calling("d3", "generate_image", json!({ "prompt": "a cat" })),
+            saying("No more today."),
+        ],
+    ]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = fake_gemini(seen.clone()).await;
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let painter = crate::images::Painter::with_endpoint(endpoint, "gemini-key".into());
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_painter(painter, 2),
+    );
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    let ask = |content: &'static str| {
+        let app = app.clone();
+        let uri = uri.clone();
+        async move {
+            sse_events(
+                &send(&app, "POST", &uri, Some(json!({ "content": content })))
+                    .await
+                    .1,
+            )
+        }
+    };
+
+    let events = ask("Draw me a yorkie").await;
+    let drawn = &events.iter().find(|(n, _)| n == "image").unwrap().1;
+    assert_eq!(drawn["prompt"], "a yorkie on a sofa");
+    let first = drawn["id"].as_str().unwrap().to_owned();
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["images"][0]["id"], first.as_str());
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("You can draw a picture with generate_image")
+    );
+
+    let events = ask("Now something odd").await;
+    let refused = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["summary"]
+            .as_str()
+            .unwrap()
+            .contains("IMAGE_SAFETY"),
+        "{refused}"
+    );
+
+    let events = ask("Make the sofa green").await;
+    assert!(
+        events.iter().any(|(n, _)| n == "image"),
+        "the refusal was not charged"
+    );
+    let edit = seen.lock().unwrap()[2].clone();
+    let sent = edit["contents"][0]["parts"][1]["inline_data"]["data"]
+        .as_str()
+        .unwrap();
+    let sent = base64::engine::general_purpose::STANDARD
+        .decode(sent)
+        .unwrap();
+    assert!(
+        sent.ends_with(b"a yorkie on a sofa"),
+        "the latest picture was edited"
+    );
+
+    let events = ask("And a cat").await;
+    let exhausted = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert!(
+        exhausted["summary"]
+            .as_str()
+            .unwrap()
+            .contains("allowance of 2"),
+        "{exhausted}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn fares_are_cited_by_their_booking_pages_and_capped_at_two() {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let serpapi = Router::new().route(
+        "/search.json",
+        axum::routing::get(
+            move |axum::extract::Query(query): axum::extract::Query<
+                std::collections::HashMap<String, String>,
+            >| {
+                log.lock().unwrap().push(query["engine"].clone());
+                async move {
+                    let fixture = if query["engine"] == "google_hotels" {
+                        include_str!("tools/fixtures/serpapi_hotels.json")
+                    } else {
+                        include_str!("tools/fixtures/serpapi_flights.json")
+                    };
+                    axum::Json(serde_json::from_str::<Value>(fixture).unwrap())
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/search.json", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, serpapi).await.unwrap() });
+
+    let flight = json!({ "from": "SOF", "to": "LHR", "outbound_date": "2026-12-04",
+                         "return_date": "2026-12-08", "adults": 3 });
+    let hotel = json!({ "query": "hotels in central London", "check_in_date": "2026-12-04",
+                        "check_out_date": "2026-12-08", "adults": 3 });
+    let mut round = calling("f1", "flight_prices", flight.clone());
+    round.splice(
+        1..1,
+        calling("f2", "hotel_prices", hotel).into_iter().take(1),
+    );
+    round.splice(
+        2..2,
+        calling("f3", "flight_prices", flight).into_iter().take(1),
+    );
+    let factory = scripted(vec![vec![
+        round,
+        saying("For 3 people, 4 to 8 December: €597 return [1], and The Z Hotel €566 [2]."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(None).with_serpapi(crate::tools::fares::SerpApi::with_endpoint(
+        "serp-key".into(),
+        endpoint,
+    ));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Sofia to London for 3, 4-8 Dec, flights and a hotel?" })),
+    )
+    .await;
+
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let content = done["content"].as_str().unwrap();
+    assert!(
+        content.contains("€597 return [1](https://www.google.com/travel/flights?hl=en&gl=bg"),
+        "{content}"
+    );
+    assert!(
+        content.contains("€566 [2](https://www.thezhotels.com/hotels/covent-garden/)"),
+        "{content}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["google_flights", "google_hotels"],
+        "the third lookup is refused"
+    );
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(offered.contains(&"flight_prices".into()) && offered.contains(&"hotel_prices".into()));
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("second input should be tool results: {inputs:?}");
+    };
+    assert!(
+        results[0]
+            .output
+            .content
+            .contains("[1] Google Flights: SOF → LHR")
+    );
+    assert!(results[0].output.content.contains("€597 · Austrian"));
+    assert!(results[2].output.is_error);
+    assert!(results[2].output.content.contains("no more of these"));
+}

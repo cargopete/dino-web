@@ -177,6 +177,7 @@ async fn main() -> anyhow::Result<()> {
         .with_files(files)
         .with_ghosts(ghosts, Some(ghost_files));
     let engine = with_alerts(engine, &config);
+    let engine = with_painter(engine, &config);
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {
         engine.with_extractor(extractor)
@@ -324,10 +325,27 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
         ]))
 }
 
+fn with_painter(engine: Engine, config: &Config) -> Engine {
+    if let Some(key) = config.gemini_api_key.clone() {
+        engine.with_painter(
+            images::Painter::new(key, &config.image_model),
+            config.daily_images,
+        )
+    } else {
+        tracing::warn!("GEMINI_API_KEY is not set: drawing is off");
+        engine
+    }
+}
+
 fn tools_from(config: &Config) -> Tools {
     let mut tools = Tools::new(config.serper_api_key.clone().map(Serper::new));
     if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse) {
         tools = tools.with_extractor(extractor);
+    }
+    if let Some(key) = config.serpapi_api_key.clone() {
+        tools = tools.with_serpapi(tools::fares::SerpApi::new(key));
+    } else {
+        tracing::warn!("SERPAPI_API_KEY is not set: flight_prices and hotel_prices are off");
     }
     if let Some(path) = config.transit.as_deref() {
         tools.with_transit(tools::transit::Transit::open(path.as_ref()))

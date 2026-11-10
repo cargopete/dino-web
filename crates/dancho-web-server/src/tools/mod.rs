@@ -1,3 +1,4 @@
+pub mod fares;
 pub mod fetch;
 mod readable;
 pub mod search;
@@ -21,6 +22,7 @@ pub const FETCH: &str = "web_fetch";
 pub struct Tools {
     serper: Option<Serper>,
     transit: Option<transit::Transit>,
+    serpapi: Option<fares::SerpApi>,
     extractor: Option<crate::docs::Extractor>,
 }
 
@@ -30,6 +32,8 @@ pub enum Raw {
     Page(fetch::Page),
     /// Passages from a project's files, cited like pages.
     Passages(Vec<Passage>),
+    /// Fares and hotel prices, each cited by the page that offers it.
+    Fares(fares::Fares),
     /// Times from the Sofia timetable, which is not a citable page.
     Timetable(String),
     Failed(String),
@@ -63,6 +67,7 @@ impl Tools {
         Self {
             serper,
             transit: None,
+            serpapi: None,
             extractor: None,
         }
     }
@@ -102,6 +107,12 @@ impl Tools {
     #[must_use]
     pub fn with_transit(mut self, transit: transit::Transit) -> Self {
         self.transit = Some(transit);
+        self
+    }
+
+    #[must_use]
+    pub fn with_serpapi(mut self, serpapi: fares::SerpApi) -> Self {
+        self.serpapi = Some(serpapi);
         self
     }
 
@@ -161,6 +172,9 @@ impl Tools {
                 }),
             });
         }
+        if self.serpapi.is_some() {
+            tools.extend(fares::definitions());
+        }
         tools
     }
 
@@ -209,6 +223,15 @@ impl Tools {
                         .map_or_else(Raw::Failed, Raw::Timetable),
                     Err(error) => Raw::Failed(format!("bad arguments: {error}")),
                 }
+            }
+            fares::FLIGHTS | fares::HOTELS => {
+                let Some(serpapi) = &self.serpapi else {
+                    return Raw::Failed("fare search is not configured".into());
+                };
+                serpapi
+                    .run(call, lang)
+                    .await
+                    .map_or_else(Raw::Failed, Raw::Fares)
             }
             other => Raw::Failed(format!("there is no tool called {other}")),
         }
@@ -274,13 +297,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
             let mut output = Vec::with_capacity(passages.len());
             let count = passages.len();
             for Passage { source, text } in passages {
-                let number = if let Some(index) = sources.iter().position(|s| s.url == source.url) {
-                    index + 1
-                } else {
-                    sources.push(source.clone());
-                    new_sources.push(source.clone());
-                    sources.len()
-                };
+                let number = cite(&source, sources, &mut new_sources);
                 output.push(format!(
                     "[{number}] {}\n{}\n{text}",
                     source.title, source.url
@@ -289,6 +306,19 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
             Done {
                 output: ToolOutput::success(output.join("\n\n")),
                 summary: lang.passages(count),
+                new_sources,
+            }
+        }
+        Raw::Fares(found) => {
+            let mut new_sources = Vec::new();
+            let numbers: Vec<usize> = found
+                .offers
+                .iter()
+                .map(|offer| cite(&offer.source, sources, &mut new_sources))
+                .collect();
+            Done {
+                output: ToolOutput::success(fares::render(&found, &numbers)),
+                summary: lang.offers(found.offers.len()),
                 new_sources,
             }
         }
@@ -303,6 +333,16 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
             new_sources: Vec::new(),
         },
     }
+}
+
+/// The source's number, adding it when it is not cited yet.
+fn cite(source: &Source, sources: &mut Vec<Source>, new_sources: &mut Vec<Source>) -> usize {
+    if let Some(index) = sources.iter().position(|s| s.url == source.url) {
+        return index + 1;
+    }
+    sources.push(source.clone());
+    new_sources.push(source.clone());
+    sources.len()
 }
 
 fn host(url: &str) -> String {

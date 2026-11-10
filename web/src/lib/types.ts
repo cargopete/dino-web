@@ -24,7 +24,7 @@ export type Model = { key: string; name: string; level: Level; default: boolean;
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string };
+export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string };
 
 export type Rating = 1 | -1;
 
@@ -50,6 +50,7 @@ export type StreamEvent =
   | { event: "tool_done"; data: { id: string; ok: boolean; summary: string } }
   | { event: "sources"; data: { sources: Source[] } }
   | { event: "file"; data: FileRef }
+  | { event: "image"; data: ImageRef & { prompt: string } }
   | { event: "memory"; data: { memory: string } }
   | { event: "title"; data: { title: string; changed?: boolean } }
   | { event: "done"; data: Message }
@@ -59,7 +60,7 @@ export type Me = {
   id: string;
   name: string;
   username: string | null;
-  usage: { used: number; limit: number };
+  usage: { used: number; limit: number; images_used?: number; images_limit?: number };
   consent: Consent;
   must_change_password: boolean;
   admin: boolean;

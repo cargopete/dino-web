@@ -1,7 +1,7 @@
 import { useI18n, type Strings } from "@/lib/i18n";
 import type { Part } from "@/lib/thread";
 import { hostOf } from "@/lib/url";
-import { IconCheck, IconCross, IconPage, IconSearch } from "./Icons";
+import { IconCheck, IconCross, IconImage, IconPage, IconSearch } from "./Icons";
 
 type Tool = Extract<Part, { kind: "tool" }>;
 
@@ -9,6 +9,12 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   const running = tool.status === "running";
   if (tool.name === "web_search") {
     return { verb: running ? t.searching : t.searched, object: tool.input.query ?? "" };
+  }
+  if (tool.name === "generate_image") {
+    return { verb: running ? t.drawing : t.drew, object: tool.input.prompt ?? "" };
+  }
+  if (tool.name === "edit_image") {
+    return { verb: running ? t.editingImage : t.editedImage, object: tool.input.prompt ?? "" };
   }
   if (tool.name === "search_project") {
     return { verb: running ? t.searchingProject : t.searchedProject, object: tool.input.query ?? "" };
@@ -32,6 +38,13 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
     const object = [tool.input.line, tool.input.stop].filter(Boolean).join(", ");
     return { verb: running ? t.checkingTimetable : t.checkedTimetable, object };
   }
+  if (tool.name === "flight_prices") {
+    const object = [tool.input.from, tool.input.to].filter(Boolean).join(" → ");
+    return { verb: running ? t.checkingFares : t.checkedFares, object };
+  }
+  if (tool.name === "hotel_prices") {
+    return { verb: running ? t.checkingHotels : t.checkedHotels, object: tool.input.query ?? "" };
+  }
   if (tool.name === "make_spreadsheet") {
     return { verb: running ? t.makingSpreadsheet : t.madeSpreadsheet, object: tool.input.title ?? "" };
   }
@@ -44,10 +57,10 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
 export function ToolRow({ tool }: { tool: Tool }) {
   const { t } = useI18n();
   const { verb, object } = describe(tool, t);
-  const Glyph = tool.name === "web_search" || tool.name === "search_project" ? IconSearch : IconPage;
+  const Glyph = tool.name === "web_search" || tool.name === "search_project" ? IconSearch : tool.name.endsWith("_image") ? IconImage : IconPage;
   const quoted = tool.name !== "web_fetch";
   return (
-    <div className="flex min-w-0 items-center gap-2.5 py-1 text-sm text-muted" title={tool.input.url ?? tool.input.query}>
+    <div className="flex min-w-0 items-center gap-2.5 py-1 text-sm text-muted" title={tool.input.url ?? tool.input.query ?? tool.input.prompt}>
       <Glyph width={15} height={15} className="shrink-0 text-faint" />
       <span className="min-w-0 truncate">
         {verb}
