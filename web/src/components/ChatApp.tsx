@@ -11,6 +11,7 @@ import { EmptyState } from "./EmptyState";
 import { IconGhost, IconLock, IconMenu, IconPlus } from "./Icons";
 import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
+import { WhatsNew } from "./WhatsNew";
 import { ProjectView } from "./ProjectView";
 import { Sidebar } from "./Sidebar";
 import { Thread } from "./Thread";
@@ -99,6 +100,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onNewProject={() => void newProject()}
         onOpenProject={close(openProject)}
       />
+      <WhatsNew />
       {memoryOpen && <MemoryPanel memory={memory} onChange={setMemory} onClose={() => setMemoryOpen(false)} />}
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
