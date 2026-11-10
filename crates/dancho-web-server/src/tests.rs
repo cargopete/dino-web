@@ -3716,3 +3716,46 @@ async fn a_new_subject_retitles_the_chat() {
         "About 300 kcal more."
     );
 }
+
+#[tokio::test]
+async fn a_health_detail_is_not_kept_unless_asked() {
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "m1",
+                "update_memory",
+                json!({ "memory": "Pregnant, due in May." }),
+            ),
+            saying("Shall I remember that you're pregnant?"),
+        ],
+        vec![
+            calling(
+                "m2",
+                "update_memory",
+                json!({ "memory": "Pregnant, due in May." }),
+            ),
+            saying("Noted."),
+        ],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "I'm pregnant, what should I avoid eating?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = events.iter().find(|(n, _)| n == "tool_done").unwrap();
+    assert_eq!(done.1["ok"], false, "{}", done.1);
+    assert!(!events.iter().any(|(n, _)| n == "memory"));
+
+    let (_, body) = send(&app, "POST", &uri, Some(json!({ "content": "yes" }))).await;
+    let events = sse_events(&body);
+    let memory = events.iter().find(|(n, _)| n == "memory").unwrap();
+    assert_eq!(memory.1["memory"], "Pregnant, due in May.");
+}

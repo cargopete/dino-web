@@ -44,11 +44,13 @@ fn blocked(host: &str, status: Option<reqwest::StatusCode>) -> String {
     match status {
         Some(status) => format!(
             "the page returned {status}; {host} blocks automated reading. \
-             Use the search result's snippet, or a different source, rather than retrying it."
+             Use the search result's snippet, or find the same story elsewhere by its headline or the \
+             source it cites, rather than retrying it or searching this site again."
         ),
         None => format!(
             "{host} blocks automated reading, so fetching it will not work. \
-             Use the search result's snippet, or a different source, rather than retrying it."
+             Use the search result's snippet, or find the same story elsewhere by its headline or the \
+             source it cites, rather than retrying it or searching this site again."
         ),
     }
 }
