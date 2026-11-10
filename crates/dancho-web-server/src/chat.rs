@@ -1225,11 +1225,9 @@ impl Engine {
                     tools::finish(tools::Raw::Failed(message), &mut draft.sources, lang)
                 }
             };
-            if last_round || out_of_time {
-                done.output.content.push_str(
-                    "\n\n[No more tool calls are available for this reply. Answer now with what you have.]",
-                );
-            }
+            done.output
+                .content
+                .push_str(&budget_note(call, draft, last_round || out_of_time));
             // Recorded before anything is sent, so a browser that leaves mid-round
             // does not take the record with it.
             draft.recorder.tool(ToolTrace {
@@ -1640,6 +1638,23 @@ fn model_input(
     }
 }
 
+/// What a tool result ends with: that the reply must answer now, or for a
+/// search or a read, how many of each are left.
+fn budget_note(call: &ToolCall, draft: &Draft, last: bool) -> String {
+    if last {
+        "\n\n[No more tool calls are available for this reply. Answer now with what you have.]"
+            .into()
+    } else if matches!(call.name.as_str(), tools::SEARCH | tools::FETCH) {
+        format!(
+            "\n\n[Left for this reply: {} searches and {} page reads.]",
+            MAX_SEARCHES.saturating_sub(draft.searches),
+            MAX_FETCHES.saturating_sub(draft.fetches)
+        )
+    } else {
+        String::new()
+    }
+}
+
 fn looks_up(tool: &str) -> bool {
     matches!(
         tool,
@@ -1934,7 +1949,7 @@ fn system_prompt(
          date: say so, search for the cause and the current way to do it, and do not offer \
          another guess from memory. \
          Make independent searches together in one step rather than one after another; a reply \
-         may search at most six times. When a search needs details the person has not given, \
+         may search at most six times and read at most four pages, so choose them. When a search needs details the person has not given, \
          such as dates, where they leave from or how many are going, search on a sensible \
          default (from where they live or else Sofia, the month they named, two adults, and \
          never fewer than they imply: \"we\" is at least two), say what you assumed, and ask \

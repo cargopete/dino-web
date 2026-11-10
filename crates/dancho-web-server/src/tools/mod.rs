@@ -200,7 +200,8 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                 new_sources,
             }
         }
-        Raw::Page(page) => {
+        Raw::Page(mut page) => {
+            page.url = search::without_tracking(&page.url);
             let existing = sources.iter().position(|s| s.url == page.url);
             let (number, new_sources) = if let Some(index) = existing {
                 (index + 1, Vec::new())

@@ -129,20 +129,25 @@ fn link_line(line: &str, sources: &[Source], out: &mut String) {
         let numbered = (1..=3).contains(&digits)
             && bytes.get(close) == Some(&b']')
             && !before.is_some_and(char::is_alphanumeric);
-        // The end of what is replaced: the `]`, or the `)` of a target that is no source.
-        let end = if bytes.get(close + 1) == Some(&b'(') {
-            line[close + 2..]
-                .find(')')
-                .map(|at| close + 2 + at)
-                .filter(|&at| !is_source(&line[close + 2..at], sources))
-        } else {
-            Some(close)
-        };
-        if let (true, Some(end)) = (numbered, end) {
+        if numbered {
             let n: usize = line[i + 1..close].parse().unwrap_or(0);
-            if let Some(source) = n.checked_sub(1).and_then(|k| sources.get(k)) {
+            // A target that is a source keeps its URL and takes that source's
+            // number; any other target, or none, is pointed at source n.
+            let (end, linked) = if bytes.get(close + 1) == Some(&b'(') {
+                match line[close + 2..].find(')').map(|at| close + 2 + at) {
+                    Some(at) => match source_index(&line[close + 2..at], sources) {
+                        Some(k) if k + 1 == n => (None, None),
+                        Some(k) => (Some(at), Some((k + 1, &sources[k]))),
+                        None => (Some(at), numbered_source(n, sources)),
+                    },
+                    None => (None, None),
+                }
+            } else {
+                (Some(close), numbered_source(n, sources))
+            };
+            if let (Some(end), Some((number, source))) = (end, linked) {
                 out.push_str(&line[copied..i]);
-                let _ = write!(out, "[{n}]({})", source.url);
+                let _ = write!(out, "[{number}]({})", source.url);
                 copied = end + 1;
             }
         }
@@ -151,8 +156,14 @@ fn link_line(line: &str, sources: &[Source], out: &mut String) {
     out.push_str(&line[copied..]);
 }
 
-fn is_source(target: &str, sources: &[Source]) -> bool {
-    sources.iter().any(|s| s.url == target.trim())
+fn source_index(target: &str, sources: &[Source]) -> Option<usize> {
+    sources.iter().position(|s| s.url == target.trim())
+}
+
+fn numbered_source(n: usize, sources: &[Source]) -> Option<(usize, &Source)> {
+    n.checked_sub(1)
+        .and_then(|k| sources.get(k))
+        .map(|source| (n, source))
 }
 
 /// Words a reply should not contain: any that mixes Latin and Cyrillic letters,
@@ -206,6 +217,26 @@ mod tests {
             url: url.into(),
             snippet: String::new(),
         }
+    }
+
+    #[test]
+    fn a_citation_takes_the_number_of_the_source_it_links() {
+        let sources = vec![
+            source("https://darik.bg/world"),
+            source("https://darik.bg/a"),
+            source("https://darik.bg/b"),
+        ];
+        assert_eq!(
+            link_citations(
+                "Story four [2](https://darik.bg/a). Story five [2](https://darik.bg/b).",
+                &sources
+            ),
+            "Story four [2](https://darik.bg/a). Story five [3](https://darik.bg/b)."
+        );
+        assert_eq!(
+            link_citations("Made up [1](https://elsewhere.example/x).", &sources),
+            "Made up [1](https://darik.bg/world)."
+        );
     }
 
     #[test]
@@ -282,7 +313,7 @@ mod tests {
                 "Чл. 155 [1](kt.pdf, с. 69), [2](#), [1](https://kt.pdf#page=3), но [1](https://b.example/).",
                 &sources
             ),
-            "Чл. 155 [1](https://a.example/), [2](https://b.example/), [1](https://a.example/), но [1](https://b.example/)."
+            "Чл. 155 [1](https://a.example/), [2](https://b.example/), [1](https://a.example/), но [2](https://b.example/)."
         );
     }
 

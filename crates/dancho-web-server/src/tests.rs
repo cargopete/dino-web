@@ -3759,3 +3759,30 @@ async fn a_health_detail_is_not_kept_unless_asked() {
     let memory = events.iter().find(|(n, _)| n == "memory").unwrap();
     assert_eq!(memory.1["memory"], "Pregnant, due in May.");
 }
+
+#[tokio::test]
+async fn a_search_result_says_what_is_left_for_the_reply() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits, Arc::default()).await;
+    let factory = scripted(vec![vec![searching("s1"), saying("Sunny.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let id = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Weather?" })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("the second turn is the tool results");
+    };
+    let content = &results[0].output.content;
+    assert!(
+        content.ends_with("[Left for this reply: 5 searches and 4 page reads.]"),
+        "{content}"
+    );
+}
