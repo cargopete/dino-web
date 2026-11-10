@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { useInstall } from "@/lib/install";
 import { IconAddSquare, IconClose, IconShare } from "./Icons";
 
-export function InstallButton() {
+export function InstallButton({ className = "label text-faint hover:text-ink" }: { className?: string }) {
   const { t } = useI18n();
   const install = useInstall();
   const [sheet, setSheet] = useState(false);
@@ -16,7 +16,7 @@ export function InstallButton() {
         type="button"
         onClick={() => (install.kind === "prompt" ? void install.install() : setSheet(true))}
         aria-haspopup={install.kind === "ios" ? "dialog" : undefined}
-        className="label text-faint hover:text-ink"
+        className={className}
       >
         {t.install}
       </button>

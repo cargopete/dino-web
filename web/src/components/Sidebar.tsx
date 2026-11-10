@@ -7,6 +7,8 @@ import type { ChatSummary, Me, ProjectSummary } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
 import { IconClose, IconPlus } from "./Icons";
 import { InstallButton } from "./InstallButton";
+import { useEffect, useRef, useState } from "react";
+import { TEXT_SIZES, useTextSize } from "@/lib/textSize";
 
 type Props = {
   chats: ChatSummary[];
@@ -158,21 +160,72 @@ type AccountProps = { me: Me; onSignOut: () => void; onDeleteAccount: () => void
 function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
   const { t } = useI18n();
   const { used, limit, images_used, images_limit } = me.usage;
+  const [menu, setMenu] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) setMenu(false);
+    };
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && setMenu(false);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menu]);
+
+  const pick = (action: () => void) => () => {
+    setMenu(false);
+    action();
+  };
+
   return (
     <div className="flex flex-col gap-2 border-t border-line px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]" aria-label={t.account}>
-      {me.username && (
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div ref={box} className="relative flex min-w-0 items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setMenu((m) => !m)}
+          aria-haspopup="menu"
+          aria-expanded={menu}
+          title={t.settings}
+          className="-mx-1.5 flex min-w-0 flex-1 items-center gap-2.5 rounded-[6px] px-1.5 py-1 text-left hover:bg-elev"
+        >
           <span className="grid size-6 shrink-0 place-items-center rounded-full bg-inset font-mono text-[0.7rem] text-ink">
             {me.name.slice(0, 1).toUpperCase()}
           </span>
-          <span className="min-w-0 flex-1 truncate text-sm text-ink">
-            {me.name}
-          </span>
+          <span className="min-w-0 flex-1 truncate text-sm text-ink">{me.name}</span>
+        </button>
+        {me.username && (
           <button type="button" onClick={onSignOut} className="label shrink-0 text-muted hover:text-ink">
             {t.signOut}
           </button>
-        </div>
-      )}
+        )}
+        {menu && (
+          <div
+            role="menu"
+            aria-label={t.settings}
+            className="absolute bottom-full left-0 z-50 mb-2 flex w-full flex-col gap-0.5 rounded-[10px] border border-line-hi bg-elev p-1.5 shadow-lg shadow-black/20"
+          >
+            <TextSizePicker />
+            <div className="my-1 border-t border-line" />
+            <button type="button" role="menuitem" onClick={pick(onMemory)} aria-haspopup="dialog" className={ITEM}>
+              {t.memory}
+            </button>
+            <InstallButton className={ITEM} />
+            {me.admin && (
+              <Link href="/admin" role="menuitem" onClick={() => setMenu(false)} className={ITEM}>
+                {t.admin}
+              </Link>
+            )}
+            <button type="button" role="menuitem" onClick={pick(onDeleteAccount)} className={`${ITEM} hover:text-rust`}>
+              {t.deleteAccount}
+            </button>
+          </div>
+        )}
+      </div>
       <p className={`label ${used >= limit ? "text-rust" : "text-faint"}`}>
         {limit < 4_000_000_000 ? t.usage(used, limit) : t.footer}
       </p>
@@ -181,21 +234,36 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
           {t.imageUsage(images_used ?? 0, images_limit)}
         </p>
       )}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <button type="button" onClick={onMemory} aria-haspopup="dialog" className="label text-faint hover:text-ink">
-          {t.memory}
-        </button>
-        <InstallButton />
-        {me.admin && (
-          <Link href="/admin" className="label text-faint hover:text-ink">
-            {t.admin}
-          </Link>
-        )}
-        <button type="button" onClick={onDeleteAccount} className="label text-faint hover:text-rust">
-          {t.deleteAccount}
-        </button>
-      </div>
       <Version />
+    </div>
+  );
+}
+
+const ITEM = "block w-full rounded-[6px] px-2.5 py-1.5 text-left text-sm text-ink hover:bg-inset";
+
+function TextSizePicker() {
+  const { t } = useI18n();
+  const [size, setSize] = useTextSize();
+  return (
+    <div className="flex flex-col gap-1.5 px-2.5 pt-1 pb-1.5">
+      <p className="label text-faint">{t.textSize}</p>
+      <div role="radiogroup" aria-label={t.textSize} className="flex rounded-[6px] border border-line-hi p-0.5">
+        {TEXT_SIZES.map((s) => {
+          const on = s === size;
+          return (
+            <button
+              key={s}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => setSize(s)}
+              className={`flex-1 rounded-[4px] px-1 py-1 text-xs transition-colors ${on ? "bg-inset text-ink" : "text-muted hover:text-ink"}`}
+            >
+              {t.textSizes[s]}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

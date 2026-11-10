@@ -69,6 +69,9 @@ const en = {
   toSignIn: "Already have an account? Sign in",
   signOut: "Sign out",
   account: "Account",
+  settings: "Settings",
+  textSize: "Text size",
+  textSizes: { small: "Small", normal: "Normal", large: "Large" },
   authErrors: {
     invalid_username: "A username is 3 to 32 letters, digits, dots, dashes or underscores.",
     weak_password: "A password needs at least 8 characters.",
@@ -301,6 +304,9 @@ const bg: Strings = {
   toSignIn: "Вече имаш профил? Влез",
   signOut: "Изход",
   account: "Профил",
+  settings: "Настройки",
+  textSize: "Размер на текста",
+  textSizes: { small: "Малък", normal: "Нормален", large: "Голям" },
   authErrors: {
     invalid_username: "Потребителското име е от 3 до 32 латински букви, цифри, точки, тирета или долни черти.",
     weak_password: "Паролата трябва да е поне 8 знака.",
