@@ -61,6 +61,9 @@ export const api = {
   feedback: (messageId: string, rating: Rating, comment?: string) =>
     call<Feedback>(`/messages/${messageId}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment: comment || undefined }) }),
   models: () => call<Model[]>("/models"),
+  voice: () => call<{ available: boolean }>("/voice"),
+  transcribe: (audio: Blob) =>
+    call<{ text: string }>("/transcribe", { method: "POST", body: audio, headers: { "content-type": audio.type || "audio/webm" } }),
   upload: (jpeg: Blob, ghost = false) =>
     call<Upload>(uploads(ghost), { method: "POST", body: jpeg, headers: { "content-type": "image/jpeg" } }),
   uploadFile: (file: File, ghost = false) =>

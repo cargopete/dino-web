@@ -4094,3 +4094,59 @@ async fn fares_are_cited_by_their_booking_pages_and_capped_at_two() {
     assert!(results[2].output.is_error);
     assert!(results[2].output.content.contains("no more of these"));
 }
+
+#[tokio::test]
+async fn dictation_is_transcribed_when_voice_is_set_up() {
+    let app = Router::new().route(
+        "/stt",
+        axum::routing::post(
+            |headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                assert_eq!(headers["xi-api-key"], "eleven-key");
+                let body = String::from_utf8_lossy(&body);
+                assert!(
+                    body.contains("scribe_v2") && body.contains("dictation.m4a"),
+                    "{body}"
+                );
+                assert!(body.contains("spoken-bytes"));
+                axum::Json(json!({ "text": "  Здравей, Данчо.  ", "language_code": "bul" }))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let voice =
+        crate::voice::Transcriber::with_endpoint(format!("http://{addr}/stt"), "eleven-key".into());
+    let pool = db::open(&temp_db()).await.unwrap();
+    let factory = scripted(Vec::new());
+    let with =
+        api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_voice(voice));
+    let without = api::router(Engine::new(pool, Tools::new(None), factory));
+
+    let (_, body) = send(&with, "GET", "/api/voice", None).await;
+    assert_eq!(body, r#"{"available":true}"#);
+    let (_, body) = send(&without, "GET", "/api/voice", None).await;
+    assert_eq!(body, r#"{"available":false}"#);
+
+    let post = |app: &Router, media_type: &'static str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/transcribe")
+            .header("content-type", media_type)
+            .body(Body::from("spoken-bytes"))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    let response = post(&with, "audio/mp4").await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], r#"{"text":"Здравей, Данчо."}"#.as_bytes());
+    assert_eq!(
+        post(&with, "text/plain").await.unwrap().status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        post(&without, "audio/webm").await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+}

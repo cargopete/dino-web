@@ -16,7 +16,7 @@ dancho-protocol.workspace = true
 futures-util = "0.3.31"
 getrandom = "0.3"
 html2text = "0.17.4"
-reqwest = { version = "0.13.1", default-features = false, features = ["json", "rustls", "stream"] }
+reqwest = { version = "0.13.1", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = "0.11.0"
