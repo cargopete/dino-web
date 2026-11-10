@@ -54,7 +54,7 @@ pub fn routes() -> Router<Engine> {
 }
 
 /// Shown to people before they can chat. Bump it when the notice changes.
-pub const CONSENT_VERSION: &str = "2026-11-10";
+pub const CONSENT_VERSION: &str = "2026-11-10.2";
 
 /// Whether this person has accepted the notice. Development needs no notice.
 pub async fn consented(engine: &Engine, user: &str) -> anyhow::Result<bool> {

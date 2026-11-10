@@ -49,7 +49,11 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
   const [webcam, setWebcam] = useState(false);
   const seq = useRef(0);
   const live = useRef(photos);
-  const dictation = useDictation(lang, setText, useCallback(() => setNote(t.micDenied), [t]));
+  const dictation = useDictation(lang, !sensitive, {
+    onText: setText,
+    onDenied: useCallback(() => setNote(t.micDenied), [t]),
+    onFailed: useCallback(() => setNote(t.transcribeFailed), [t]),
+  });
 
   useEffect(() => {
     ref.current?.focus();
@@ -318,12 +322,14 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
             <button
               type="button"
               onClick={() => dictation.toggle(text)}
-              aria-label={dictation.listening ? t.stopDictating : t.dictate}
+              disabled={dictation.transcribing}
+              aria-busy={dictation.transcribing}
+              aria-label={dictation.transcribing ? t.transcribing : dictation.listening ? t.stopDictating : t.dictate}
               aria-pressed={dictation.listening}
-              title={dictation.listening ? t.stopDictating : t.dictate}
+              title={dictation.transcribing ? t.transcribing : dictation.listening ? t.stopDictating : t.dictate}
               className={`${tool} ${dictation.listening ? "bg-wash-rust text-rust hover:bg-wash-rust hover:text-rust" : ""}`}
             >
-              <IconMic className={dictation.listening ? "pulse" : undefined} />
+              <IconMic className={dictation.listening || dictation.transcribing ? "pulse" : undefined} />
             </button>
           )}
           {models.current && (

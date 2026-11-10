@@ -98,6 +98,7 @@ pub struct Engine {
     pub docgen: Option<Arc<crate::docs::DocGen>>,
     pub extractor: Option<Arc<crate::docs::Extractor>>,
     pub painter: Option<Arc<Painter>>,
+    pub voice: Option<Arc<crate::voice::Transcriber>>,
     pub daily_images: u32,
     research_budget: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
@@ -347,6 +348,7 @@ impl Engine {
             docgen: None,
             extractor: None,
             painter: None,
+            voice: None,
             daily_images: u32::MAX,
             research_budget: RESEARCH_BUDGET,
             busy: Arc::default(),
@@ -356,6 +358,12 @@ impl Engine {
             alerter: None,
             moonshot: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_voice(mut self, voice: crate::voice::Transcriber) -> Self {
+        self.voice = Some(Arc::new(voice));
+        self
     }
 
     #[must_use]

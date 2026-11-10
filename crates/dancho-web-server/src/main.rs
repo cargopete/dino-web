@@ -19,6 +19,7 @@ mod reply_text;
 mod report;
 mod tools;
 mod trace;
+mod voice;
 
 #[cfg(test)]
 mod tests;
@@ -178,6 +179,7 @@ async fn main() -> anyhow::Result<()> {
         .with_ghosts(ghosts, Some(ghost_files));
     let engine = with_alerts(engine, &config);
     let engine = with_painter(engine, &config);
+    let engine = with_voice(engine, &config);
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {
         engine.with_extractor(extractor)
@@ -323,6 +325,15 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
             header::ACCEPT,
             header::HeaderName::from_static("x-filename"),
         ]))
+}
+
+fn with_voice(engine: Engine, config: &Config) -> Engine {
+    if let Some(key) = config.elevenlabs_api_key.clone() {
+        engine.with_voice(voice::Transcriber::new(key))
+    } else {
+        tracing::warn!("ELEVENLABS_API_KEY is not set: voice is the browser's own");
+        engine
+    }
 }
 
 fn with_painter(engine: Engine, config: &Config) -> Engine {

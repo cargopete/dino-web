@@ -52,6 +52,13 @@ pub fn router(engine: Engine) -> Router {
             )),
         )
         .route("/api/files/{id}", get(file))
+        .route("/api/voice", get(voice))
+        .route(
+            "/api/transcribe",
+            post(transcribe).layer(axum::extract::DefaultBodyLimit::max(
+                crate::voice::MAX_AUDIO_BYTES + 1024,
+            )),
+        )
         .route("/api/me/memory", get(get_memory).put(put_memory))
         .merge(auth::routes())
         .merge(crate::admin::routes())
@@ -646,6 +653,54 @@ async fn attachments(engine: &Engine, user: &str, ids: &[String]) -> ApiResult<V
         });
     }
     Ok(out)
+}
+
+/// Whether dictation goes to the server, or stays with the browser's own.
+async fn voice(
+    State(engine): State<Engine>,
+    CurrentUser(_): CurrentUser,
+) -> Json<serde_json::Value> {
+    Json(json!({ "available": engine.voice.is_some() }))
+}
+
+async fn transcribe(
+    State(engine): State<Engine>,
+    CurrentUser(_): CurrentUser,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    let Some(voice) = &engine.voice else {
+        return Err(ApiError::coded(
+            StatusCode::NOT_FOUND,
+            "not_available",
+            "speech to text is not set up",
+        ));
+    };
+    let media_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if !media_type.starts_with("audio/") && !media_type.starts_with("video/") {
+        return Err(ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_supported",
+            "send the recording as audio",
+        ));
+    }
+    if body.is_empty() || body.len() > crate::voice::MAX_AUDIO_BYTES {
+        return Err(ApiError::coded(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "a recording is at most 25 MB",
+        ));
+    }
+    let text = voice
+        .transcribe(body.to_vec(), media_type)
+        .await
+        .map_err(|error| {
+            ApiError::coded(StatusCode::BAD_GATEWAY, "failed", format!("{error:#}"))
+        })?;
+    Ok(Json(json!({ "text": text })))
 }
 
 async fn upload(
