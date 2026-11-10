@@ -1,0 +1,63 @@
+{
+  "search_metadata": {
+    "id": "6738f3a1c2d3e4f5a6b7c8d9",
+    "status": "Success",
+    "created_at": "2026-11-10 09:25:13 UTC",
+    "total_time_taken": 3.4
+  },
+  "search_parameters": {
+    "engine": "google_travel_explore",
+    "departure_id": "SOF",
+    "currency": "EUR",
+    "gl": "bg",
+    "hl": "bg"
+  },
+  "destinations": [
+    {
+      "destination_id": "/m/04jpl",
+      "name": "Лондон",
+      "country": "Обединеното кралство",
+      "gps_coordinates": { "latitude": 51.5072178, "longitude": -0.1275862 },
+      "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:london",
+      "destination_airport": { "code": "LTN" },
+      "start_date": "2026-12-02",
+      "end_date": "2026-12-09",
+      "flight_price": 58,
+      "flight_duration": 215,
+      "number_of_stops": 0,
+      "airline": "Wizz Air",
+      "airline_code": "W6"
+    },
+    {
+      "destination_id": "/m/07_pf",
+      "name": "Рим",
+      "country": "Италия",
+      "destination_airport": { "code": "CIA" },
+      "start_date": "2026-11-24",
+      "end_date": "2026-12-01",
+      "flight_price": 31,
+      "flight_duration": 110,
+      "number_of_stops": 0,
+      "airline": "Ryanair",
+      "airline_code": "FR"
+    },
+    {
+      "destination_id": "/m/0hn4h",
+      "name": "Дубай",
+      "country": "Обединени арабски емирства",
+      "destination_airport": { "code": "DXB" },
+      "start_date": "2026-11-28",
+      "flight_price": 268,
+      "flight_duration": 420,
+      "number_of_stops": 1,
+      "airline": "flydubai",
+      "airline_code": "FZ"
+    },
+    {
+      "destination_id": "/m/0f8l9c",
+      "name": "Somewhere unpriced",
+      "country": "Nowhere",
+      "start_date": "2026-11-28"
+    }
+  ]
+}

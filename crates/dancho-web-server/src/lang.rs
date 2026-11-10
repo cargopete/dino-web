@@ -91,6 +91,15 @@ impl Lang {
         }
     }
 
+    pub fn offers(self, count: usize) -> String {
+        match (self, count) {
+            (Self::En, 1) => "1 offer".into(),
+            (Self::En, n) => format!("{n} offers"),
+            (Self::Bg, 1) => "1 оферта".into(),
+            (Self::Bg, n) => format!("{n} оферти"),
+        }
+    }
+
     pub fn timetable(self) -> String {
         match self {
             Self::En => "read the timetable".into(),

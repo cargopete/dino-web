@@ -3856,3 +3856,94 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
         "{prompt}"
     );
 }
+
+#[tokio::test]
+async fn fares_are_cited_by_their_booking_pages_and_capped_at_two() {
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let serpapi = Router::new().route(
+        "/search.json",
+        axum::routing::get(
+            move |axum::extract::Query(query): axum::extract::Query<
+                std::collections::HashMap<String, String>,
+            >| {
+                log.lock().unwrap().push(query["engine"].clone());
+                async move {
+                    let fixture = if query["engine"] == "google_hotels" {
+                        include_str!("tools/fixtures/serpapi_hotels.json")
+                    } else {
+                        include_str!("tools/fixtures/serpapi_flights.json")
+                    };
+                    axum::Json(serde_json::from_str::<Value>(fixture).unwrap())
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/search.json", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, serpapi).await.unwrap() });
+
+    let flight = json!({ "from": "SOF", "to": "LHR", "outbound_date": "2026-12-04",
+                         "return_date": "2026-12-08", "adults": 3 });
+    let hotel = json!({ "query": "hotels in central London", "check_in_date": "2026-12-04",
+                        "check_out_date": "2026-12-08", "adults": 3 });
+    let mut round = calling("f1", "flight_prices", flight.clone());
+    round.splice(
+        1..1,
+        calling("f2", "hotel_prices", hotel).into_iter().take(1),
+    );
+    round.splice(
+        2..2,
+        calling("f3", "flight_prices", flight).into_iter().take(1),
+    );
+    let factory = scripted(vec![vec![
+        round,
+        saying("For 3 people, 4 to 8 December: €597 return [1], and The Z Hotel €566 [2]."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(None).with_serpapi(crate::tools::fares::SerpApi::with_endpoint(
+        "serp-key".into(),
+        endpoint,
+    ));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Sofia to London for 3, 4-8 Dec, flights and a hotel?" })),
+    )
+    .await;
+
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let content = done["content"].as_str().unwrap();
+    assert!(
+        content.contains("€597 return [1](https://www.google.com/travel/flights?hl=en&gl=bg"),
+        "{content}"
+    );
+    assert!(
+        content.contains("€566 [2](https://www.thezhotels.com/hotels/covent-garden/)"),
+        "{content}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["google_flights", "google_hotels"],
+        "the third lookup is refused"
+    );
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(offered.contains(&"flight_prices".into()) && offered.contains(&"hotel_prices".into()));
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("second input should be tool results: {inputs:?}");
+    };
+    assert!(
+        results[0]
+            .output
+            .content
+            .contains("[1] Google Flights: SOF → LHR")
+    );
+    assert!(results[0].output.content.contains("€597 · Austrian"));
+    assert!(results[2].output.is_error);
+    assert!(results[2].output.content.contains("no more of these"));
+}

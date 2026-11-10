@@ -329,6 +329,11 @@ fn tools_from(config: &Config) -> Tools {
     if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse) {
         tools = tools.with_extractor(extractor);
     }
+    if let Some(key) = config.serpapi_api_key.clone() {
+        tools = tools.with_serpapi(tools::fares::SerpApi::new(key));
+    } else {
+        tracing::warn!("SERPAPI_API_KEY is not set: flight_prices and hotel_prices are off");
+    }
     if let Some(path) = config.transit.as_deref() {
         tools.with_transit(tools::transit::Transit::open(path.as_ref()))
     } else {

@@ -1,0 +1,68 @@
+{
+  "search_metadata": {
+    "id": "6738f2d9b1c2d3e4f5a6b7c8",
+    "status": "Success",
+    "created_at": "2026-11-10 09:20:01 UTC",
+    "google_hotels_url": "https://www.google.com/travel/search?q=hotels+in+central+London&qs=CAE&ts=CAESABpJ&gl=bg&hl=en&curr=EUR&utm_source=serpapi",
+    "total_time_taken": 2.87
+  },
+  "search_parameters": {
+    "engine": "google_hotels",
+    "q": "hotels in central London",
+    "gl": "bg",
+    "hl": "en",
+    "currency": "EUR",
+    "check_in_date": "2026-12-04",
+    "check_out_date": "2026-12-08",
+    "adults": 3
+  },
+  "ads": [
+    {
+      "name": "Sponsored Suites Mayfair",
+      "source": "Booking.com",
+      "link": "https://www.google.com/aclk?sa=l&ai=sponsored",
+      "price": "€410",
+      "extracted_price": 410
+    }
+  ],
+  "properties": [
+    {
+      "type": "hotel",
+      "name": "The Z Hotel Covent Garden",
+      "link": "https://www.thezhotels.com/hotels/covent-garden/?utm_source=google&utm_medium=organic&utm_campaign=gha",
+      "property_token": "ChcI2pXY8f2XyLs3GgsvZy8xdGQ1cjRrdBAB",
+      "gps_coordinates": { "latitude": 51.5113, "longitude": -0.1216 },
+      "check_in_time": "3:00 PM",
+      "check_out_time": "11:00 AM",
+      "rate_per_night": { "lowest": "€142", "extracted_lowest": 142, "before_taxes_fees": "€118", "extracted_before_taxes_fees": 118 },
+      "total_rate": { "lowest": "€566", "extracted_lowest": 566, "before_taxes_fees": "€472", "extracted_before_taxes_fees": 472 },
+      "hotel_class": "3-star hotel",
+      "extracted_hotel_class": 3,
+      "overall_rating": 4.3,
+      "reviews": 2114,
+      "location_rating": 4.9
+    },
+    {
+      "type": "hotel",
+      "name": "Premier Inn London County Hall",
+      "property_token": "ChYIq-2B5O3S8_4AGgovbS8wNmRxbXE4EAE",
+      "rate_per_night": { "lowest": "€119.50", "extracted_lowest": 119.5 },
+      "total_rate": { "lowest": "€478", "extracted_lowest": 478 },
+      "hotel_class": "3-star hotel",
+      "overall_rating": 4.4,
+      "reviews": 9871
+    },
+    {
+      "type": "vacation rental",
+      "name": "Bright flat near Borough Market",
+      "property_token": "ChkQ7r6S0eSB_LQ1GgsvZy8xMXk4Y3dfMxAB",
+      "overall_rating": 4.8,
+      "reviews": 31
+    }
+  ],
+  "serpapi_pagination": {
+    "current_from": 1,
+    "current_to": 18,
+    "next_page_token": "CBI="
+  }
+}
