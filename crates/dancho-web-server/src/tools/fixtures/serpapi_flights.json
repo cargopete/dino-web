@@ -1,0 +1,137 @@
+{
+  "search_metadata": {
+    "id": "6738f1c2a4b3d0e1f2a3b4c5",
+    "status": "Success",
+    "json_endpoint": "https://serpapi.com/searches/6738f1c2a4b3d0e1/6738f1c2a4b3d0e1f2a3b4c5.json",
+    "created_at": "2026-11-10 09:12:44 UTC",
+    "processed_at": "2026-11-10 09:12:44 UTC",
+    "google_flights_url": "https://www.google.com/travel/flights?hl=en&gl=bg&curr=EUR&tfs=CBwQAhoeEgoyMDI2LTEyLTA0agcIARIDU09GcgcIARIDTEhSGh4SCjIwMjYtMTItMDhqBwgBEgNMSFJyBwgBEgNTT0ZCAQNIAZgBAQ&utm_source=serpapi",
+    "raw_html_file": "https://serpapi.com/searches/6738f1c2a4b3d0e1/6738f1c2a4b3d0e1f2a3b4c5.html",
+    "total_time_taken": 4.21
+  },
+  "search_parameters": {
+    "engine": "google_flights",
+    "hl": "en",
+    "gl": "bg",
+    "type": "1",
+    "departure_id": "SOF",
+    "arrival_id": "LHR",
+    "outbound_date": "2026-12-04",
+    "return_date": "2026-12-08",
+    "currency": "EUR",
+    "adults": 3
+  },
+  "best_flights": [
+    {
+      "flights": [
+        {
+          "departure_airport": { "name": "Sofia Airport", "id": "SOF", "time": "2026-12-04 07:55" },
+          "arrival_airport": { "name": "Heathrow Airport", "id": "LHR", "time": "2026-12-04 09:50" },
+          "duration": 235,
+          "airplane": "Airbus A320neo",
+          "airline": "British Airways",
+          "airline_logo": "https://www.gstatic.com/flights/airline_logos/70px/BA.png",
+          "travel_class": "Economy",
+          "flight_number": "BA 891",
+          "legroom": "29 in",
+          "extensions": ["Average legroom (29 in)", "Wi-Fi for a fee", "Carbon emissions estimate: 152 kg"]
+        }
+      ],
+      "total_duration": 235,
+      "carbon_emissions": { "this_flight": 152000, "typical_for_this_route": 160000, "difference_percent": -5 },
+      "price": 612,
+      "type": "Round trip",
+      "airline_logo": "https://www.gstatic.com/flights/airline_logos/70px/BA.png",
+      "departure_token": "WyJDalJJTkhCSlVXUnBaRWhaVkVsQlFVTXhjMEZDUnkwdExTMHRMUzB0TFhaNVltdGtOMEZCUVVGQlIyTkJkMnRuVGt0Q1NFMUJFZ3hDUVRnNU1ud3lNakV3TWhvTENNcmVCQkFDR2dORlZWSTRISERseHdVPSJd"
+    },
+    {
+      "flights": [
+        {
+          "departure_airport": { "name": "Sofia Airport", "id": "SOF", "time": "2026-12-04 06:00" },
+          "arrival_airport": { "name": "Munich International Airport", "id": "MUC", "time": "2026-12-04 07:05" },
+          "duration": 125,
+          "airplane": "Airbus A320",
+          "airline": "Lufthansa",
+          "travel_class": "Economy",
+          "flight_number": "LH 1427",
+          "legroom": "30 in"
+        },
+        {
+          "departure_airport": { "name": "Munich International Airport", "id": "MUC", "time": "2026-12-04 08:15" },
+          "arrival_airport": { "name": "Heathrow Airport", "id": "LHR", "time": "2026-12-04 09:10" },
+          "duration": 115,
+          "airplane": "Airbus A321",
+          "airline": "Lufthansa",
+          "travel_class": "Economy",
+          "flight_number": "LH 2474",
+          "legroom": "30 in"
+        }
+      ],
+      "layovers": [
+        { "duration": 70, "name": "Munich International Airport", "id": "MUC" }
+      ],
+      "total_duration": 310,
+      "price": 744,
+      "type": "Round trip",
+      "departure_token": "WyJDalJJTkhCSlVXUnBaRWhaVkVsQlFVTXhjMEZDUnkwdExTMHRMUzB0TFhaNVltdGtOMEZCUVVGQlIyTkJkMnRuVGt0Q1NFMUJFZ3hNU0RFME1qZDhURWd5TkRjMCJd"
+    }
+  ],
+  "other_flights": [
+    {
+      "flights": [
+        {
+          "departure_airport": { "name": "Sofia Airport", "id": "SOF", "time": "2026-12-04 21:30" },
+          "arrival_airport": { "name": "Vienna International Airport", "id": "VIE", "time": "2026-12-04 22:15" },
+          "duration": 105,
+          "airline": "Austrian",
+          "travel_class": "Economy",
+          "flight_number": "OS 798"
+        },
+        {
+          "departure_airport": { "name": "Vienna International Airport", "id": "VIE", "time": "2026-12-05 07:10" },
+          "arrival_airport": { "name": "Heathrow Airport", "id": "LHR", "time": "2026-12-05 08:40" },
+          "duration": 150,
+          "airline": "Austrian",
+          "travel_class": "Economy",
+          "flight_number": "OS 451"
+        }
+      ],
+      "layovers": [
+        { "duration": 535, "name": "Vienna International Airport", "id": "VIE", "overnight": true }
+      ],
+      "total_duration": 790,
+      "price": 597,
+      "type": "Round trip"
+    },
+    {
+      "flights": [
+        {
+          "departure_airport": { "name": "Sofia Airport", "id": "SOF", "time": "2026-12-04 13:20" },
+          "arrival_airport": { "name": "Heathrow Airport", "id": "LHR", "time": "2026-12-04 15:20" },
+          "duration": 240,
+          "airline": "Bulgaria Air",
+          "travel_class": "Economy",
+          "flight_number": "FB 851"
+        }
+      ],
+      "total_duration": 240,
+      "type": "Round trip"
+    }
+  ],
+  "price_insights": {
+    "lowest_price": 597,
+    "price_level": "typical",
+    "typical_price_range": [540, 780],
+    "price_history": [[1757890800, 655], [1757977200, 640]]
+  },
+  "airports": [
+    {
+      "departure": [
+        { "airport": { "id": "SOF", "name": "Sofia Airport" }, "city": "Sofia", "country": "Bulgaria", "country_code": "BG" }
+      ],
+      "arrival": [
+        { "airport": { "id": "LHR", "name": "Heathrow Airport" }, "city": "London", "country": "United Kingdom", "country_code": "GB" }
+      ]
+    }
+  ]
+}

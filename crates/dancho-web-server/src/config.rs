@@ -33,6 +33,8 @@ pub struct Config {
     pub report_zone: jiff::tz::TimeZone,
     /// Absent means `web_search` is not offered to the model at all.
     pub serper_api_key: Option<String>,
+    /// Absent means `flight_prices` and `hotel_prices` are not offered.
+    pub serpapi_api_key: Option<String>,
     pub auth: Auth,
     pub daily_limit: u32,
     /// Usernames allowed into the admin view.
@@ -154,6 +156,7 @@ impl Config {
             alert_webhook: non_empty("DANCHO_WEB_ALERT_WEBHOOK"),
             moonshot_low_balance,
             serper_api_key: non_empty("SERPER_API_KEY"),
+            serpapi_api_key: non_empty("SERPAPI_API_KEY"),
             auth: auth_from_env()?,
             daily_limit,
             admins: non_empty("DANCHO_WEB_ADMINS")

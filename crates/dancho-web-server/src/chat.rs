@@ -49,6 +49,8 @@ const KEEP_RECENT_RESULTS: usize = 0;
 const KEEP_RECENT_PHOTOS: usize = 2;
 const MAX_SEARCHES: usize = 6;
 const MAX_FETCHES: usize = 4;
+/// Fare and hotel lookups, each one search of a small monthly allowance.
+const MAX_FARES: usize = 2;
 const MAX_PROJECT_SEARCHES: usize = 6;
 /// About 100,000 characters of a file, enough for an essay on a long one.
 const MAX_PROJECT_READS: usize = 8;
@@ -138,6 +140,7 @@ struct Draft {
     images: Vec<ImageRef>,
     searches: usize,
     fetches: usize,
+    fares: usize,
     project_searches: usize,
     project_reads: usize,
     /// When searching and reading stop for this reply.
@@ -742,6 +745,7 @@ impl Engine {
             images: Vec::new(),
             searches: 0,
             fetches: 0,
+            fares: 0,
             project_searches: 0,
             project_reads: 0,
             deadline: Instant::now() + self.research_budget,
@@ -1820,7 +1824,12 @@ fn budget_note(call: &ToolCall, draft: &Draft, last: bool) -> String {
 fn looks_up(tool: &str) -> bool {
     matches!(
         tool,
-        tools::SEARCH | tools::FETCH | crate::projects::SEARCH | crate::projects::READ
+        tools::SEARCH
+            | tools::FETCH
+            | tools::fares::FLIGHTS
+            | tools::fares::HOTELS
+            | crate::projects::SEARCH
+            | crate::projects::READ
     )
 }
 
@@ -1838,6 +1847,10 @@ fn refusals(calls: &[ToolCall], draft: &mut Draft, late: bool) -> Vec<Option<&'s
                 tools::FETCH => {
                     draft.fetches += 1;
                     draft.fetches > MAX_FETCHES
+                }
+                tools::fares::FLIGHTS | tools::fares::HOTELS => {
+                    draft.fares += 1;
+                    draft.fares > MAX_FARES
                 }
                 // Local and quick, so the web's time limit does not apply.
                 crate::projects::SEARCH => {
