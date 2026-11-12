@@ -1,4 +1,5 @@
-//! What the paid models cost, posted to the alert webhook every morning.
+//! What the paid models cost and which replies went badly, posted to the alert
+//! webhook every morning.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -143,6 +144,102 @@ fn listed(totals: &[Total]) -> String {
         .join(", ")
 }
 
+/// A reply is slow past this; the family stops waiting at about a minute.
+const SLOW_MS: i64 = 60_000;
+/// Shorter questions, such as "yes" or "thanks", are repeated in the ordinary way.
+const REPEAT_CHARS: i64 = 20;
+
+/// Replies of a day that someone should read. Nobody presses the thumbs, so
+/// these stand in for them.
+#[derive(Debug, Default, PartialEq)]
+pub struct Trouble {
+    pub stopped: i64,
+    pub failed: i64,
+    pub slow: i64,
+    /// A question sent again word for word in the same chat.
+    pub repeated: i64,
+    /// A made file kept percentages that nothing read holds.
+    pub unchecked: i64,
+    /// Whose replies those were, in the order met.
+    pub users: Vec<String>,
+}
+
+#[derive(FromRow)]
+struct Troubled {
+    user: String,
+    stopped: i64,
+    failed: i64,
+    slow: i64,
+    repeated: i64,
+    unchecked: i64,
+}
+
+/// Among the replies started from `since` until `until`.
+pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Result<Trouble> {
+    let rows: Vec<Troubled> = sqlx::query_as(
+        "SELECT coalesce(u.username, u.name) AS user, \
+         json_extract(t.trace, '$.ending') = 'stopped' AS stopped, \
+         json_extract(t.trace, '$.ending') = 'failed' AS failed, \
+         (json_extract(t.trace, '$.ending') = 'finished' \
+          AND json_extract(t.trace, '$.duration_ms') > ?) AS slow, \
+         (length(m.content) >= ? AND EXISTS(SELECT 1 FROM messages p \
+          WHERE p.chat_id = m.chat_id AND p.role = 'user' AND p.seq < m.seq \
+          AND p.content = m.content)) AS repeated, \
+         EXISTS(SELECT 1 FROM json_each(t.trace, '$.notes') n \
+          WHERE n.value LIKE ? || '%') AS unchecked \
+         FROM traces t JOIN messages m ON m.id = t.user_message_id \
+         JOIN chats c ON c.id = m.chat_id JOIN users u ON u.id = c.user_id \
+         WHERE json_extract(t.trace, '$.started_at') >= ? \
+         AND json_extract(t.trace, '$.started_at') < ? ORDER BY t.id",
+    )
+    .bind(SLOW_MS)
+    .bind(REPEAT_CHARS)
+    .bind(crate::figures::UNCHECKED)
+    .bind(since)
+    .bind(until)
+    .fetch_all(pool)
+    .await?;
+    let mut trouble = Trouble::default();
+    for row in rows {
+        if row.stopped + row.failed + row.slow + row.repeated + row.unchecked == 0 {
+            continue;
+        }
+        trouble.stopped += row.stopped;
+        trouble.failed += row.failed;
+        trouble.slow += row.slow;
+        trouble.repeated += row.repeated;
+        trouble.unchecked += row.unchecked;
+        if !trouble.users.contains(&row.user) {
+            trouble.users.push(row.user);
+        }
+    }
+    Ok(trouble)
+}
+
+impl Trouble {
+    /// None on a day with nothing to read.
+    fn line(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            (self.stopped, "stopped"),
+            (self.failed, "failed"),
+            (self.slow, "over a minute"),
+            (self.repeated, "asked twice"),
+            (self.unchecked, "with unchecked figures"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        (!parts.is_empty()).then(|| {
+            format!(
+                "Worth a look: {} ({})",
+                parts.join(", "),
+                self.users.join(", ")
+            )
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Balance {
     /// Normal does not run on Kimi.
@@ -153,7 +250,13 @@ pub enum Balance {
 
 /// The message for `day`.
 #[allow(clippy::cast_precision_loss)]
-pub fn compose(day: Date, yesterday: &[Spend], month: &[Spend], moonshot: Balance) -> String {
+pub fn compose(
+    day: Date,
+    yesterday: &[Spend],
+    month: &[Spend],
+    moonshot: Balance,
+    trouble: &Trouble,
+) -> String {
     let billed = sum(yesterday.iter());
     let replies: i64 = yesterday.iter().map(|s| s.replies).sum();
     let paid: i64 = yesterday
@@ -192,6 +295,10 @@ pub fn compose(day: Date, yesterday: &[Spend], month: &[Spend], moonshot: Balanc
                 let _ = write!(text, ", about {:.0} days at {name}'s rate", balance / rate);
             }
         }
+    }
+    if let Some(line) = trouble.line() {
+        text.push('\n');
+        text.push_str(&line);
     }
     text.push_str("\nGhost chats keep no traces and are not counted.");
     text
@@ -255,7 +362,8 @@ impl DailyReport {
                 .map_or(Balance::Unread, Balance::Usd),
             None => Balance::NoMoonshot,
         };
-        let text = compose(day, &yesterday, &month, moonshot);
+        let trouble = trouble(&self.pool, &from, &until).await?;
+        let text = compose(day, &yesterday, &month, moonshot, &trouble);
         let claimed = sqlx::query("INSERT OR IGNORE INTO cost_reports (day) VALUES (?)")
             .bind(&key)
             .execute(&self.pool)
@@ -317,7 +425,19 @@ mod tests {
         ];
         let mut month = yesterday.to_vec();
         month.push(priced("kimi-k3.1-pro", "mama", 100, 10.40));
-        let text = compose(date(2026, 10, 30), &yesterday, &month, Balance::Usd(36.0));
+        let trouble = Trouble {
+            stopped: 3,
+            slow: 1,
+            users: vec!["mama".into(), "pepe".into()],
+            ..Trouble::default()
+        };
+        let text = compose(
+            date(2026, 10, 30),
+            &yesterday,
+            &month,
+            Balance::Usd(36.0),
+            &trouble,
+        );
         // Kimi: 12.00 over 30 days is 0.40 a day, so 36.00 lasts 90.
         assert_eq!(
             text,
@@ -326,13 +446,20 @@ mod tests {
              Users: pepe $1.70, mama $0.40\n\
              October to date: $12.50\n\
              Moonshot: $36.00 left, about 90 days at October's rate\n\
+             Worth a look: 3 stopped, 1 over a minute (mama, pepe)\n\
              Ghost chats keep no traces and are not counted."
         );
     }
 
     #[test]
     fn a_quiet_day_says_so_plainly() {
-        let text = compose(date(2026, 11, 1), &[], &[], Balance::Unread);
+        let text = compose(
+            date(2026, 11, 1),
+            &[],
+            &[],
+            Balance::Unread,
+            &Trouble::default(),
+        );
         assert_eq!(
             text,
             "**Dancho spend, Sun 1 Nov**: $0.00 over 0 replies\n\
@@ -459,6 +586,79 @@ mod tests {
             "{}",
             posts[1]
         );
+    }
+
+    #[tokio::test]
+    async fn trouble_counts_the_replies_worth_reading() {
+        use crate::trace::Ending;
+
+        let pool = crate::db::open_ghosts().await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, name, username) VALUES ('u1', '', 'carol'), ('u2', '', 'dave')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let carol = crate::db::create_chat(&pool, "u1", None).await.unwrap().id;
+        let dave = crate::db::create_chat(&pool, "u2", None).await.unwrap().id;
+        let question = "How do I keep woodworm out of an old chest?";
+        let asked = |chat: String, content: &'static str, ending, ms: u64, note: Option<String>| {
+            let pool = pool.clone();
+            async move {
+                let asked = crate::db::add_message(&pool, &chat, "user", content, &[], None)
+                    .await
+                    .unwrap();
+                let mut recorder = crate::trace::Recorder::start("kimi-k3.1-pro");
+                if let Some(note) = note {
+                    recorder.note(note);
+                }
+                let mut trace = recorder.finish(ending, None);
+                trace.started_at = "2026-11-12T10:00:00Z".into();
+                trace.duration_ms = ms;
+                crate::db::save_trace(&pool, &asked.id, None, &trace)
+                    .await
+                    .unwrap();
+            }
+        };
+        asked(carol.clone(), question, Ending::Stopped, 62_000, None).await;
+        // Sent again word for word, and slow; one reply, counted under both.
+        asked(carol.clone(), question, Ending::Finished, 61_000, None).await;
+        asked(carol.clone(), "thanks", Ending::Finished, 900, None).await;
+        asked(carol, "thanks", Ending::Finished, 900, None).await;
+        let figures = format!("{}: 10,7%", crate::figures::UNCHECKED);
+        asked(
+            dave.clone(),
+            "Write it up",
+            Ending::Finished,
+            59_000,
+            Some(figures),
+        )
+        .await;
+        asked(dave, "And again", Ending::Failed, 100, None).await;
+
+        let day = trouble(&pool, "2026-11-12T00:00:00Z", "2026-11-13T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(
+            day,
+            Trouble {
+                stopped: 1,
+                failed: 1,
+                slow: 1,
+                repeated: 1,
+                unchecked: 1,
+                users: vec!["carol".into(), "dave".into()],
+            }
+        );
+        assert_eq!(
+            day.line().unwrap(),
+            "Worth a look: 1 stopped, 1 failed, 1 over a minute, 1 asked twice, \
+             1 with unchecked figures (carol, dave)"
+        );
+        let quiet = trouble(&pool, "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(quiet.line(), None);
     }
 
     #[tokio::test]

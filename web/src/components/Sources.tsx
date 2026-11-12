@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Source } from "@/lib/types";
 import { hostOf, isProjectFile } from "@/lib/url";
@@ -28,6 +29,49 @@ export function Sources({ sources }: { sources: Source[] }) {
         ))}
       </ol>
     </details>
+  );
+}
+
+const MAX_PICTURES = 6;
+
+// The pictures of the pages a reply links to, so a shopping answer shows the
+// things themselves. Only linked pages: a page merely read may be a rival's.
+export function Pictures({ sources, text }: { sources: Source[]; text: string }) {
+  const shown = sources.filter((s) => s.image && text.includes(s.url)).slice(0, MAX_PICTURES);
+  if (!shown.length) return null;
+  return (
+    <ul className="mt-4 flex gap-2 overflow-x-auto pb-1">
+      {shown.map((s) => (
+        <Picture key={s.url} source={s} />
+      ))}
+    </ul>
+  );
+}
+
+function Picture({ source }: { source: Source }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <li className="w-36 shrink-0">
+      <a
+        href={source.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={source.title}
+        className="group flex flex-col gap-1.5 rounded-[10px] border border-line bg-elev p-1.5 transition-colors duration-200 hover:border-line-hi"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element -- a shop's own picture, shown where it is */}
+        <img
+          src={source.image}
+          alt={source.title}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="aspect-square w-full rounded-[6px] bg-inset object-cover"
+        />
+        <span className="line-clamp-2 px-0.5 text-xs leading-snug text-muted group-hover:text-accent">{source.title || hostOf(source.url)}</span>
+      </a>
+    </li>
   );
 }
 

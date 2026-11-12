@@ -440,6 +440,7 @@ fn flights_from(body: &Value, trip: &Trip) -> Result<Fares, String> {
                 title: format!("Google Flights: {} → {to}", trip.from),
                 url,
                 snippet: String::new(),
+                ..Source::default()
             },
             lines,
         }],
@@ -577,6 +578,7 @@ fn explore_from(body: &Value, trip: &Trip) -> Result<Fares, String> {
                     title: format!("Google Flights: {} → {code} ({name})", trip.from),
                     url: flights_link(&trip.from, &code, out.or(trip.outbound), back.or(trip.back)),
                     snippet: String::new(),
+                    ..Source::default()
                 },
                 lines: vec![line],
             }
@@ -667,6 +669,7 @@ fn hotels_from(
                         .map_or_else(|| search.clone(), without_tracking),
                     title: hotel.name,
                     snippet: String::new(),
+                    ..Source::default()
                 },
                 lines: vec![line],
             })

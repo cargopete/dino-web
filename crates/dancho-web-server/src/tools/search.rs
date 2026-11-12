@@ -249,6 +249,7 @@ impl From<SerperResponse> for SearchResults {
                     title: hit.title,
                     url: hit.link,
                     snippet: hit.snippet,
+                    ..Source::default()
                 })
                 .collect(),
         }

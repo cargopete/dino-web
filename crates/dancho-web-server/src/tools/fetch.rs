@@ -38,6 +38,8 @@ pub struct Page {
     pub url: String,
     pub title: Option<String>,
     pub text: String,
+    /// Its `og:image`, made absolute, when it is a web address.
+    pub image: Option<String>,
 }
 
 /// Hosts that answer an automated reader with 401 or 403 whatever it sends, so
@@ -176,6 +178,7 @@ async fn read_capped(response: reqwest::Response, limit: usize) -> Result<(Vec<u
 
 fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
     let kind = content_type.split(';').next().unwrap_or_default().trim();
+    let mut image = None;
     let (title, text) = match kind {
         "text/html" | "application/xhtml+xml" => {
             let html = decode(content_type, body);
@@ -193,6 +196,7 @@ fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
                      page for what it did not show.{gave}"
                 ));
             }
+            image = html_image(&html, url);
             (html_title(&html), text)
         }
         _ if kind.starts_with("text/") || kind.ends_with("json") || kind.ends_with("xml") => {
@@ -204,6 +208,7 @@ fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
         url: url.to_string(),
         title,
         text: readable::cap(text),
+        image,
     })
 }
 
@@ -247,6 +252,73 @@ fn html_title(html: &str) -> Option<String> {
         .collect::<Vec<_>>()
         .join(" ");
     (!title.is_empty()).then_some(title)
+}
+
+/// The picture the page names for sharing, which on a shop's product page is the
+/// product. Only an `http(s)` address is kept, never a `data:` or `javascript:` one.
+fn html_image(html: &str, base: &Url) -> Option<String> {
+    let mut end = html.len().min(64 * 1024);
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &html[..end];
+    let lower = head.to_ascii_lowercase();
+    let wanted = [
+        "og:image",
+        "og:image:url",
+        "og:image:secure_url",
+        "twitter:image",
+    ];
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("<meta") {
+        let start = from + at;
+        let close = start + lower[start..].find('>')?;
+        let tag = &head[start..close];
+        from = close;
+        let names =
+            ["property", "name"].map(|key| attribute(tag, key).map(str::to_ascii_lowercase));
+        if !names.iter().flatten().any(|n| wanted.contains(&n.as_str())) {
+            continue;
+        }
+        let Some(content) = attribute(tag, "content") else {
+            continue;
+        };
+        let decoded = content.replace("&amp;", "&");
+        let Ok(url) = base.join(decoded.trim()) else {
+            continue;
+        };
+        if matches!(url.scheme(), "http" | "https") {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+/// One attribute's value in a tag, quoted either way, its name in any case.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(name) {
+        let start = from + at;
+        from = start + name.len();
+        let before = lower[..start].chars().next_back();
+        if !before.is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let rest = lower[from..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let value_at = tag.len() - rest.trim_start().len();
+        let quote = tag[value_at..].chars().next()?;
+        if quote == '"' || quote == '\'' {
+            let body = &tag[value_at + 1..];
+            return body.find(quote).map(|end| &body[..end]);
+        }
+        let body = &tag[value_at..];
+        return Some(body.split_whitespace().next().unwrap_or_default());
+    }
+    None
 }
 
 fn is_public(ip: IpAddr) -> bool {
@@ -293,6 +365,33 @@ fn is_nat64(ip: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_names_its_picture() {
+        let base = Url::parse("https://shop.example/bg/sofa-riga").unwrap();
+        let page = |head: &str| {
+            html_image(
+                &format!("<html><head>{head}</head><body></body></html>"),
+                &base,
+            )
+        };
+        assert_eq!(
+            page(r#"<meta property="og:image" content="/img/riga.jpg?w=800&amp;h=600">"#)
+                .as_deref(),
+            Some("https://shop.example/img/riga.jpg?w=800&h=600")
+        );
+        assert_eq!(
+            page("<META CONTENT='https://cdn.example/a.png' NAME='twitter:image'>").as_deref(),
+            Some("https://cdn.example/a.png")
+        );
+        assert_eq!(
+            page(
+                r#"<meta property="og:title" content="Riga"><meta property="og:image" content="javascript:alert(1)">"#
+            ),
+            None
+        );
+        assert_eq!(page(r#"<meta name="description" content="x.jpg">"#), None);
+    }
 
     #[test]
     fn private_and_special_addresses_are_not_public() {

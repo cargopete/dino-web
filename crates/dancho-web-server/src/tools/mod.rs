@@ -99,6 +99,7 @@ impl Tools {
                 url,
                 title: None,
                 text,
+                image: None,
             }),
             Err(error) => Raw::Failed(format!("the PDF could not be read: {error}")),
         }
@@ -269,6 +270,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                     title: page.title.clone().unwrap_or_else(|| host(&page.url)),
                     url: page.url.clone(),
                     snippet: String::new(),
+                    image: page.image.clone(),
                 };
                 sources.push(source.clone());
                 (sources.len(), vec![source])
@@ -361,6 +363,7 @@ mod tests {
             title: url.into(),
             url: url.into(),
             snippet: String::new(),
+            ..Source::default()
         }
     }
 
@@ -389,6 +392,7 @@ mod tests {
                 url: "https://b.example/".into(),
                 title: Some("B".into()),
                 text: "body".into(),
+                image: None,
             }),
             &mut sources,
             Lang::En,

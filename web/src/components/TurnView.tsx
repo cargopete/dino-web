@@ -1,11 +1,11 @@
 import { useRef } from "react";
 import { useI18n } from "@/lib/i18n";
-import { type Turn, withoutSuggestions } from "@/lib/thread";
+import { textOf, type Turn, withoutSuggestions } from "@/lib/thread";
 import { Feedback } from "./Feedback";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { SaveAsPdf } from "./SaveAsPdf";
-import { Sources } from "./Sources";
+import { Pictures, Sources } from "./Sources";
 import { Thinking } from "./Thinking";
 import { ToolRow } from "./ToolRow";
 
@@ -102,6 +102,7 @@ function AssistantTurn({ turn, names, latest, ghost, onSend, onSplit }: Props) {
           )}
         </div>
       )}
+      {!turn.streaming && <Pictures sources={turn.sources} text={textOf(turn)} />}
       <Sources sources={turn.sources} />
       {turn.messageId && !turn.streaming && (
         <div className="flex flex-wrap items-start gap-x-5 gap-y-1">

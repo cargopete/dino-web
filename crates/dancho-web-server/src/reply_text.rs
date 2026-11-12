@@ -232,6 +232,7 @@ mod tests {
             title: String::new(),
             url: url.into(),
             snippet: String::new(),
+            ..Source::default()
         }
     }
 

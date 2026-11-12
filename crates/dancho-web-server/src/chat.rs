@@ -155,6 +155,8 @@ struct Draft {
     files_given: bool,
     /// A made file's figures were already questioned in this reply; once is enough.
     figures_checked: bool,
+    /// Files written in this reply, a file made again or added to counted each time.
+    written: usize,
     recorder: Recorder,
 }
 
@@ -226,6 +228,10 @@ pub const MAX_MEMORY_CHARS: usize = 2_000;
 const MAKE_SLIDES: &str = "make_slides";
 const MAKE_SPREADSHEET: &str = "make_spreadsheet";
 const READ_DOCUMENT: &str = "read_document";
+const ADD_TO_DOCUMENT: &str = "add_to_document";
+/// Files written in one reply, each about two minutes of the model's time: a
+/// long piece grows by a part per call, and past this the person is asked.
+const MAX_FILE_CALLS: usize = 3;
 const MAX_OUTLINE_BYTES: usize = 200_000;
 const MAX_BLOCKS: usize = 300;
 const MAX_SLIDES: usize = 40;
@@ -543,6 +549,7 @@ impl Engine {
         }
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
+            tools.push(add_to_document_definition());
             tools.push(spreadsheet_definition());
             if self.extractor.is_some() {
                 tools.push(read_document_definition());
@@ -769,6 +776,7 @@ impl Engine {
             timed_out: false,
             files_given: !ask.documents.is_empty() || !ask.texts.is_empty(),
             figures_checked: false,
+            written: 0,
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -1202,7 +1210,7 @@ impl Engine {
                 return Ending::Failed(format!("stopped after {MAX_TOOL_ROUNDS} rounds of tools"));
             }
             let Some(results) = self
-                .run_tools(&calls, lang, tx, draft, round + 1 == MAX_TOOL_ROUNDS)
+                .run_tools(&calls, lang, tx, draft, MAX_TOOL_ROUNDS - 1 - round)
                 .await
             else {
                 return Ending::Cancelled;
@@ -1253,7 +1261,7 @@ impl Engine {
         lang: Lang,
         tx: &mpsc::Sender<Event>,
         draft: &mut Draft,
-        last_round: bool,
+        rounds_left: usize,
     ) -> Option<Vec<ToolResult>> {
         for call in calls {
             let started = Event::Tool {
@@ -1272,6 +1280,8 @@ impl Engine {
         );
         let drawn: Vec<String> = draft.images.iter().map(|i| i.id.clone()).collect();
         let drawn = drawn.as_slice();
+        let made: Vec<String> = draft.files.iter().map(|f| f.id.clone()).collect();
+        let made = made.as_slice();
         let project = draft.project.as_deref();
         let outcomes = join_all(calls.iter().zip(refused).map(|(call, refused)| async move {
             let started = Instant::now();
@@ -1282,7 +1292,8 @@ impl Engine {
             } else if call.name == crate::projects::READ {
                 Outcome::Read(self.read_project_file(call, project).await)
             } else {
-                self.run_one(call, (user, chat, asked, drawn), lang).await
+                self.run_one(call, (user, chat, asked, drawn, made), lang)
+                    .await
             };
             (outcome, started.elapsed())
         }))
@@ -1291,13 +1302,14 @@ impl Engine {
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
             let (mut done, extra) = settle(call, outcome, &mut draft.sources, lang);
-            if writes_file(&call.name) && !done.output.is_error {
-                let notes = self.file_notes(call, draft).await;
+            if let Some(Event::File(file)) = &extra {
+                draft.written += 1;
+                let notes = self.file_notes(call, file, draft, rounds_left).await;
                 done.output.content.push_str(&notes);
             }
             done.output
                 .content
-                .push_str(&budget_note(call, draft, last_round, out_of_time));
+                .push_str(&budget_note(call, draft, rounds_left == 0, out_of_time));
             // Recorded before anything is sent, so a browser that leaves mid-round
             // does not take the record with it.
             draft.recorder.tool(ToolTrace {
@@ -1311,7 +1323,13 @@ impl Engine {
             });
             if let Some(event) = extra {
                 match &event {
-                    Event::File(file) => draft.files.push(file.clone()),
+                    Event::File(file) => {
+                        // Made again or added to in one reply, the newer file is the one kept.
+                        draft
+                            .files
+                            .retain(|f| (&f.name, &f.media_type) != (&file.name, &file.media_type));
+                        draft.files.push(file.clone());
+                    }
                     Event::Image { id, url, .. } => draft.images.push(ImageRef {
                         id: id.clone(),
                         url: url.clone(),
@@ -1342,23 +1360,48 @@ impl Engine {
         Some(results)
     }
 
-    /// What a made file's result adds: a document's length, and once a reply,
-    /// the percentages in the file that nothing read here or said in the chat holds.
-    async fn file_notes(&self, call: &ToolCall, draft: &mut Draft) -> String {
+    /// What a made file's result adds: a document's length and whether more may
+    /// be added now, and once a reply, the percentages in the file that nothing
+    /// read here or said in the chat holds.
+    async fn file_notes(
+        &self,
+        call: &ToolCall,
+        file: &FileRef,
+        draft: &mut Draft,
+        rounds_left: usize,
+    ) -> String {
         use std::fmt::Write as _;
 
         let mut notes = String::new();
-        if call.name == MAKE_DOCUMENT {
-            let words = crate::figures::words(&call.arguments);
-            let pages = match words.div_ceil(350) {
-                0 | 1 => "one page".to_owned(),
-                pages => format!("{pages} pages"),
+        if matches!(call.name.as_str(), MAKE_DOCUMENT | ADD_TO_DOCUMENT) {
+            let words = if call.name == MAKE_DOCUMENT {
+                Some(crate::figures::words(&call.arguments))
+            } else {
+                self.words_in(file).await
+            };
+            let length = match words {
+                Some(words) => {
+                    let pages = match words.div_ceil(350) {
+                        0 | 1 => "one page".to_owned(),
+                        pages => format!("{pages} pages"),
+                    };
+                    format!(
+                        "The document has about {words} words, roughly {pages} of text at 1.5 \
+                         line spacing."
+                    )
+                }
+                None => "The part was added; the document's length could not be read.".into(),
+            };
+            let more = if rounds_left > 0 && draft.written < MAX_FILE_CALLS {
+                "add the next part now with add_to_document"
+            } else {
+                "add no more in this reply"
             };
             let _ = write!(
                 notes,
-                "\n\n[The document has about {words} words, roughly {pages} of text at 1.5 \
-                 line spacing. If the person asked for more, or you planned more, tell them \
-                 how long it is rather than calling it whole.]"
+                "\n\n[{length} If the person asked for more, or you planned more, {more}; and \
+                 when you answer, tell them how long it is and what is still to come rather \
+                 than calling it whole.]"
             );
         }
         // A project's or an upload's figures are in no message, so nothing here could vouch for them.
@@ -1394,9 +1437,9 @@ impl Engine {
         }
         draft.figures_checked = true;
         let unseen = unseen.join(", ");
-        draft.recorder.note(format!(
-            "figures in the file that nothing read holds: {unseen}"
-        ));
+        draft
+            .recorder
+            .note(format!("{}: {unseen}", crate::figures::UNCHECKED));
         let _ = write!(
             notes,
             "\n\n[Check before you answer. These percentages are in the file, but in nothing \
@@ -1410,11 +1453,12 @@ impl Engine {
         notes
     }
 
-    /// `who` is the person, the chat, what they asked, and the pictures drawn so far.
+    /// `who` is the person, the chat, what they asked, and the pictures drawn
+    /// and files made so far in this reply.
     async fn run_one(
         &self,
         call: &ToolCall,
-        (user, chat, asked, drawn): (&str, &str, &str, &[String]),
+        (user, chat, asked, drawn, made): (&str, &str, &str, &[String], &[String]),
         lang: Lang,
     ) -> Outcome {
         if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
@@ -1433,8 +1477,10 @@ impl Engine {
             MAKE_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET
         ) {
             Outcome::File(self.document_tool(call, user, chat).await)
+        } else if call.name == ADD_TO_DOCUMENT {
+            Outcome::File(self.add_to_document_tool(call, (user, chat), made).await)
         } else if call.name == READ_DOCUMENT {
-            Outcome::Read(self.read_document_tool(call, user, chat).await)
+            Outcome::Read(self.read_document_tool(call, (user, chat), made).await)
         } else {
             Outcome::Tool(self.tools.run(call, lang).await)
         }
@@ -1464,6 +1510,7 @@ impl Engine {
                                 title: lang.page(&f.name, f.page),
                                 url: format!("{}/api/files/{}{at}", self.files_base(), f.file_id),
                                 snippet: f.text.chars().take(200).collect(),
+                                ..Source::default()
                             },
                             text: f.text,
                         }
@@ -1525,39 +1572,53 @@ impl Engine {
 
     /// The text of a document or deck made earlier in this chat, so a change
     /// can be made to it: the outline it was made from is elided from history.
-    async fn read_document_tool(
+    /// The words in a made document as it now stands, when it can be read.
+    async fn words_in(&self, file: &FileRef) -> Option<usize> {
+        let (files, extractor) = (self.files.as_ref()?, self.extractor.as_ref()?);
+        let (text, _) = extractor
+            .text_up_to(&files.path(&file.id), &file.media_type, usize::MAX)
+            .await
+            .ok()?;
+        Some(text.split_whitespace().count())
+    }
+
+    /// The document, deck or spreadsheet called `wanted` among those made in
+    /// this chat, or the latest when no title is given: its id, title and type.
+    /// `now` are the files of this reply, which no stored message holds yet.
+    async fn made_file(
         &self,
-        call: &ToolCall,
-        user: &str,
-        chat: &str,
-    ) -> Result<(String, String), String> {
-        let (Some(files), Some(extractor)) = (&self.files, &self.extractor) else {
-            return Err("documents are not available".into());
-        };
-        let made: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        (user, chat): (&str, &str),
+        wanted: &str,
+        now: &[String],
+        kinds: &[&str],
+    ) -> Result<(String, String, String), String> {
+        type Row = (String, Option<String>, String);
+        let mut made: Vec<Row> = Vec::new();
+        for id in now.iter().rev() {
+            let row: Option<Row> = sqlx::query_as(
+                "SELECT id, prompt, media_type FROM files WHERE id = ? AND user_id = ?",
+            )
+            .bind(id)
+            .bind(user)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            made.extend(row);
+        }
+        let stored: Vec<Row> = sqlx::query_as(
             "SELECT f.id, f.prompt, f.media_type FROM message_images mi \
              JOIN messages m ON m.id = mi.message_id JOIN files f ON f.id = mi.file_id \
              WHERE m.chat_id = ? AND f.user_id = ? AND f.kind = 'generated' \
-             AND f.media_type IN (?, ?, ?) ORDER BY m.seq DESC, mi.position DESC",
+             ORDER BY m.seq DESC, mi.position DESC",
         )
         .bind(chat)
         .bind(user)
-        .bind(crate::docs::DOCX)
-        .bind(crate::docs::PPTX)
-        .bind(crate::docs::XLSX)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
-        let titles = || {
-            made.iter()
-                .map(|(_, title, _)| format!("\"{}\"", title.as_deref().unwrap_or_default()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let wanted = call.arguments["title"]
-            .as_str()
-            .map(str::trim)
-            .unwrap_or_default();
+        made.extend(stored);
+        made.retain(|(_, _, media_type)| kinds.contains(&media_type.as_str()));
+        let wanted = wanted.trim();
         let found = if wanted.is_empty() {
             made.first()
         } else {
@@ -1567,14 +1628,49 @@ impl Engine {
                     .is_some_and(|t| t.trim().to_lowercase() == wanted.to_lowercase())
             })
         };
-        let Some((id, title, media_type)) = found else {
-            return Err(if made.is_empty() {
-                "no document, deck or spreadsheet has been made in this chat".into()
-            } else {
-                format!("none is called \"{wanted}\"; made here: {}", titles())
-            });
+        match found {
+            Some((id, title, media_type)) => Ok((
+                id.clone(),
+                title.clone().unwrap_or_default(),
+                media_type.clone(),
+            )),
+            None if made.is_empty() => Err("none has been made in this chat".into()),
+            None => {
+                let mut titles: Vec<String> = Vec::new();
+                for (_, title, _) in &made {
+                    let title = format!("\"{}\"", title.as_deref().unwrap_or_default());
+                    if !titles.contains(&title) {
+                        titles.push(title);
+                    }
+                }
+                Err(format!(
+                    "none is called \"{wanted}\"; made here: {}",
+                    titles.join(", ")
+                ))
+            }
+        }
+    }
+
+    async fn read_document_tool(
+        &self,
+        call: &ToolCall,
+        who: (&str, &str),
+        made: &[String],
+    ) -> Result<(String, String), String> {
+        let (Some(files), Some(extractor)) = (&self.files, &self.extractor) else {
+            return Err("documents are not available".into());
         };
-        let name = crate::docs::filename(title.as_deref().unwrap_or_default(), media_type);
+        let wanted = call.arguments["title"].as_str().unwrap_or_default();
+        let kinds = [crate::docs::DOCX, crate::docs::PPTX, crate::docs::XLSX];
+        let (id, title, media_type) =
+            self.made_file(who, wanted, made, &kinds)
+                .await
+                .map_err(|e| match e.strip_prefix("none has been made") {
+                    Some(_) => "no document, deck or spreadsheet has been made in this chat".into(),
+                    None => e,
+                })?;
+        let (id, media_type) = (&id, &media_type);
+        let name = crate::docs::filename(&title, media_type);
         let (text, cut) = extractor
             .text(&files.path(id), media_type)
             .await
@@ -1738,7 +1834,35 @@ impl Engine {
             return Err("a title is needed".into());
         }
         let image_key = if kind == "pptx" { "image_path" } else { "path" };
-        let Some(items) = spec[list].as_array_mut() else {
+        self.place_pictures(&mut spec[list], (list, limit, image_key), user, chat)
+            .await?;
+        spec["kind"] = json!(kind);
+        let bytes = docgen.build(&spec).await.map_err(|e| e.to_string())?;
+        let saved = files
+            .save(user, "generated", media_type, &bytes, Some(&title))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(FileRef {
+            name: crate::docs::filename(&title, media_type),
+            media_type: media_type.to_owned(),
+            id: saved.id,
+            url: saved.url,
+        })
+    }
+
+    /// Checks the entries of an outline's list, and gives each picture named
+    /// in one its path on disk under `image_key`.
+    async fn place_pictures(
+        &self,
+        items: &mut Value,
+        (list, limit, image_key): (&str, usize, &str),
+        user: &str,
+        chat: &str,
+    ) -> Result<(), String> {
+        let Some(files) = &self.files else {
+            return Err("documents are not available".into());
+        };
+        let Some(items) = items.as_array_mut() else {
             return Err(format!("`{list}` must be a list"));
         };
         if items.is_empty() || items.len() > limit {
@@ -1750,15 +1874,49 @@ impl Engine {
                 item[image_key] = json!(files.path(&id).to_string_lossy());
             }
         }
-        spec["kind"] = json!(kind);
+        Ok(())
+    }
+
+    /// Writes a Word document again with new blocks after what it held, as a
+    /// new file under the same title: the old one stays where it was shown.
+    async fn add_to_document_tool(
+        &self,
+        call: &ToolCall,
+        (user, chat): (&str, &str),
+        made: &[String],
+    ) -> Result<FileRef, String> {
+        let (Some(docgen), Some(files)) = (&self.docgen, &self.files) else {
+            return Err("documents are not available".into());
+        };
+        let wanted = call.arguments["title"].as_str().unwrap_or_default();
+        let (base, title, media_type) = self
+            .made_file((user, chat), wanted, made, &[crate::docs::DOCX])
+            .await
+            .map_err(|e| match e.strip_prefix("none has been made") {
+                Some(_) => "no Word document has been made in this chat; make one first".into(),
+                None => e,
+            })?;
+        let mut spec = json!({ "blocks": call.arguments["blocks"] });
+        if spec.to_string().len() > MAX_OUTLINE_BYTES {
+            return Err("the part is too long; add it in two calls".into());
+        }
+        self.place_pictures(
+            &mut spec["blocks"],
+            ("blocks", MAX_BLOCKS, "path"),
+            user,
+            chat,
+        )
+        .await?;
+        spec["kind"] = json!("docx");
+        spec["base"] = json!(files.path(&base).to_string_lossy());
         let bytes = docgen.build(&spec).await.map_err(|e| e.to_string())?;
         let saved = files
-            .save(user, "generated", media_type, &bytes, Some(&title))
+            .save(user, "generated", &media_type, &bytes, Some(&title))
             .await
             .map_err(|e| e.to_string())?;
         Ok(FileRef {
-            name: crate::docs::filename(&title, media_type),
-            media_type: media_type.to_owned(),
+            name: crate::docs::filename(&title, &media_type),
+            media_type,
             id: saved.id,
             url: saved.url,
         })
@@ -1958,7 +2116,10 @@ fn is_given_link(asked: &str, url: &str) -> bool {
 }
 
 fn writes_file(tool: &str) -> bool {
-    matches!(tool, MAKE_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET)
+    matches!(
+        tool,
+        MAKE_DOCUMENT | ADD_TO_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET
+    )
 }
 
 fn looks_up(tool: &str) -> bool {
@@ -2238,8 +2399,11 @@ fn document_definitions() -> [ToolDefinition; 2] {
                           the user's language. Text may use **bold** and *italic*. When it is \
                           the person's own words, such as dictation written down, keep their \
                           voice: their contractions, idioms and turns of phrase stay, and only \
-                          fillers, false starts and mistranscribed words go. To change one made \
-                          earlier, read it with read_document and make it again in full."
+                          fillers, false starts and mistranscribed words go. One call holds \
+                          about eight pages: for a longer piece, make the document with its \
+                          opening part and add the rest with add_to_document, a chapter or two \
+                          a call. To add to one made earlier use add_to_document; to change \
+                          what is in it, read it with read_document and make it again in full."
                 .to_owned()
                 + REMAKE,
             input_schema: json!({
@@ -2296,6 +2460,29 @@ fn document_definitions() -> [ToolDefinition; 2] {
             }),
         },
     ]
+}
+
+fn add_to_document_definition() -> ToolDefinition {
+    let blocks = document_definitions()[0].input_schema["properties"]["blocks"].clone();
+    ToolDefinition {
+        name: ADD_TO_DOCUMENT.into(),
+        description: "Add blocks to the end of a Word document you made in this chat, \
+                      without writing the rest again: the next chapter of a long piece, a \
+                      part the person asks for, more of a story. Without a title, the latest \
+                      document. What it already holds stays as it is, so do not repeat it, \
+                      and if it was made in an earlier reply read it first with \
+                      read_document, so the new part follows from the old. The result says \
+                      how long the document now is."
+            .into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "the title the document was made with" },
+                "blocks": blocks
+            },
+            "required": ["blocks"]
+        }),
+    }
 }
 
 fn spreadsheet_definition() -> ToolDefinition {
@@ -2618,8 +2805,9 @@ const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the pers
 const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
      If you find a mistake in a document, deck or spreadsheet you just made, make it \
      again with the fix rather than describing the mistake. When new material arrives \
-     for one made earlier in this chat, offer to add it: read it back with read_document \
-     and make it again with the addition. When a document, deck, spreadsheet or picture you \
+     for a document made earlier in this chat, offer to add it with add_to_document; for a \
+     deck or a spreadsheet, read it back with read_document and make it again with the \
+     addition. When a document, deck, spreadsheet or picture you \
      were asked to make or change was not made in this reply, say so first; never write as \
      though the file holds what is only in this message. A figure from a page read in an \
      earlier reply is read again before it goes into a document, deck or spreadsheet: you no \
@@ -2761,7 +2949,7 @@ pub(crate) mod tests {
             "kimi, say that it writes this reply",
             "so never offer to",
             "again with the fix",
-            "read it back with read_document",
+            "offer to add it with add_to_document",
             "offer it as a spreadsheet",
             "not only in the order of its words",
             "Speak of yourself in the masculine",
