@@ -72,36 +72,52 @@ impl Tools {
         }
     }
 
-    /// Lets `web_fetch` read PDFs, with the reader uploads use.
+    /// Lets `web_fetch` read PDFs and spreadsheets, with the reader uploads use.
     pub fn with_extractor(mut self, extractor: crate::docs::Extractor) -> Self {
         self.extractor = Some(extractor);
         self
     }
 
-    async fn read_pdf(&self, url: String, bytes: &[u8]) -> Raw {
-        let Some(extractor) = &self.extractor else {
-            return Raw::Failed("application/pdf is not a text page".into());
+    async fn read_file(&self, url: String, bytes: &[u8], media_type: &str) -> Raw {
+        let what = if media_type == "application/pdf" {
+            "PDF"
+        } else {
+            "spreadsheet"
         };
-        let path = std::env::temp_dir().join(format!("dancho-fetch-{}.pdf", uuid::Uuid::now_v7()));
+        let Some(extractor) = &self.extractor else {
+            return Raw::Failed(format!("{media_type} is not a text page"));
+        };
+        let path = std::env::temp_dir().join(format!(
+            "dancho-fetch-{}.{}",
+            uuid::Uuid::now_v7(),
+            crate::docs::extension(media_type)
+        ));
         if let Err(error) = tokio::fs::write(&path, bytes).await {
-            return Raw::Failed(format!("the PDF could not be kept for reading: {error}"));
+            return Raw::Failed(format!("the {what} could not be kept for reading: {error}"));
         }
-        let read = extractor
-            .text_up_to(&path, "application/pdf", readable::MAX_CHARS)
-            .await;
+        // A sheet is cut by columns below, so it is read whole first.
+        let limit = if what == "PDF" {
+            readable::MAX_CHARS
+        } else {
+            usize::MAX
+        };
+        let read = extractor.text_up_to(&path, media_type, limit).await;
         let _ = tokio::fs::remove_file(&path).await;
         match read {
-            Ok((text, _)) if text.trim().is_empty() => Raw::Failed(
-                "the PDF has no text to read, perhaps a scan; use the snippet or another source"
-                    .into(),
-            ),
+            Ok((text, _)) if text.trim().is_empty() => Raw::Failed(format!(
+                "the {what} has no text to read, perhaps a scan; use the snippet or another source"
+            )),
             Ok((text, _)) => Raw::Page(fetch::Page {
                 url,
                 title: None,
-                text,
+                text: if what == "PDF" {
+                    text
+                } else {
+                    readable::cap(latest_columns(&text))
+                },
                 image: None,
             }),
-            Err(error) => Raw::Failed(format!("the PDF could not be read: {error}")),
+            Err(error) => Raw::Failed(format!("the {what} could not be read: {error}")),
         }
     }
 
@@ -145,7 +161,10 @@ impl Tools {
         tools.push(ToolDefinition {
             name: FETCH.into(),
             description: "Read one web page as text, when a search snippet is not enough \
-                          or the user gives a link."
+                          or the user gives a link. A PDF or a spreadsheet (.xlsx, .xls, .ods) \
+                          is read too: when a page only links to the data, as statistics \
+                          offices' pages do, read the linked file rather than the page. A wide \
+                          sheet shows its latest columns."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -208,7 +227,11 @@ impl Tools {
             FETCH => match serde_json::from_value::<FetchArgs>(call.arguments.clone()) {
                 Ok(args) => match fetch::fetch(&args.url).await {
                     Ok(fetch::Fetched::Page(page)) => Raw::Page(page),
-                    Ok(fetch::Fetched::Pdf { url, bytes }) => self.read_pdf(url, &bytes).await,
+                    Ok(fetch::Fetched::File {
+                        url,
+                        bytes,
+                        media_type,
+                    }) => self.read_file(url, &bytes, media_type).await,
                     Err(error) => Raw::Failed(error),
                 },
                 Err(error) => Raw::Failed(format!("bad arguments: {error}")),
@@ -354,6 +377,41 @@ fn host(url: &str) -> String {
         .unwrap_or_else(|| url.to_owned())
 }
 
+/// Columns kept of a wide sheet: its first, which name the rows, and its last,
+/// which in a series are the latest dates. A bnb.bg series runs 86 columns
+/// from 2005, and its households row is row 91, past any cap taken whole.
+const LEADING_COLUMNS: usize = 3;
+const LATEST_COLUMNS: usize = 16;
+
+/// A sheet read by extract.py, each row cut to its first and latest columns.
+fn latest_columns(text: &str) -> String {
+    let keep = LEADING_COLUMNS + LATEST_COLUMNS;
+    let mut widest = 0;
+    let rows: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let cells: Vec<&str> = line.split(" | ").collect();
+            // The row number comes first, so a row's columns start one cell in.
+            if cells.len() <= keep + 1 {
+                return line.to_owned();
+            }
+            widest = widest.max(cells.len() - 1);
+            let mut kept = cells[..=LEADING_COLUMNS].to_vec();
+            kept.push("…");
+            kept.extend_from_slice(&cells[cells.len() - LATEST_COLUMNS..]);
+            kept.join(" | ")
+        })
+        .collect();
+    if widest == 0 {
+        return text.to_owned();
+    }
+    format!(
+        "[A wide sheet: each row shows its first {LEADING_COLUMNS} and latest {LATEST_COLUMNS} \
+         of {widest} columns; the ones between are left out, so earlier dates are not here.]\n{}",
+        rows.join("\n")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,6 +460,34 @@ mod tests {
         assert_eq!(sources.len(), 2);
     }
 
+    #[test]
+    fn a_wide_sheet_keeps_its_labels_and_latest_columns() {
+        let dates: Vec<String> = (2005..2027).map(|y| y.to_string()).collect();
+        let text = format!(
+            "[sheet 1: DEP]\n1 | Deposits by kind\n2 |  |  | {}\n91 | Households | EUR | {}",
+            dates.join(" | "),
+            (0..22)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
+        let cut = latest_columns(&text);
+        assert!(
+            cut.starts_with(
+                "[A wide sheet: each row shows its first 3 and latest 16 of 24 columns"
+            ),
+            "{cut}"
+        );
+        assert!(cut.contains("\n1 | Deposits by kind\n"));
+        assert!(
+            cut.contains("91 | Households | EUR | 0 | … | 6 | 7 |"),
+            "{cut}"
+        );
+        assert!(cut.ends_with("| 21"));
+        assert!(cut.contains("2 |  |  | 2005 | … | 2011 |") && cut.contains("| 2026\n"));
+        assert_eq!(latest_columns("1 | a | b"), "1 | a | b");
+    }
+
     #[tokio::test]
     async fn a_fetched_pdf_is_read_with_the_upload_reader() {
         let dir = std::env::temp_dir().join(format!("dancho-pdf-{}", uuid::Uuid::now_v7()));
@@ -415,18 +501,19 @@ mod tests {
         let reader = crate::docs::Extractor::parse(&format!("sh {}", script.display())).unwrap();
         let tools = Tools::new(None).with_extractor(reader);
         let url = "https://example.edu/fs-52-w.pdf".to_owned();
-        let Raw::Page(page) = tools.read_pdf(url.clone(), b"%PDF-1.4 dose").await else {
+        let pdf = "application/pdf";
+        let Raw::Page(page) = tools.read_file(url.clone(), b"%PDF-1.4 dose", pdf).await else {
             panic!("the PDF is read");
         };
         assert_eq!(
             (page.url.as_str(), page.text.as_str()),
             (url.as_str(), "Use 1 g per 10 L.")
         );
-        let Raw::Failed(why) = tools.read_pdf(url.clone(), b"%PDF-1.4 scan").await else {
+        let Raw::Failed(why) = tools.read_file(url.clone(), b"%PDF-1.4 scan", pdf).await else {
             panic!("a scan has no text");
         };
         assert!(why.contains("no text"), "{why}");
-        let Raw::Failed(why) = Tools::new(None).read_pdf(url, b"%PDF").await else {
+        let Raw::Failed(why) = Tools::new(None).read_file(url, b"%PDF", pdf).await else {
             panic!("no reader, no PDF");
         };
         assert!(why.contains("not a text page"), "{why}");

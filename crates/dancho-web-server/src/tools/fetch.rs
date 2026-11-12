@@ -21,17 +21,21 @@ use super::readable;
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD: usize = 2 * 1024 * 1024;
-/// A cut PDF cannot be read at all, so it gets more room than a page.
-const MAX_PDF: usize = 20 * 1024 * 1024;
+/// A cut PDF or spreadsheet cannot be read at all, so it gets more room than a page.
+const MAX_FILE: usize = 20 * 1024 * 1024;
 /// A page with less readable text than this was not really read: a shell that
 /// a script fills in. parliament.bg gave 52 characters and was cited for the
 /// Constitution.
 const MIN_PAGE: usize = 200;
 
-/// What a fetch brought back: a page's text, or a PDF still to be read.
+/// What a fetch brought back: a page's text, or a PDF or spreadsheet still to be read.
 pub enum Fetched {
     Page(Page),
-    Pdf { url: String, bytes: Vec<u8> },
+    File {
+        url: String,
+        bytes: Vec<u8>,
+        media_type: &'static str,
+    },
 }
 
 pub struct Page {
@@ -119,14 +123,15 @@ pub async fn fetch(raw: &str) -> Result<Fetched, String> {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("text/html")
             .to_ascii_lowercase();
-        if content_type.split(';').next().unwrap_or_default().trim() == "application/pdf" {
-            let (bytes, cut) = read_capped(response, MAX_PDF).await?;
+        if let Some(media_type) = file_kind(&url, &content_type) {
+            let (bytes, cut) = read_capped(response, MAX_FILE).await?;
             if cut {
-                return Err("the PDF is over 20 MB, too large to read".into());
+                return Err("the file is over 20 MB, too large to read".into());
             }
-            return Ok(Fetched::Pdf {
+            return Ok(Fetched::File {
                 url: url.to_string(),
                 bytes,
+                media_type,
             });
         }
         let (body, _) = read_capped(response, MAX_DOWNLOAD).await?;
@@ -210,6 +215,26 @@ fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
         text: readable::cap(text),
         image,
     })
+}
+
+/// A PDF or spreadsheet, by its type or else by its name: bnb.bg serves its
+/// .xlsx series as text/plain.
+fn file_kind(url: &Url, content_type: &str) -> Option<&'static str> {
+    use crate::docs::{ODS, XLS, XLSX};
+    let kind = content_type.split(';').next().unwrap_or_default().trim();
+    let named = url
+        .path()
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match (kind, named.as_str()) {
+        ("application/pdf", _) | (_, "pdf") => Some("application/pdf"),
+        (XLSX, _) | (_, "xlsx") => Some(XLSX),
+        (XLS, _) | (_, "xls") => Some(XLS),
+        (ODS, _) | (_, "ods") => Some(ODS),
+        _ => None,
+    }
 }
 
 /// The body as text, in the encoding the server or the page names. Older
@@ -365,6 +390,22 @@ fn is_nat64(ip: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_known_by_type_or_by_name() {
+        let at = |path: &str| Url::parse(&format!("https://www.bnb.bg{path}")).unwrap();
+        let xlsx = at("/bnb_download/dep_q_dyn_type_eur_bg.xlsx");
+        assert_eq!(file_kind(&xlsx, "text/plain"), Some(crate::docs::XLSX));
+        assert_eq!(
+            file_kind(&at("/a"), "application/pdf; qs=0.1"),
+            Some("application/pdf")
+        );
+        assert_eq!(
+            file_kind(&at("/report.PDF"), "application/octet-stream"),
+            Some("application/pdf")
+        );
+        assert_eq!(file_kind(&at("/index.htm"), "text/html"), None);
+    }
 
     #[test]
     fn a_page_names_its_picture() {

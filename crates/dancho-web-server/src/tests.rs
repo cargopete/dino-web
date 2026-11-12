@@ -4393,6 +4393,14 @@ async fn a_made_file_is_told_its_length_and_which_figures_nothing_read_holds() {
             ),
             saying("Made, with January left unchecked."),
         ],
+        vec![
+            calling(
+                "d3",
+                "make_document",
+                json!({ "title": "Deposits", "blocks": [{ "type": "paragraph", "text": text }] }),
+            ),
+            saying("Made; the 10,7% for January is from memory."),
+        ],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -4444,6 +4452,33 @@ async fn a_made_file_is_told_its_length_and_which_figures_nothing_read_holds() {
         trace.contains("figures in the file that nothing read holds: 10,7%"),
         "{trace}"
     );
+    // The reply never named the figure, so the server does.
+    let replies: Vec<String> = sqlx::query_scalar(
+        "SELECT content FROM messages WHERE chat_id = ? AND role = 'assistant' ORDER BY seq",
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        replies[1].ends_with(
+            "unchecked.\n\nThese figures in the file are not in the sources I read: 10,7%. Some \
+             may be worked out from them, others from memory, so check them before you hand it in."
+        ),
+        "{}",
+        replies[1]
+    );
+
+    // A reply that says so itself is left as it is.
+    send(&app, "POST", &uri, Some(json!({ "content": "Again" }))).await;
+    let last: String = sqlx::query_scalar(
+        "SELECT content FROM messages WHERE chat_id = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(last, "Made; the 10,7% for January is from memory.");
 }
 
 #[tokio::test]

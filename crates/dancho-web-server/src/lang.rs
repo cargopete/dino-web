@@ -133,6 +133,24 @@ impl Lang {
         }
     }
 
+    /// Added to a reply whose file kept figures found on nothing read, when the
+    /// reply itself did not say so.
+    pub fn unchecked(self, figures: &[String]) -> String {
+        let figures = figures.join(", ");
+        match self {
+            Self::En => format!(
+                "\n\nThese figures in the file are not in the sources I read: {figures}. Some \
+                 may be worked out from them, others from memory, so check them before you \
+                 hand it in."
+            ),
+            Self::Bg => format!(
+                "\n\nТези числа във файла ги няма в източниците, които прочетох: {figures}. \
+                 Някои може да са сметнати от тях, други по памет, затова ги провери, преди да \
+                 предадеш работата."
+            ),
+        }
+    }
+
     /// Shown in place of a blank failure when the model declines a request.
     pub fn cannot_help(self) -> &'static str {
         match self {

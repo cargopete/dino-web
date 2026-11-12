@@ -157,6 +157,8 @@ struct Draft {
     figures_checked: bool,
     /// Files written in this reply, a file made again or added to counted each time.
     written: usize,
+    /// Percentages a made file holds that nothing read did, as flagged.
+    unchecked: Vec<String>,
     recorder: Recorder,
 }
 
@@ -678,14 +680,19 @@ impl Engine {
         } = tried;
         let model = model.as_str();
         let Draft {
-            text,
+            mut text,
             sources,
             files: made,
             images: drawn,
+            unchecked,
             mut recorder,
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
+        if finished {
+            self.own_up(&mut text, &made, unchecked, lang, &mut recorder)
+                .await;
+        }
         let (text, suggestions, topic) = self
             .finish_text(&text, &sources, lang, model, finished, &mut recorder)
             .await;
@@ -777,6 +784,7 @@ impl Engine {
             files_given: !ask.documents.is_empty() || !ask.texts.is_empty(),
             figures_checked: false,
             written: 0,
+            unchecked: Vec::new(),
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -1437,6 +1445,7 @@ impl Engine {
             return notes;
         }
         draft.figures_checked = true;
+        draft.unchecked.clone_from(&unseen);
         let unseen = unseen.join(", ");
         draft
             .recorder
@@ -1581,6 +1590,55 @@ impl Engine {
             .await
             .ok()?;
         Some(text.split_whitespace().count())
+    }
+
+    /// Names in the reply the unchecked figures its files still hold, when it
+    /// did not say so itself: the prompt asks for it, and once was not enough.
+    async fn own_up(
+        &self,
+        text: &mut String,
+        made: &[FileRef],
+        unchecked: Vec<String>,
+        lang: Lang,
+        recorder: &mut Recorder,
+    ) {
+        let still = self.still_in_files(made, unchecked).await;
+        let said = still
+            .iter()
+            .any(|figure| text.contains(figure.trim_end_matches('%')));
+        if !still.is_empty() && !said {
+            recorder.note(format!(
+                "told the person of unchecked figures: {}",
+                still.join(", ")
+            ));
+            text.truncate(text.trim_end().len());
+            text.push_str(&lang.unchecked(&still));
+        }
+    }
+
+    /// Of `figures`, those still in a file the reply leaves: a file made again
+    /// may have dropped them. All of them when the files cannot be read.
+    async fn still_in_files(&self, made: &[FileRef], figures: Vec<String>) -> Vec<String> {
+        if figures.is_empty() || made.is_empty() {
+            return Vec::new();
+        }
+        let (Some(files), Some(extractor)) = (&self.files, &self.extractor) else {
+            return figures;
+        };
+        let mut texts = String::new();
+        for file in made {
+            match extractor
+                .text_up_to(&files.path(&file.id), &file.media_type, usize::MAX)
+                .await
+            {
+                Ok((text, _)) => texts.push_str(&text),
+                Err(_) => return figures,
+            }
+        }
+        figures
+            .into_iter()
+            .filter(|figure| texts.contains(figure.trim_end_matches('%')))
+            .collect()
     }
 
     /// The document, deck or spreadsheet called `wanted` among those made in
