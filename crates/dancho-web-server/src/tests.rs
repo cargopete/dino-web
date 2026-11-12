@@ -4212,3 +4212,85 @@ async fn a_call_copying_the_elided_placeholder_is_refused() {
     let (_, body) = send(&app, "GET", "/api/me/memory", None).await;
     assert_eq!(body, r#"{"memory":""}"#);
 }
+
+#[tokio::test]
+async fn a_refused_file_can_be_sent_again_after_the_time_for_searching() {
+    let hollow = "[dino elided 158 bytes of this earlier argument. The call ran as sent; read the file if you need what it wrote.]";
+    let factory = scripted(vec![vec![
+        calling(
+            "d1",
+            "make_slides",
+            json!({ "title": "Deck", "slides": [{ "title": "One", "bullets": [hollow] }] }),
+        ),
+        saying("The deck was not changed."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_research_budget(std::time::Duration::ZERO);
+    let app = api::router(engine);
+    let id = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Expand the deck" })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("the second turn is the tool results");
+    };
+    let said = &results[0].output.content;
+    assert!(results[0].output.is_error);
+    assert!(
+        said.contains("nothing was made") && said.contains("call again"),
+        "{said}"
+    );
+    assert!(!said.contains("No more tool calls"), "{said}");
+    assert!(said.contains("can still be made or sent again"), "{said}");
+}
+
+#[tokio::test]
+async fn pages_of_a_link_the_person_gave_are_read_on_top_of_the_four() {
+    // Loopback is refused before any request, so nothing here touches the network.
+    let shop = "http://127.0.0.1/collections/black-friday";
+    let mut round = Vec::new();
+    for page in 1..=4 {
+        round.extend(calling(
+            &format!("g{page}"),
+            "web_fetch",
+            json!({ "url": format!("{shop}?page={page}") }),
+        ));
+    }
+    for product in 1..=5 {
+        round.extend(calling(
+            &format!("p{product}"),
+            "web_fetch",
+            json!({ "url": format!("http://127.0.0.1/products/{product}") }),
+        ));
+    }
+    let factory = scripted(vec![vec![round, saying("Chosen.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+    let id = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": format!("{shop}?page=1 choose the best trees from here") })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("the second turn is the tool results");
+    };
+    let refused: Vec<bool> = results
+        .iter()
+        .map(|r| r.output.content.contains("no more of these"))
+        .collect();
+    assert_eq!(
+        refused,
+        [false, false, false, false, false, false, false, false, true],
+        "the listing's four pages are free, the four after are counted, the ninth is refused"
+    );
+}

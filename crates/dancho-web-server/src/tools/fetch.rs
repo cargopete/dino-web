@@ -11,6 +11,8 @@ use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use encoding_rs::Encoding;
+use encoding_rs::UTF_8;
 use futures_util::StreamExt;
 use reqwest::Url;
 use reqwest::redirect;
@@ -21,6 +23,10 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD: usize = 2 * 1024 * 1024;
 /// A cut PDF cannot be read at all, so it gets more room than a page.
 const MAX_PDF: usize = 20 * 1024 * 1024;
+/// A page with less readable text than this was not really read: a shell that
+/// a script fills in. parliament.bg gave 52 characters and was cited for the
+/// Constitution.
+const MIN_PAGE: usize = 200;
 
 /// What a fetch brought back: a page's text, or a PDF still to be read.
 pub enum Fetched {
@@ -171,12 +177,26 @@ async fn read_capped(response: reqwest::Response, limit: usize) -> Result<(Vec<u
 fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
     let kind = content_type.split(';').next().unwrap_or_default().trim();
     let (title, text) = match kind {
-        "text/html" | "application/xhtml+xml" => (
-            html_title(body),
-            readable::readable(&String::from_utf8_lossy(body), url)?,
-        ),
+        "text/html" | "application/xhtml+xml" => {
+            let html = decode(content_type, body);
+            let text = readable::readable(&html, url)?;
+            let scrap = text.trim();
+            if scrap.chars().count() < MIN_PAGE {
+                let gave = if scrap.is_empty() {
+                    String::new()
+                } else {
+                    format!(" All it gave: {scrap}")
+                };
+                return Err(format!(
+                    "the page gave almost no text, so it probably needs a browser to draw it; \
+                     use the search result's snippet or another source, and do not cite this \
+                     page for what it did not show.{gave}"
+                ));
+            }
+            (html_title(&html), text)
+        }
         _ if kind.starts_with("text/") || kind.ends_with("json") || kind.ends_with("xml") => {
-            (None, String::from_utf8_lossy(body).into_owned())
+            (None, decode(content_type, body))
         }
         _ => return Err(format!("{kind} is not a text page")),
     };
@@ -187,8 +207,37 @@ fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
     })
 }
 
-fn html_title(body: &[u8]) -> Option<String> {
-    let head = String::from_utf8_lossy(&body[..body.len().min(64 * 1024)]);
+/// The body as text, in the encoding the server or the page names. Older
+/// Bulgarian sites such as lex.bg are windows-1251, which read as UTF-8 is a
+/// page of replacement characters.
+fn decode(content_type: &str, body: &[u8]) -> String {
+    let named = content_type
+        .split(';')
+        .skip(1)
+        .find_map(|part| part.trim().strip_prefix("charset="))
+        .and_then(|label| Encoding::for_label(label.trim_matches(['"', '\'']).as_bytes()))
+        .or_else(|| meta_charset(body));
+    named.unwrap_or(UTF_8).decode(body).0.into_owned()
+}
+
+/// The `charset=` a page's own `<meta>` gives, for a server that names none.
+fn meta_charset(body: &[u8]) -> Option<&'static Encoding> {
+    let head = String::from_utf8_lossy(&body[..body.len().min(4096)]).to_ascii_lowercase();
+    let at = head.find("charset=")? + "charset=".len();
+    let label: String = head[at..]
+        .trim_start_matches(['"', '\''])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    Encoding::for_label(label.as_bytes())
+}
+
+fn html_title(html: &str) -> Option<String> {
+    let mut end = html.len().min(64 * 1024);
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &html[..end];
     let lower = head.to_ascii_lowercase();
     let open = lower.find("<title")?;
     let start = open + lower[open..].find('>')? + 1;
@@ -294,15 +343,56 @@ mod tests {
 
     #[test]
     fn reads_html_title_and_refuses_binary() {
+        let html = format!(
+            "<html><head><title>\n  Hello  world </title></head><body><p>Body text. {}</p></body></html>",
+            "More of it. ".repeat(20)
+        );
         let page = to_page(
             &Url::parse("https://x.example/").unwrap(),
             "text/html; charset=utf-8",
-            b"<html><head><title>\n  Hello  world </title></head><body><p>Body text</p></body></html>",
+            html.as_bytes(),
         )
         .unwrap();
         assert_eq!(page.title.as_deref(), Some("Hello world"));
         assert!(page.text.contains("Body text"));
         let png = Url::parse("https://x.example/a.png").unwrap();
         assert!(to_page(&png, "image/png", b"\x89PNG").is_err());
+    }
+
+    #[test]
+    fn a_windows_1251_page_is_read_in_its_own_letters() {
+        let html = format!(
+            "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1251\">\
+             <title>Закон за държавния служител</title></head><body><p>{}</p></body></html>",
+            "Държавен служител е лице, което заема платена щатна длъжност. ".repeat(6)
+        );
+        let (body, _, _) = encoding_rs::WINDOWS_1251.encode(&html);
+        let url = Url::parse("https://lex.example/law").unwrap();
+        for content_type in ["text/html; charset=windows-1251", "text/html"] {
+            let page = to_page(&url, content_type, &body).unwrap();
+            assert_eq!(page.title.as_deref(), Some("Закон за държавния служител"));
+            assert!(
+                page.text.contains("Държавен служител е лице"),
+                "{}",
+                page.text
+            );
+            assert!(!page.text.contains('\u{fffd}'));
+        }
+    }
+
+    #[test]
+    fn a_page_with_next_to_no_text_is_not_a_page_read() {
+        let error = to_page(
+            &Url::parse("https://spa.example/const").unwrap(),
+            "text/html; charset=utf-8",
+            b"<html><head><title>Parliament.bg</title></head><body><div id=\"app\">Loading</div></body></html>",
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("almost no text"), "{error}");
+        assert!(error.ends_with("Loading"), "{error}");
+        // A short plain file is all there is of it, and is read.
+        let toml = Url::parse("https://raw.example/Cargo.toml").unwrap();
+        assert!(to_page(&toml, "text/plain", b"[package]").is_ok());
     }
 }
