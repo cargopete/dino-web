@@ -112,6 +112,11 @@ impl Recorder {
         self.trace.tools.push(tool);
     }
 
+    /// What each tool call so far gave the model.
+    pub fn outputs(&self) -> impl Iterator<Item = &str> {
+        self.trace.tools.iter().map(|tool| tool.output.as_str())
+    }
+
     pub fn has_tools(&self) -> bool {
         !self.trace.tools.is_empty()
     }

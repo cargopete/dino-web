@@ -8,6 +8,7 @@ mod config;
 mod db;
 mod diary;
 mod docs;
+mod figures;
 mod images;
 mod lang;
 mod live;

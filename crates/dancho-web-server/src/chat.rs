@@ -151,6 +151,10 @@ struct Draft {
     /// When searching and reading stop for this reply.
     deadline: Instant,
     timed_out: bool,
+    /// The person sent a file with this message, whose figures are not in the chat's text.
+    files_given: bool,
+    /// A made file's figures were already questioned in this reply; once is enough.
+    figures_checked: bool,
     recorder: Recorder,
 }
 
@@ -763,6 +767,8 @@ impl Engine {
             project_reads: 0,
             deadline: Instant::now() + self.research_budget,
             timed_out: false,
+            files_given: !ask.documents.is_empty() || !ask.texts.is_empty(),
+            figures_checked: false,
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -1090,6 +1096,8 @@ impl Engine {
                 () = tx.closed() => return Ending::Cancelled,
             };
             let mut calls: Vec<ToolCall> = Vec::new();
+            // Files shown as being written while their text streams in as arguments.
+            let mut announced: Vec<String> = Vec::new();
             let mut stop = None;
             let round_start = draft.text.len();
             // Text from before a tool call and the answer after it are separate paragraphs.
@@ -1128,6 +1136,13 @@ impl Engine {
                         draft.recorder.usage(&usage);
                         Ok(())
                     }
+                    // A long document is a minute or two of arguments, with
+                    // nothing else to show for it until the call is whole.
+                    ModelEvent::ToolCallStarted { id, name } if writes_file(&name) => {
+                        announced.push(id.clone());
+                        let input = json!({});
+                        tx.send(Event::Tool { id, name, input }).await
+                    }
                     ModelEvent::ToolCallCompleted { call } => {
                         calls.push(call);
                         Ok(())
@@ -1140,6 +1155,18 @@ impl Engine {
                 };
                 if sent.is_err() {
                     return Ending::Cancelled;
+                }
+            }
+            for id in announced {
+                if !calls.iter().any(|call| call.id == id) {
+                    let cut = Event::ToolDone {
+                        id,
+                        ok: false,
+                        summary: "cut off before it was finished".into(),
+                    };
+                    if tx.send(cut).await.is_err() {
+                        return Ending::Cancelled;
+                    }
                 }
             }
             if calls.is_empty() {
@@ -1264,6 +1291,10 @@ impl Engine {
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
             let (mut done, extra) = settle(call, outcome, &mut draft.sources, lang);
+            if writes_file(&call.name) && !done.output.is_error {
+                let notes = self.file_notes(call, draft).await;
+                done.output.content.push_str(&notes);
+            }
             done.output
                 .content
                 .push_str(&budget_note(call, draft, last_round, out_of_time));
@@ -1309,6 +1340,74 @@ impl Engine {
             });
         }
         Some(results)
+    }
+
+    /// What a made file's result adds: a document's length, and once a reply,
+    /// the percentages in the file that nothing read here or said in the chat holds.
+    async fn file_notes(&self, call: &ToolCall, draft: &mut Draft) -> String {
+        use std::fmt::Write as _;
+
+        let mut notes = String::new();
+        if call.name == MAKE_DOCUMENT {
+            let words = crate::figures::words(&call.arguments);
+            let pages = match words.div_ceil(350) {
+                0 | 1 => "one page".to_owned(),
+                pages => format!("{pages} pages"),
+            };
+            let _ = write!(
+                notes,
+                "\n\n[The document has about {words} words, roughly {pages} of text at 1.5 \
+                 line spacing. If the person asked for more, or you planned more, tell them \
+                 how long it is rather than calling it whole.]"
+            );
+        }
+        // A project's or an upload's figures are in no message, so nothing here could vouch for them.
+        if draft.figures_checked || draft.files_given || draft.project.is_some() {
+            return notes;
+        }
+        let uploads: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message_images mi JOIN messages m ON m.id = mi.message_id \
+             JOIN files f ON f.id = mi.file_id \
+             WHERE m.chat_id = ? AND f.kind = 'upload' AND f.media_type NOT LIKE 'image/%'",
+        )
+        .bind(&draft.chat)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(1);
+        let said: Vec<String> =
+            sqlx::query_scalar("SELECT content FROM messages WHERE chat_id = ?")
+                .bind(&draft.chat)
+                .fetch_all(&self.pool)
+                .await
+                .unwrap_or_default();
+        if uploads > 0 || said.is_empty() {
+            return notes;
+        }
+        let unseen = {
+            let mut seen: Vec<&str> = said.iter().map(String::as_str).collect();
+            seen.extend([draft.asked.as_str(), draft.text.as_str()]);
+            seen.extend(draft.recorder.outputs());
+            crate::figures::unseen_percentages(&call.arguments, &seen)
+        };
+        if unseen.is_empty() {
+            return notes;
+        }
+        draft.figures_checked = true;
+        let unseen = unseen.join(", ");
+        draft.recorder.note(format!(
+            "figures in the file that nothing read holds: {unseen}"
+        ));
+        let _ = write!(
+            notes,
+            "\n\n[Check before you answer. These percentages are in the file, but in nothing \
+             you read in this reply and in no earlier message of this chat: {unseen}. A figure \
+             recalled from a page read in an earlier reply may be wrong, since you no longer \
+             see that page: read it again, and if the file is wrong make it again with the \
+             right figure; if you cannot read it, make the file again without that figure. One \
+             you worked out yourself from figures that are there may stay. Tell the person \
+             which figures, if any, are left unchecked.]"
+        );
+        notes
     }
 
     /// `who` is the person, the chat, what they asked, and the pictures drawn so far.
@@ -1856,6 +1955,10 @@ fn is_given_link(asked: &str, url: &str) -> bool {
         .filter(|word| word.starts_with("http://") || word.starts_with("https://"))
         .filter_map(|word| place(word.trim_end_matches(['.', ',', ')', ';', '!', '?'])))
         .any(|given| given == wanted)
+}
+
+fn writes_file(tool: &str) -> bool {
+    matches!(tool, MAKE_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET)
 }
 
 fn looks_up(tool: &str) -> bool {
@@ -2518,7 +2621,13 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      for one made earlier in this chat, offer to add it: read it back with read_document \
      and make it again with the addition. When a document, deck, spreadsheet or picture you \
      were asked to make or change was not made in this reply, say so first; never write as \
-     though the file holds what is only in this message.";
+     though the file holds what is only in this message. A figure from a page read in an \
+     earlier reply is read again before it goes into a document, deck or spreadsheet: you no \
+     longer see that page, and a figure recalled from it is a guess. Fill a file's fields \
+     with what the person has told you in this chat, such as the course or the subject, and \
+     leave a blank only for what they have not said. Never call a file ready to hand in. \
+     Write nothing about what you are about to look up or make before calling a tool: the \
+     person sees each step as it runs.";
 
 const NO_DRAWING_RULE: &str = "\n\nYou cannot draw, make or edit pictures. Asked for one, say \
      so plainly, then offer what you can do: describe the result precisely, or find real photos \
@@ -2534,7 +2643,8 @@ const MEMORY_RULE: &str = "When they tell you something lasting about themselves
      later (where they live, family, diet, interests, how they like answers; a town or region given \
      in passing for one answer counts too), call update_memory \
      with the whole note rewritten to include it, short and factual, and say in a few words that \
-     you will remember. If they ask you to forget something, rewrite the note without it. Do not \
+     you will remember. Save what they said, not what you guessed from it: a course named in a \
+     question is not their degree. If they ask you to forget something, rewrite the note without it. Do not \
      store passwords, card or ID numbers, health or other sensitive details unless they ask you to; if one seems worth keeping, ask \
      first and save it only after they say yes.";
 

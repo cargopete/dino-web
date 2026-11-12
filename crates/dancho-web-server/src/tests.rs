@@ -4294,3 +4294,154 @@ async fn pages_of_a_link_the_person_gave_are_read_on_top_of_the_four() {
         "the listing's four pages are free, the four after are counted, the ninth is refused"
     );
 }
+
+/// A model that says a file is being written before its arguments are whole.
+fn starting(id: &str, name: &str, arguments: Value) -> Vec<ModelEvent> {
+    let mut events = vec![ModelEvent::ToolCallStarted {
+        id: id.into(),
+        name: name.into(),
+    }];
+    events.extend(calling(id, name, arguments));
+    events
+}
+
+#[tokio::test]
+async fn a_file_is_shown_as_being_written_before_its_text_is_whole() {
+    let factory = scripted(vec![vec![
+        starting(
+            "d1",
+            "make_document",
+            json!({ "title": "Essay", "blocks": [] }),
+        ),
+        saying("Could not be made."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "Write an essay" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let rows: Vec<&Value> = events
+        .iter()
+        .filter(|(n, d)| n == "tool" && d["id"] == "d1")
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(rows.len(), 2, "once as it starts, once with its title");
+    assert_eq!(rows[0]["input"], json!({}));
+    assert_eq!(rows[1]["input"]["title"], "Essay");
+    let text = events.iter().position(|(n, _)| n == "text").unwrap();
+    let started = events.iter().position(|(n, _)| n == "tool").unwrap();
+    assert!(started < text);
+}
+
+#[tokio::test]
+async fn a_file_cut_off_mid_writing_is_marked_as_not_made() {
+    let factory = scripted(vec![vec![vec![
+        ModelEvent::TextDelta {
+            text: "Ran out of room.".into(),
+        },
+        ModelEvent::ToolCallStarted {
+            id: "d2".into(),
+            name: "make_document".into(),
+        },
+        ModelEvent::Finished {
+            reason: StopReason::MaxTokens,
+        },
+    ]]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "Write an essay" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(
+        (done["id"].as_str(), done["ok"].as_bool()),
+        (Some("d2"), Some(false))
+    );
+    assert!(events.iter().any(|(n, _)| n == "done"));
+}
+
+#[tokio::test]
+async fn a_made_file_is_told_its_length_and_which_figures_nothing_read_holds() {
+    let (docgen, _) = fake_docgen();
+    let text = "Deposits grew 16,2% in September and 10,7% in January.";
+    let factory = scripted(vec![
+        vec![saying("Deposits grew 16.2% in September.")],
+        vec![
+            calling(
+                "d1",
+                "make_document",
+                json!({ "title": "Deposits", "blocks": [{ "type": "paragraph", "text": text }] }),
+            ),
+            calling(
+                "d2",
+                "make_document",
+                json!({ "title": "Deposits", "blocks": [{ "type": "paragraph", "text": "Loans grew 12,3%." }] }),
+            ),
+            saying("Made, with January left unchecked."),
+        ],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_docgen(docgen),
+    );
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    send(&app, "POST", &uri, Some(json!({ "content": "Deposits?" }))).await;
+    send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "Make it a document" })),
+    )
+    .await;
+
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let results: Vec<&String> = inputs
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(&results[0].output.content),
+            _ => None,
+        })
+        .collect();
+    let first = results[0];
+    assert!(
+        first.contains("about 10 words, roughly one page of text"),
+        "{first}"
+    );
+    assert!(
+        first.contains("in no earlier message of this chat: 10,7%."),
+        "{first}"
+    );
+    assert!(!first.contains("16,2%"), "{first}");
+    assert!(
+        results[1].contains("words") && !results[1].contains("Check before you answer"),
+        "a reply's file is questioned once: {}",
+        results[1]
+    );
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        trace.contains("figures in the file that nothing read holds: 10,7%"),
+        "{trace}"
+    );
+}
