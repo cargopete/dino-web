@@ -99,8 +99,12 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
     case "text":
     case "reasoning":
       return { ...turn, parts: appendText(turn.parts, ev.event, ev.data.text) };
-    case "tool":
-      return { ...turn, parts: [...turn.parts, { kind: "tool", ...ev.data, status: "running" }] };
+    case "tool": {
+      // A file's row arrives twice: empty when the model starts writing it, then with its title.
+      const known = turn.parts.some((p) => p.kind === "tool" && p.id === ev.data.id);
+      if (!known) return { ...turn, parts: [...turn.parts, { kind: "tool", ...ev.data, status: "running" }] };
+      return { ...turn, parts: turn.parts.map((p) => (p.kind === "tool" && p.id === ev.data.id ? { ...p, input: ev.data.input } : p)) };
+    }
     case "tool_done":
       return {
         ...turn,
