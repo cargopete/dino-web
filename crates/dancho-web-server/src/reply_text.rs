@@ -30,21 +30,37 @@ pub fn split_topic(text: &str) -> (String, Option<String>) {
     (text.trim_end().to_owned(), topic)
 }
 
-/// Takes the trailing `<suggestions>a | b</suggestions>` block off the reply.
+/// Takes every `<suggestions>a | b</suggestions>` block off the reply. Kimi
+/// sometimes writes one block per suggestion rather than one for all.
 pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
-    let Some(start) = text.rfind(OPEN) else {
-        return (text.to_owned(), Vec::new());
-    };
-    let inner = &text[start + OPEN.len()..];
-    let inner = inner.find(CLOSE).map_or(inner, |end| &inner[..end]);
-    let suggestions = inner
-        .split(['|', '\n'])
-        .map(|s| s.trim().trim_start_matches(['-', '*']).trim())
-        .filter(|s| !s.is_empty() && s.chars().count() <= MAX_SUGGESTION_CHARS)
-        .take(MAX_SUGGESTIONS)
-        .map(str::to_owned)
-        .collect();
-    (text[..start].trim_end().to_owned(), suggestions)
+    let mut kept = String::with_capacity(text.len());
+    let mut suggestions: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        kept.push_str(&rest[..start]);
+        let inner = &rest[start + OPEN.len()..];
+        // An unclosed block ends where the next one opens, or with the reply.
+        let (inner, after) = match (inner.find(CLOSE), inner.find(OPEN)) {
+            (Some(end), next) if next.is_none_or(|next| end < next) => {
+                (&inner[..end], &inner[end + CLOSE.len()..])
+            }
+            (_, Some(next)) => (&inner[..next], &inner[next..]),
+            (_, None) => (inner, ""),
+        };
+        for suggestion in inner
+            .split(['|', '\n'])
+            .map(|s| s.trim().trim_start_matches(['-', '*']).trim())
+            .filter(|s| !s.is_empty() && s.chars().count() <= MAX_SUGGESTION_CHARS)
+        {
+            if !suggestions.iter().any(|s| s == suggestion) {
+                suggestions.push(suggestion.to_owned());
+            }
+        }
+        rest = after;
+    }
+    kept.push_str(rest);
+    suggestions.truncate(MAX_SUGGESTIONS);
+    (kept.trim_end().to_owned(), suggestions)
 }
 
 /// Turns a bare `[3]` into `[3](url of source 3)`. Some models cite by number
@@ -286,6 +302,20 @@ mod tests {
         assert_eq!((text.as_str(), s.len()), ("No block here.", 0));
         // A block the model never closed still comes off.
         let (text, s) = split_suggestions("A.\n<suggestions>\n- one\n- two");
+        assert_eq!((text.as_str(), s), ("A.", vec!["one".into(), "two".into()]));
+    }
+
+    #[test]
+    fn one_block_per_suggestion_comes_off_whole() {
+        let (text, s) = split_suggestions(
+            "A.\n\n<suggestions>Аз съм майстор</suggestions>\n<suggestions>Продавам жилище</suggestions>\n<suggestions>Обясни с пример | Аз съм майстор</suggestions>",
+        );
+        assert_eq!(text, "A.");
+        assert_eq!(
+            s,
+            vec!["Аз съм майстор", "Продавам жилище", "Обясни с пример"]
+        );
+        let (text, s) = split_suggestions("A.\n<suggestions>one\n<suggestions>two</suggestions>");
         assert_eq!((text.as_str(), s), ("A.", vec!["one".into(), "two".into()]));
     }
 

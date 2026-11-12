@@ -41,7 +41,9 @@ impl Lang {
                  or your note says it. \
                  Give prices in euro only, Bulgaria's currency since 1 January 2026; convert any \
                  sum in leva, the person's budget too, to euro at the fixed rate \
-                 1 € = 1.95583 лв., without repeating it in leva. \
+                 1 € = 1.95583 лв., without repeating it in leva. A price a page shows in any \
+                 other currency, such as lei or pounds, is given as shown with the currency \
+                 named, never left out for that. \
                  Search in Bulgarian when the question is about Bulgaria or local matters, and in \
                  English when that would find better sources; either way, answer in Bulgarian."
             }

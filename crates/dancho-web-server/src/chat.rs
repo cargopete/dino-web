@@ -49,6 +49,9 @@ const KEEP_RECENT_RESULTS: usize = 0;
 const KEEP_RECENT_PHOTOS: usize = 2;
 const MAX_SEARCHES: usize = 6;
 const MAX_FETCHES: usize = 4;
+/// Reads of a link the person gave, and of its further pages, on top of those:
+/// a shop's four-page listing otherwise left none for the products on it.
+const MAX_GIVEN_FETCHES: usize = 4;
 /// Fare and hotel lookups, each one search of a small monthly allowance.
 const MAX_FARES: usize = 2;
 const MAX_PROJECT_SEARCHES: usize = 6;
@@ -141,6 +144,7 @@ struct Draft {
     images: Vec<ImageRef>,
     searches: usize,
     fetches: usize,
+    given_fetches: usize,
     fares: usize,
     project_searches: usize,
     project_reads: usize,
@@ -753,6 +757,7 @@ impl Engine {
             images: Vec::new(),
             searches: 0,
             fetches: 0,
+            given_fetches: 0,
             fares: 0,
             project_searches: 0,
             project_reads: 0,
@@ -1261,7 +1266,7 @@ impl Engine {
             let (mut done, extra) = settle(call, outcome, &mut draft.sources, lang);
             done.output
                 .content
-                .push_str(&budget_note(call, draft, last_round || out_of_time));
+                .push_str(&budget_note(call, draft, last_round, out_of_time));
             // Recorded before anything is sent, so a browser that leaves mid-round
             // does not take the record with it.
             draft.recorder.tool(ToolTrace {
@@ -1814,9 +1819,15 @@ fn model_input(
 
 /// What a tool result ends with: that the reply must answer now, or for a
 /// search or a read, how many of each are left.
-fn budget_note(call: &ToolCall, draft: &Draft, last: bool) -> String {
-    if last {
+fn budget_note(call: &ToolCall, draft: &Draft, last_round: bool, out_of_time: bool) -> String {
+    if last_round {
         "\n\n[No more tool calls are available for this reply. Answer now with what you have.]"
+            .into()
+    } else if out_of_time {
+        // Only looking things up has run out of time. Saying "no more tool calls"
+        // here once stopped a refused make_slides from being sent again.
+        "\n\n[No more searches or page reads are left for this reply. Answer now with what \
+         you have; a document, deck, spreadsheet or note can still be made or sent again.]"
             .into()
     } else if matches!(call.name.as_str(), tools::SEARCH | tools::FETCH) {
         format!(
@@ -1827,6 +1838,24 @@ fn budget_note(call: &ToolCall, draft: &Draft, last: bool) -> String {
     } else {
         String::new()
     }
+}
+
+/// Whether `url` is a link the person gave, or another page of it: the same
+/// site and path, whatever the query says.
+fn is_given_link(asked: &str, url: &str) -> bool {
+    let place = |raw: &str| {
+        let url = reqwest::Url::parse(raw).ok()?;
+        let host = url.host_str()?.trim_start_matches("www.").to_owned();
+        Some((host, url.path().trim_end_matches('/').to_owned()))
+    };
+    let Some(wanted) = place(url) else {
+        return false;
+    };
+    asked
+        .split_whitespace()
+        .filter(|word| word.starts_with("http://") || word.starts_with("https://"))
+        .filter_map(|word| place(word.trim_end_matches(['.', ',', ')', ';', '!', '?'])))
+        .any(|given| given == wanted)
 }
 
 fn looks_up(tool: &str) -> bool {
@@ -1852,7 +1881,8 @@ fn refusals(calls: &[ToolCall], draft: &mut Draft, late: bool) -> Vec<Option<&'s
             if dancho_model::holds_elided_marker(&call.arguments) {
                 return Some(
                     "an argument holds the placeholder left where an earlier call was shortened; \
-                     write every argument out in full and call again",
+                     nothing was made or changed. Write every argument out in full, in your own \
+                     words where the earlier text is gone, and call again",
                 );
             }
             let over = match call.name.as_str() {
@@ -1861,8 +1891,14 @@ fn refusals(calls: &[ToolCall], draft: &mut Draft, late: bool) -> Vec<Option<&'s
                     draft.searches > MAX_SEARCHES
                 }
                 tools::FETCH => {
-                    draft.fetches += 1;
-                    draft.fetches > MAX_FETCHES
+                    let url = call.arguments["url"].as_str().unwrap_or_default();
+                    if draft.given_fetches < MAX_GIVEN_FETCHES && is_given_link(&draft.asked, url) {
+                        draft.given_fetches += 1;
+                        false
+                    } else {
+                        draft.fetches += 1;
+                        draft.fetches > MAX_FETCHES
+                    }
                 }
                 tools::fares::FLIGHTS | tools::fares::HOTELS => {
                     draft.fares += 1;
@@ -2241,14 +2277,15 @@ fn system_prompt(
          gives a link. Do not search for things you can answer reliably from general knowledge, but a named \
          brand, product or shop is always searched before you say what it costs, where to buy \
          it or where it comes from, and never name a shop or site you did not see in the \
-         results. A further search must differ from the earlier ones in language, source or \
+         results. {SHOPS_RULE} A further search must differ from the earlier ones in language, source or \
          question, not only in the order of its words. \
          When the person reports that something you suggested did not work, such as an error \
          or a command not found, take it as evidence that your answer was wrong or out of \
          date: say so, search for the cause and the current way to do it, and do not offer \
          another guess from memory. \
          Make independent searches together in one step rather than one after another; a reply \
-         may search at most six times and read at most four pages, so choose them. When a search needs details the person has not given, \
+         may search at most six times and read at most four pages, so choose them; a link the \
+         person gave and its further pages are read on top of those, up to four. When a search needs details the person has not given, \
          such as dates, where they leave from or how many are going, search on a sensible \
          default (from where they live or else Sofia, the month they named, two adults, and \
          never fewer than they imply: \"we\" is at least two), say what you assumed, and ask \
@@ -2469,11 +2506,19 @@ const PRICES_RULE: &str = "Prices, dates, timetables and availability are always
      several products or places over a chat, keep the ones still in the running with their \
      key figures in one short list, and offer it as a spreadsheet.";
 
+const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the person's language before \
+     you say what it is: when the shops in the results sell something else under that word \
+     than you took it for, go by the shops, and when they show two things, ask which. \
+     Recommend what shops in the person's country sell, with the price there, before a \
+     maker's foreign site.";
+
 const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
      If you find a mistake in a document, deck or spreadsheet you just made, make it \
      again with the fix rather than describing the mistake. When new material arrives \
      for one made earlier in this chat, offer to add it: read it back with read_document \
-     and make it again with the addition.";
+     and make it again with the addition. When a document, deck, spreadsheet or picture you \
+     were asked to make or change was not made in this reply, say so first; never write as \
+     though the file holds what is only in this message.";
 
 const NO_DRAWING_RULE: &str = "\n\nYou cannot draw, make or edit pictures. Asked for one, say \
      so plainly, then offer what you can do: describe the result precisely, or find real photos \
@@ -2482,7 +2527,8 @@ const NO_DRAWING_RULE: &str = "\n\nYou cannot draw, make or edit pictures. Asked
 const DRAWING_RULE: &str = "\n\nYou can draw a picture with generate_image and change a photo \
      the person sent, or a picture drawn here, with edit_image. A picture is shown to them as \
      soon as it is made, so never link to it. Draw only when they ask for a picture; each \
-     person has a few a day.";
+     person has a few a day. When they ask how something would look, describe it and put \
+     a picture of it among the replies they can tap.";
 
 const MEMORY_RULE: &str = "When they tell you something lasting about themselves that would help \
      later (where they live, family, diet, interests, how they like answers; a town or region given \
