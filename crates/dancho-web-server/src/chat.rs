@@ -231,7 +231,7 @@ const READ_DOCUMENT: &str = "read_document";
 const ADD_TO_DOCUMENT: &str = "add_to_document";
 /// Files written in one reply, each about two minutes of the model's time: a
 /// long piece grows by a part per call, and past this the person is asked.
-const MAX_FILE_CALLS: usize = 3;
+const MAX_FILE_CALLS: usize = 5;
 const MAX_OUTLINE_BYTES: usize = 200_000;
 const MAX_BLOCKS: usize = 300;
 const MAX_SLIDES: usize = 40;
@@ -1395,7 +1395,8 @@ impl Engine {
             let more = if rounds_left > 0 && draft.written < MAX_FILE_CALLS {
                 "add the next part now with add_to_document"
             } else {
-                "add no more in this reply"
+                "add no more in this reply: answer now, say which parts are still to come, and \
+                 offer to write them when they reply, in the same document"
             };
             let _ = write!(
                 notes,

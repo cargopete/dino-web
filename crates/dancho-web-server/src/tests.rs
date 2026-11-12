@@ -4465,14 +4465,16 @@ async fn a_long_document_grows_a_part_at_a_time() {
                     "add_to_document",
                     json!({ "title": "Курсова работа", "blocks": part(3) }),
                 ),
-                saying("Three chapters so far."),
-            ],
-            vec![
                 calling("a4", "add_to_document", json!({ "blocks": part(4) })),
-                saying("Chapter 4 added."),
+                calling("a5", "add_to_document", json!({ "blocks": part(5) })),
+                saying("Five chapters so far."),
             ],
             vec![
-                calling("a5", "add_to_document", json!({ "blocks": part(5) })),
+                calling("a6", "add_to_document", json!({ "blocks": part(6) })),
+                saying("Chapter 6 added."),
+            ],
+            vec![
+                calling("a7", "add_to_document", json!({ "blocks": part(7) })),
                 saying("None."),
             ],
         ])),
@@ -4541,7 +4543,7 @@ async fn a_long_document_grows_a_part_at_a_time() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(specs.len(), 3);
+    assert_eq!(specs.len(), 5);
     assert!(specs[0].get("base").is_none());
     for later in &specs[1..] {
         let base = later["base"].as_str().unwrap();
@@ -4557,18 +4559,18 @@ async fn a_long_document_grows_a_part_at_a_time() {
     );
     // The fake reader gives six words, whatever the file.
     assert!(result("a2").contains("about 6 words"), "{}", result("a2"));
-    assert!(result("m1").contains("add the next part now"));
+    assert!(result("a4").contains("add the next part now"));
     assert!(
-        result("a3").contains("add no more in this reply"),
-        "three files in a reply is the most: {}",
-        result("a3")
+        result("a5").contains("add no more in this reply: answer now"),
+        "five files in a reply is the most: {}",
+        result("a5")
     );
 
     // A later reply adds to what the chat already holds.
     let events = ask(chat, "go on").await;
     let added = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
     assert_eq!(added["ok"], true, "{added}");
-    assert!(result("a4").contains("add the next part now"));
+    assert!(result("a6").contains("add the next part now"));
 
     // Nothing to add to in a fresh chat.
     let events = ask(new_chat().await, "go on").await;
