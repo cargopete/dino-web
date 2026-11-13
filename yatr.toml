@@ -1,0 +1,115 @@
+# yatr - https://github.com/cargopete/yatr
+#
+# CI calls these tasks by name, so `yatr ci` locally is the same gate.
+# dancho-sensitive is its own workspace on its own toolchain (see its
+# rust-toolchain.toml), hence the separate sensitive-* tasks with a cwd.
+
+[env]
+CARGO_TERM_COLOR = "always"
+
+[settings]
+cache = true
+
+[tasks.fmt]
+desc = "Format both workspaces"
+run = ["cargo fmt --all", "cargo fmt --all --manifest-path crates/dancho-sensitive/Cargo.toml"]
+no_cache = true
+
+[tasks.fmt-check]
+desc = "Fail if the server workspace is unformatted (CI: server)"
+run = ["cargo fmt --check"]
+sources = ["crates/dancho-web-server/**/*.rs"]
+
+[tasks.lint]
+desc = "Clippy with warnings denied (CI: server)"
+run = ["cargo clippy --all-targets --locked -- -D warnings"]
+sources = ["crates/dancho-web-server/**", "Cargo.toml", "Cargo.lock", "clippy.toml", "VERSION"]
+
+[tasks.test]
+desc = "Server tests (CI: server)"
+run = ["cargo test --locked"]
+sources = ["crates/dancho-web-server/**", "Cargo.toml", "Cargo.lock", "VERSION"]
+watch = ["crates/dancho-web-server/**/*.rs"]
+
+[tasks.py-compile]
+desc = "Byte-compile the deploy and replay scripts (CI: server)"
+run = ["python3 -m py_compile deploy/*.py scripts/replay/*.py"]
+shell = true
+sources = ["deploy/*.py", "scripts/replay/*.py"]
+
+[tasks.sensitive-fmt-check]
+desc = "dancho-sensitive: rustfmt (CI: sensitive)"
+cwd = "crates/dancho-sensitive"
+run = ["cargo fmt --check"]
+sources = ["src/**/*.rs"]
+
+[tasks.sensitive-lint]
+desc = "dancho-sensitive: clippy (CI: sensitive)"
+cwd = "crates/dancho-sensitive"
+run = ["cargo clippy --all-targets --locked -- -D warnings"]
+sources = ["src/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]
+
+[tasks.sensitive-test]
+desc = "dancho-sensitive: tests (CI: sensitive)"
+cwd = "crates/dancho-sensitive"
+run = ["cargo test --locked"]
+sources = ["src/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]
+
+[tasks.wasm]
+desc = "Rebuild the committed sensitive-chat wasm (needs wasm-bindgen, wasm-opt)"
+run = ["sh web/scripts/build-sensitive.sh"]
+sources = ["crates/dancho-sensitive/src/**", "crates/dancho-sensitive/Cargo.*", "web/scripts/build-sensitive.sh"]
+outputs = ["web/src/wasm"]
+
+[tasks.web-install]
+desc = "npm ci"
+cwd = "web"
+run = ["npm ci"]
+no_cache = true
+
+[tasks.web-lint]
+desc = "ESLint (CI: web)"
+cwd = "web"
+depends = ["web-install"]
+run = ["npm run lint"]
+sources = ["src/**", "eslint.config.mjs", "package-lock.json", "tsconfig.json"]
+
+[tasks.web-build]
+desc = "Next.js production build (CI: web)"
+cwd = "web"
+depends = ["web-install"]
+run = ["npm run build"]
+sources = ["src/**", "public/**", "next.config.ts", "package-lock.json", "tsconfig.json"]
+
+[tasks.server-ci]
+desc = "What the CI server job runs"
+depends = ["fmt-check", "lint", "test", "py-compile"]
+run = []
+
+[tasks.sensitive-ci]
+desc = "What the CI sensitive job runs"
+depends = ["sensitive-fmt-check", "sensitive-lint", "sensitive-test"]
+run = []
+
+[tasks.web-ci]
+desc = "What the CI web job runs"
+depends = ["web-lint", "web-build"]
+run = []
+
+[tasks.ci]
+desc = "Every CI job"
+depends = ["server-ci", "sensitive-ci", "web-ci"]
+run = []
+
+[tasks.dev]
+desc = "API on 127.0.0.1:8787, as one local user with no sign-in"
+run = ["cargo run"]
+env = { DANCHO_WEB_DEV_AUTH = "1" }
+foreground = true
+
+[tasks.web-dev]
+desc = "UI on http://localhost:3000"
+cwd = "web"
+depends = ["web-install"]
+run = ["npm run dev"]
+foreground = true
