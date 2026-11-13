@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { IconClose } from "./Icons";
 
 // Bump when there is something new to announce; each device shows it once.
-const ANNOUNCEMENT = "2026-11-10";
+const ANNOUNCEMENT = "2026-11-13";
 const KEY = "dancho.news-seen";
 
 const copy = {
@@ -13,10 +13,10 @@ const copy = {
     title: "New in dancho",
     lead: "A few things it can do now:",
     items: [
-      ["Pictures", "Ask it to draw something, or send a photo and ask for a change, like a different sofa colour. Ten a day."],
-      ["Flights and hotels", "Real prices for your dates, in euro, with a link to the offer."],
-      ["Voice", "Tap the microphone and talk. It now works in every browser and keeps up with long dictation."],
-      ["PDFs", "Send a link to a PDF and dancho reads it."],
+      ["Long documents", "Ask for coursework or a long story and it writes the document a chapter at a time, adding to the same file."],
+      ["Pictures of products", "When it recommends something from a shop, you see the product's photo under the answer."],
+      ["Food diary", "Tell it what you ate and it keeps the day, with calories and macros, to look back on."],
+      ["A fresh chat", "Come back after a few hours and a new chat is waiting, so a new question does not land in an old one."],
     ],
     go: "Try it",
   },
@@ -24,10 +24,10 @@ const copy = {
     title: "Ново в dancho",
     lead: "Няколко неща, които вече може:",
     items: [
-      ["Картинки", "Помоли го да нарисува нещо или изпрати снимка и поискай промяна, например друг цвят на дивана. До десет на ден."],
-      ["Полети и хотели", "Истински цени за твоите дати, в евро, с линк към офертата."],
-      ["Глас", "Натисни микрофона и говори. Вече работи във всеки браузър и се справя с дълго диктуване."],
-      ["PDF", "Изпрати линк към PDF и dancho ще го прочете."],
+      ["Дълги документи", "Поискай курсова работа или дълъг разказ и ще пише документа глава по глава, в един и същи файл."],
+      ["Снимки на продуктите", "Когато препоръча нещо от магазин, под отговора се вижда снимката му."],
+      ["Хранителен дневник", "Кажи какво си яла или ял и ще запази деня с калориите и макросите, за да ги видиш после."],
+      ["Нов разговор", "Като се върнеш след няколко часа, те чака нов разговор, за да не попадне новият въпрос в стар."],
     ],
     go: "Пробвай",
   },

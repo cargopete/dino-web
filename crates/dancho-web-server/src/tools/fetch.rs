@@ -21,23 +21,29 @@ use super::readable;
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD: usize = 2 * 1024 * 1024;
-/// A cut PDF cannot be read at all, so it gets more room than a page.
-const MAX_PDF: usize = 20 * 1024 * 1024;
+/// A cut PDF or spreadsheet cannot be read at all, so it gets more room than a page.
+const MAX_FILE: usize = 20 * 1024 * 1024;
 /// A page with less readable text than this was not really read: a shell that
 /// a script fills in. parliament.bg gave 52 characters and was cited for the
 /// Constitution.
 const MIN_PAGE: usize = 200;
 
-/// What a fetch brought back: a page's text, or a PDF still to be read.
+/// What a fetch brought back: a page's text, or a PDF or spreadsheet still to be read.
 pub enum Fetched {
     Page(Page),
-    Pdf { url: String, bytes: Vec<u8> },
+    File {
+        url: String,
+        bytes: Vec<u8>,
+        media_type: &'static str,
+    },
 }
 
 pub struct Page {
     pub url: String,
     pub title: Option<String>,
     pub text: String,
+    /// Its `og:image`, made absolute, when it is a web address.
+    pub image: Option<String>,
 }
 
 /// Hosts that answer an automated reader with 401 or 403 whatever it sends, so
@@ -117,14 +123,15 @@ pub async fn fetch(raw: &str) -> Result<Fetched, String> {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("text/html")
             .to_ascii_lowercase();
-        if content_type.split(';').next().unwrap_or_default().trim() == "application/pdf" {
-            let (bytes, cut) = read_capped(response, MAX_PDF).await?;
+        if let Some(media_type) = file_kind(&url, &content_type) {
+            let (bytes, cut) = read_capped(response, MAX_FILE).await?;
             if cut {
-                return Err("the PDF is over 20 MB, too large to read".into());
+                return Err("the file is over 20 MB, too large to read".into());
             }
-            return Ok(Fetched::Pdf {
+            return Ok(Fetched::File {
                 url: url.to_string(),
                 bytes,
+                media_type,
             });
         }
         let (body, _) = read_capped(response, MAX_DOWNLOAD).await?;
@@ -176,6 +183,7 @@ async fn read_capped(response: reqwest::Response, limit: usize) -> Result<(Vec<u
 
 fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
     let kind = content_type.split(';').next().unwrap_or_default().trim();
+    let mut image = None;
     let (title, text) = match kind {
         "text/html" | "application/xhtml+xml" => {
             let html = decode(content_type, body);
@@ -193,6 +201,7 @@ fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
                      page for what it did not show.{gave}"
                 ));
             }
+            image = html_image(&html, url);
             (html_title(&html), text)
         }
         _ if kind.starts_with("text/") || kind.ends_with("json") || kind.ends_with("xml") => {
@@ -204,7 +213,28 @@ fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
         url: url.to_string(),
         title,
         text: readable::cap(text),
+        image,
     })
+}
+
+/// A PDF or spreadsheet, by its type or else by its name: bnb.bg serves its
+/// .xlsx series as text/plain.
+fn file_kind(url: &Url, content_type: &str) -> Option<&'static str> {
+    use crate::docs::{ODS, XLS, XLSX};
+    let kind = content_type.split(';').next().unwrap_or_default().trim();
+    let named = url
+        .path()
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match (kind, named.as_str()) {
+        ("application/pdf", _) | (_, "pdf") => Some("application/pdf"),
+        (XLSX, _) | (_, "xlsx") => Some(XLSX),
+        (XLS, _) | (_, "xls") => Some(XLS),
+        (ODS, _) | (_, "ods") => Some(ODS),
+        _ => None,
+    }
 }
 
 /// The body as text, in the encoding the server or the page names. Older
@@ -247,6 +277,73 @@ fn html_title(html: &str) -> Option<String> {
         .collect::<Vec<_>>()
         .join(" ");
     (!title.is_empty()).then_some(title)
+}
+
+/// The picture the page names for sharing, which on a shop's product page is the
+/// product. Only an `http(s)` address is kept, never a `data:` or `javascript:` one.
+fn html_image(html: &str, base: &Url) -> Option<String> {
+    let mut end = html.len().min(64 * 1024);
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &html[..end];
+    let lower = head.to_ascii_lowercase();
+    let wanted = [
+        "og:image",
+        "og:image:url",
+        "og:image:secure_url",
+        "twitter:image",
+    ];
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("<meta") {
+        let start = from + at;
+        let close = start + lower[start..].find('>')?;
+        let tag = &head[start..close];
+        from = close;
+        let names =
+            ["property", "name"].map(|key| attribute(tag, key).map(str::to_ascii_lowercase));
+        if !names.iter().flatten().any(|n| wanted.contains(&n.as_str())) {
+            continue;
+        }
+        let Some(content) = attribute(tag, "content") else {
+            continue;
+        };
+        let decoded = content.replace("&amp;", "&");
+        let Ok(url) = base.join(decoded.trim()) else {
+            continue;
+        };
+        if matches!(url.scheme(), "http" | "https") {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+/// One attribute's value in a tag, quoted either way, its name in any case.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(name) {
+        let start = from + at;
+        from = start + name.len();
+        let before = lower[..start].chars().next_back();
+        if !before.is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let rest = lower[from..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let value_at = tag.len() - rest.trim_start().len();
+        let quote = tag[value_at..].chars().next()?;
+        if quote == '"' || quote == '\'' {
+            let body = &tag[value_at + 1..];
+            return body.find(quote).map(|end| &body[..end]);
+        }
+        let body = &tag[value_at..];
+        return Some(body.split_whitespace().next().unwrap_or_default());
+    }
+    None
 }
 
 fn is_public(ip: IpAddr) -> bool {
@@ -293,6 +390,49 @@ fn is_nat64(ip: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_known_by_type_or_by_name() {
+        let at = |path: &str| Url::parse(&format!("https://www.bnb.bg{path}")).unwrap();
+        let xlsx = at("/bnb_download/dep_q_dyn_type_eur_bg.xlsx");
+        assert_eq!(file_kind(&xlsx, "text/plain"), Some(crate::docs::XLSX));
+        assert_eq!(
+            file_kind(&at("/a"), "application/pdf; qs=0.1"),
+            Some("application/pdf")
+        );
+        assert_eq!(
+            file_kind(&at("/report.PDF"), "application/octet-stream"),
+            Some("application/pdf")
+        );
+        assert_eq!(file_kind(&at("/index.htm"), "text/html"), None);
+    }
+
+    #[test]
+    fn a_page_names_its_picture() {
+        let base = Url::parse("https://shop.example/bg/sofa-riga").unwrap();
+        let page = |head: &str| {
+            html_image(
+                &format!("<html><head>{head}</head><body></body></html>"),
+                &base,
+            )
+        };
+        assert_eq!(
+            page(r#"<meta property="og:image" content="/img/riga.jpg?w=800&amp;h=600">"#)
+                .as_deref(),
+            Some("https://shop.example/img/riga.jpg?w=800&h=600")
+        );
+        assert_eq!(
+            page("<META CONTENT='https://cdn.example/a.png' NAME='twitter:image'>").as_deref(),
+            Some("https://cdn.example/a.png")
+        );
+        assert_eq!(
+            page(
+                r#"<meta property="og:title" content="Riga"><meta property="og:image" content="javascript:alert(1)">"#
+            ),
+            None
+        );
+        assert_eq!(page(r#"<meta name="description" content="x.jpg">"#), None);
+    }
 
     #[test]
     fn private_and_special_addresses_are_not_public() {

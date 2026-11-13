@@ -40,6 +40,10 @@ function whenVisible(): Promise<void> {
   });
 }
 
+// The installed page stays open for days on a phone, so a question asked after
+// this long away would otherwise land in whatever chat was last on screen.
+const IDLE_MS = 6 * 60 * 60 * 1000;
+
 // A chat's open streams, oldest first: the reply being written, then any
 // questions sent while it was.
 type Streams = Map<string, AbortController[]>;
@@ -258,6 +262,21 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     window.addEventListener("pagehide", onHide);
     return () => window.removeEventListener("pagehide", onHide);
   }, []);
+
+  const latest = useRef({ chats, streaming });
+  latest.current = { chats, streaming };
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState !== "visible") return;
+      const id = active.current;
+      // A ghost or sensitive chat is deleted once left, so it is never left for the person.
+      if (!id || isGhost(id) || latest.current.streaming[id]) return;
+      const chat = latest.current.chats.find((c) => c.id === id);
+      if (chat && Date.now() - Date.parse(chat.updated_at) > IDLE_MS) select(null);
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, [select]);
 
   useEffect(() => {
     api.listChats().then(setChats, (e: Error) => setListError({ kind: "load", detail: e.message }));

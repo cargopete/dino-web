@@ -4393,6 +4393,14 @@ async fn a_made_file_is_told_its_length_and_which_figures_nothing_read_holds() {
             ),
             saying("Made, with January left unchecked."),
         ],
+        vec![
+            calling(
+                "d3",
+                "make_document",
+                json!({ "title": "Deposits", "blocks": [{ "type": "paragraph", "text": text }] }),
+            ),
+            saying("Made; the 10,7% for January is from memory."),
+        ],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -4443,5 +4451,170 @@ async fn a_made_file_is_told_its_length_and_which_figures_nothing_read_holds() {
     assert!(
         trace.contains("figures in the file that nothing read holds: 10,7%"),
         "{trace}"
+    );
+    // The reply never named the figure, so the server does.
+    let replies: Vec<String> = sqlx::query_scalar(
+        "SELECT content FROM messages WHERE chat_id = ? AND role = 'assistant' ORDER BY seq",
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        replies[1].ends_with(
+            "unchecked.\n\nThese figures in the file are not in the sources I read: 10,7%. Some \
+             may be worked out from them, others from memory, so check them before you hand it in."
+        ),
+        "{}",
+        replies[1]
+    );
+
+    // A reply that says so itself is left as it is.
+    send(&app, "POST", &uri, Some(json!({ "content": "Again" }))).await;
+    let last: String = sqlx::query_scalar(
+        "SELECT content FROM messages WHERE chat_id = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(last, "Made; the 10,7% for January is from memory.");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_long_document_grows_a_part_at_a_time() {
+    let (docgen, seen) = fake_docgen();
+    let part = |n: u32| json!([{ "type": "heading", "text": format!("Глава {n}") }]);
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([
+            vec![
+                calling(
+                    "m1",
+                    "make_document",
+                    json!({ "title": "Курсова работа", "blocks": part(1) }),
+                ),
+                calling("a2", "add_to_document", json!({ "blocks": part(2) })),
+                calling(
+                    "a3",
+                    "add_to_document",
+                    json!({ "title": "Курсова работа", "blocks": part(3) }),
+                ),
+                calling("a4", "add_to_document", json!({ "blocks": part(4) })),
+                calling("a5", "add_to_document", json!({ "blocks": part(5) })),
+                saying("Five chapters so far."),
+            ],
+            vec![
+                calling("a6", "add_to_document", json!({ "blocks": part(6) })),
+                saying("Chapter 6 added."),
+            ],
+            vec![
+                calling("a7", "add_to_document", json!({ "blocks": part(7) })),
+                saying("None."),
+            ],
+        ])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir.clone(), pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_docgen(docgen)
+            .with_extractor(fake_extractor()),
+    );
+    let new_chat = || async {
+        let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+        serde_json::from_str::<Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let ask = |chat: String, content: &'static str| {
+        let app = app.clone();
+        async move {
+            let (_, _, body) = call(
+                &app,
+                "POST",
+                &format!("/api/chats/{chat}/messages"),
+                None,
+                Some(json!({ "content": content })),
+            )
+            .await;
+            sse_events(&body)
+        }
+    };
+    let result = |id: &str| {
+        factory
+            .inputs
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|input| match input {
+                TurnInput::ToolResults { results, .. } => results
+                    .iter()
+                    .find(|r| r.call_id == id)
+                    .map(|r| r.output.content.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+
+    let chat = new_chat().await;
+    let events = ask(chat.clone(), "write the coursework").await;
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    // Each part makes a new file; the reply keeps only the latest.
+    let files = done["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0]["name"], "Курсова работа.docx");
+    let specs: Vec<Value> = std::fs::read_to_string(&seen)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(specs.len(), 5);
+    assert!(specs[0].get("base").is_none());
+    for later in &specs[1..] {
+        let base = later["base"].as_str().unwrap();
+        assert!(
+            base.starts_with(&dir.to_string_lossy().into_owned()),
+            "{base}"
+        );
+        assert_eq!(later["kind"], "docx");
+    }
+    assert_ne!(
+        specs[1]["base"], specs[2]["base"],
+        "each part builds on the last"
+    );
+    // The fake reader gives six words, whatever the file.
+    assert!(result("a2").contains("about 6 words"), "{}", result("a2"));
+    assert!(result("a4").contains("add the next part now"));
+    assert!(
+        result("a5").contains("add no more in this reply: answer now"),
+        "five files in a reply is the most: {}",
+        result("a5")
+    );
+
+    // A later reply adds to what the chat already holds.
+    let events = ask(chat, "go on").await;
+    let added = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(added["ok"], true, "{added}");
+    assert!(result("a6").contains("add the next part now"));
+
+    // Nothing to add to in a fresh chat.
+    let events = ask(new_chat().await, "go on").await;
+    let refused = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["summary"]
+            .as_str()
+            .unwrap()
+            .contains("no Word document has been made in this chat")
     );
 }

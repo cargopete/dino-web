@@ -33,7 +33,8 @@ def docx(spec, out):
     from docx import Document
     from docx.shared import Pt, RGBColor, Mm
 
-    doc = Document()
+    # With a base, the blocks go after what that document already holds, and its styles stand.
+    doc = Document(spec["base"]) if spec.get("base") else Document()
     for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3", "List Bullet", "List Number"):
         style = doc.styles[name]
         style.font.name = FONT
@@ -51,7 +52,7 @@ def docx(spec, out):
             run.bold, run.italic = bold, italic
         return p
 
-    if spec.get("title"):
+    if spec.get("title") and not spec.get("base"):
         doc.add_heading(spec["title"], level=0)
     for block in spec.get("blocks", []):
         kind = block.get("type")

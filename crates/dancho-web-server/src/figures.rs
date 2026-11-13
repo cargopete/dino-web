@@ -9,6 +9,9 @@ use serde_json::Value;
 
 const MAX_LISTED: usize = 10;
 
+/// How the trace note on such a file begins; the daily report counts them by it.
+pub const UNCHECKED: &str = "figures in the file that nothing read holds";
+
 /// Each number as written, and whether a percent sign follows it.
 fn numbers(text: &str) -> Vec<(&str, bool)> {
     let bytes = text.as_bytes();
