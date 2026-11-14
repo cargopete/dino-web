@@ -78,6 +78,27 @@ impl SessionFactory for Sessions {
         system_prompt: String,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
+        self.open(model, system_prompt, tools, false)
+    }
+
+    fn create_for_call(
+        &self,
+        model: &str,
+        system_prompt: String,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        self.open(model, system_prompt, tools, true)
+    }
+}
+
+impl Sessions {
+    fn open(
+        &self,
+        model: &str,
+        system_prompt: String,
+        tools: Vec<ToolDefinition>,
+        quick: bool,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
         let profile = models::profile(model)
             .ok_or_else(|| ModelError::Configuration(format!("unknown model {model}")))?;
         if profile.provider == ProviderKind::Anthropic {
@@ -89,8 +110,8 @@ impl SessionFactory for Sessions {
             config.system_prompt = system_prompt;
             config.tools = tools;
             // Chat rarely repays more; every level up costs real money here.
-            // Light is meant to be quick.
-            config.effort = if model == "claude-haiku-5.5" {
+            // Light and calls are meant to be quick.
+            config.effort = if quick || model == "claude-haiku-5.5" {
                 ReasoningEffort::Low
             } else {
                 ReasoningEffort::Medium
@@ -331,7 +352,9 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
 
 fn with_voice(engine: Engine, config: &Config) -> Engine {
     if let Some(key) = config.elevenlabs_api_key.clone() {
-        engine.with_voice(voice::Transcriber::new(key))
+        engine
+            .with_voice(voice::Transcriber::new(key.clone()))
+            .with_speaker(voice::Speaker::new(key, config.elevenlabs_voice.clone()))
     } else {
         tracing::warn!("ELEVENLABS_API_KEY is not set: voice is the browser's own");
         engine

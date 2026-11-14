@@ -84,9 +84,20 @@ struct Factory {
     tools_offered: Mutex<Vec<String>>,
     prompt: Mutex<String>,
     models: Mutex<Vec<String>>,
+    for_calls: AtomicUsize,
 }
 
 impl SessionFactory for Factory {
+    fn create_for_call(
+        &self,
+        model: &str,
+        system_prompt: String,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        self.for_calls.fetch_add(1, Ordering::SeqCst);
+        self.create(model, system_prompt, tools)
+    }
+
     fn create(
         &self,
         model: &str,
@@ -221,6 +232,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
@@ -343,6 +355,7 @@ async fn bad_requests_are_refused_before_the_model_runs() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
@@ -420,6 +433,7 @@ async fn bulgarian_reaches_the_prompt_the_search_and_the_summaries() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
@@ -556,6 +570,7 @@ async fn accounts_sessions_limits_and_isolation() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let auth = crate::config::Auth::Password(crate::config::Password {
         app_url: "https://dancho.example".into(),
@@ -823,6 +838,7 @@ async fn a_sign_up_code_gates_new_accounts() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let auth = crate::config::Auth::Password(crate::config::Password {
         app_url: "https://dancho.example".into(),
@@ -919,6 +935,7 @@ async fn traces_feedback_admin_and_deleting_an_account() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let auth = crate::config::Auth::Password(crate::config::Password {
         app_url: "https://dancho.example".into(),
@@ -1152,6 +1169,7 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let auth = crate::config::Auth::Password(crate::config::Password {
         app_url: "https://dancho.example".into(),
@@ -1468,6 +1486,7 @@ async fn models_photos_and_old_drawings() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -1635,6 +1654,7 @@ async fn a_reply_finishes_and_is_saved_after_the_browser_leaves() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool, Tools::new(None), factory));
@@ -1796,6 +1816,7 @@ async fn sonnet_answers_when_qwen_cannot() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
@@ -1891,6 +1912,7 @@ async fn sonnet_answers_when_kimi_cannot() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), factory.clone())
@@ -1968,6 +1990,7 @@ async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let deaf = Arc::new(Deaf(factory.clone(), AtomicUsize::new(0)));
@@ -2030,6 +2053,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), factory)
@@ -2133,6 +2157,7 @@ async fn documents_and_slides() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -2301,6 +2326,7 @@ async fn documents_read_back_in_their_own_chat() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -2421,6 +2447,7 @@ async fn documents_in() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -2531,6 +2558,7 @@ async fn memory_is_kept_edited_and_read() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
@@ -2624,6 +2652,7 @@ fn scripted(scripts: Vec<Script>) -> Arc<Factory> {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     })
 }
 
@@ -3165,6 +3194,7 @@ async fn health_names_the_release_and_commit() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let app = api::router(Engine::new(pool, Tools::new(None), factory));
     let (_, _, body) = call(&app, "GET", "/api/health", None, None).await;
@@ -3529,6 +3559,7 @@ async fn projects_share_instructions_and_files() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -3974,6 +4005,7 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let auth = crate::config::Auth::Password(crate::config::Password {
         app_url: "https://dancho.example".into(),
@@ -4307,9 +4339,9 @@ async fn dictation_is_transcribed_when_voice_is_set_up() {
     let without = api::router(Engine::new(pool, Tools::new(None), factory));
 
     let (_, body) = send(&with, "GET", "/api/voice", None).await;
-    assert_eq!(body, r#"{"available":true}"#);
+    assert_eq!(body, r#"{"available":true,"call":false}"#);
     let (_, body) = send(&without, "GET", "/api/voice", None).await;
-    assert_eq!(body, r#"{"available":false}"#);
+    assert_eq!(body, r#"{"available":false,"call":false}"#);
 
     let post = |app: &Router, media_type: &'static str| {
         let request = Request::builder()
@@ -4696,6 +4728,7 @@ async fn a_long_document_grows_a_part_at_a_time() {
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
         models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -5334,4 +5367,165 @@ async fn what_was_said_before_the_search_index_existed_is_found() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+async fn fake_speech() -> String {
+    use axum::extract::Path;
+    use axum::extract::Query;
+    use axum::response::IntoResponse;
+    let app = Router::new().route(
+        "/tts/{voice}/stream",
+        axum::routing::post(
+            |Path(voice): Path<String>,
+             Query(query): Query<std::collections::HashMap<String, String>>,
+             headers: axum::http::HeaderMap,
+             axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(voice, "george");
+                assert_eq!(query["output_format"], "mp3_44100_64");
+                assert_eq!(headers["xi-api-key"], "eleven-key");
+                assert_eq!(body["model_id"], "eleven_flash_v2_5");
+                assert_eq!(body["language_code"], "bg");
+                if body["text"] == "откажи" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({ "detail": { "message": "bad key" } })),
+                    )
+                        .into_response();
+                }
+                format!("mp3:{}", body["text"].as_str().unwrap()).into_response()
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/tts")
+}
+
+fn speaker(endpoint: String) -> crate::voice::Speaker {
+    crate::voice::Speaker::with_endpoint(endpoint, "eleven-key".into(), "george".into())
+}
+
+fn transcriber() -> crate::voice::Transcriber {
+    crate::voice::Transcriber::with_endpoint("http://127.0.0.1:9/stt".into(), "eleven-key".into())
+}
+
+#[tokio::test]
+async fn a_sentence_is_spoken_through_elevenlabs() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), scripted(Vec::new()))
+        .with_speaker(speaker(fake_speech().await));
+    let app = api::router(engine);
+    let speak = |text: &str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/speak")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "text": text, "lang": "bg" }).to_string(),
+            ))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+
+    let response = speak("  Добър ден.  ").await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "audio/mpeg");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], "mp3:Добър ден.".as_bytes());
+
+    assert_eq!(
+        speak("   ").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let long = "я".repeat(crate::voice::MAX_SPEECH_CHARS + 1);
+    assert_eq!(
+        speak(&long).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        speak("откажи").await.unwrap().status(),
+        StatusCode::BAD_GATEWAY
+    );
+
+    let pool = db::open(&temp_db()).await.unwrap();
+    let without = api::router(Engine::new(pool, Tools::new(None), scripted(Vec::new())));
+    let (status, _) = send(
+        &without,
+        "POST",
+        "/api/speak",
+        Some(json!({ "text": "Ало" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_call_is_answered_by_sonnet_quickly_and_in_a_spoken_register() {
+    let factory = scripted(vec![vec![saying("Утре в Пловдив ще е слънчево.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_claude(true)
+        .with_voice(transcriber())
+        .with_speaker(speaker("http://127.0.0.1:9/tts".into()));
+    let app = api::router(engine);
+    let (_, body) = send(&app, "GET", "/api/voice", None).await;
+    assert_eq!(body, r#"{"available":true,"call":true}"#);
+
+    let chat = new_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    let body =
+        json!({ "content": "Какво е времето утре?", "model": "claude-haiku-5.5", "call": true });
+    let (status, stream) = send(&app, "POST", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{stream}");
+    assert!(stream.contains("слънчево"), "{stream}");
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::CALL]);
+    assert_eq!(factory.for_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("This is a voice call")
+    );
+
+    // Without Claude there is no one to answer the call.
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), scripted(Vec::new()))
+        .with_voice(transcriber())
+        .with_speaker(speaker("http://127.0.0.1:9/tts".into()));
+    let app = api::router(engine);
+    let chat = new_chat(&app).await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Ало?", "call": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("call_unavailable"), "{body}");
+}
+
+#[tokio::test]
+async fn a_typed_message_is_not_in_the_call_register() {
+    let factory = scripted(vec![vec![saying("Hello.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let chat = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Hi" })),
+    )
+    .await;
+    assert!(
+        !factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("This is a voice call")
+    );
+    assert_eq!(factory.for_calls.load(Ordering::SeqCst), 0);
 }

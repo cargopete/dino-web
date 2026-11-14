@@ -5,12 +5,14 @@ import { ApiError, api, followReply, sendMessage } from "./api";
 import { useI18n } from "./i18n";
 import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from "./sensitive";
 import { applyEvent, foldIn, fromMessage, settle, withInterruption, type Turn } from "./thread";
-import type { ChatSummary, FileRef, ImageRef } from "./types";
+import type { ChatSummary, FileRef, ImageRef, StreamEvent } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
 export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split"; detail: string };
 // `local` are files a sensitive chat reads in the browser instead of uploading.
-export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[] };
+// A call hears the reply as it streams; `restart` means it is being followed again from the start.
+export type Listener = { event: (ev: StreamEvent) => void; restart: () => void };
+export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener };
 // A sensitive chat is a ghost chat whose private details are masked in the tab.
 export type Mode = "kept" | "ghost" | "sensitive";
 
@@ -117,7 +119,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   // connection (a locked phone, Safari in the background) only means
   // following it again once the page is back.
   const follow = useCallback(
-    async (chatId: string, replyKey: string, ctl: AbortController) => {
+    async (chatId: string, replyKey: string, ctl: AbortController, listen?: Listener) => {
       for (let attempt = 0; attempt < 40 && !ctl.signal.aborted; attempt++) {
         await whenVisible();
         let fresh = true;
@@ -126,8 +128,10 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
           for await (const ev of followReply(chatId, ctl.signal)) {
             if (fresh) {
               fresh = false;
+              listen?.restart();
               patchTurn(chatId, replyKey, (t) => ({ ...t, parts: [], sources: [], error: undefined, streaming: true }));
             }
+            listen?.event(ev);
             if (ev.event === "user") continue;
             if (ev.event === "memory") onMemory?.(ev.data.memory);
             if (ev.event === "title") touch(chatId, { title: ev.data.title });
@@ -293,7 +297,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   }, [route]);
 
   const send = useCallback(
-    async (content: string, { model, images = [], files = [], local = [] }: SendExtras = {}) => {
+    async (content: string, { model, images = [], files = [], local = [], call, listen }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
         try {
@@ -366,8 +370,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       setStreaming((s) => ({ ...s, [chatId]: true }));
       try {
         const outgoing = masker
-          ? { content: sent, model, sensitive: true, texts }
-          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id) };
+          ? { content: sent, model, sensitive: true, texts, call }
+          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id), call };
         let finished = false;
         let asked = false;
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
@@ -381,6 +385,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
             continue;
           }
           start();
+          listen?.event(ev);
           if (ev.event === "done" || ev.event === "error") finished = true;
           if (ev.event === "user") {
             // Any after the first are questions this reply took in; their own streams place them.
@@ -403,7 +408,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         }
         if (!finished && !started) throw new Error("the connection dropped while the question waited");
         // The stream ended without the reply finishing: follow it where it went on.
-        if (!finished) await follow(chatId, replyKey, ctl);
+        if (!finished) await follow(chatId, replyKey, ctl, listen);
       } catch (e) {
         const aborted = ctl.signal.aborted;
         // The question reached the server before the connection went, so the
@@ -414,7 +419,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
           return;
         }
         if (!aborted && !(e instanceof ApiError)) {
-          await follow(chatId, replyKey, ctl);
+          await follow(chatId, replyKey, ctl, listen);
           if (ctl.signal.aborted) patchTurn(chatId, replyKey, (t) => ({ ...settle(t), stopped: true }));
           return;
         }
@@ -423,6 +428,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         const consent = e instanceof ApiError && e.code === "consent_required";
         const known = e instanceof ApiError && e.code ? strings.sendErrors[e.code] : undefined;
         const gone = e instanceof ApiError && e.status === 404 && isGhost(chatId);
+        if (!aborted) listen?.event({ event: "error", data: { message: (e as Error).message, code: e instanceof ApiError ? (e.code ?? undefined) : undefined } });
         start();
         patchTurn(chatId, replyKey, (t) =>
           aborted

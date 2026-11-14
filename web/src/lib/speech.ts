@@ -32,11 +32,27 @@ function ctor(): RecognitionCtor | undefined {
 
 const never = () => () => {};
 
-let probe: Promise<boolean> | null = null;
-// Asked once per page: whether the server turns recordings into text.
-function serverVoice(): Promise<boolean> {
-  probe ??= api.voice().then((r) => r.available, () => false);
+let probe: Promise<{ available: boolean; call: boolean }> | null = null;
+// Asked once per page: whether the server turns recordings into text, and can hold a call.
+function voiceOffer() {
+  probe ??= api.voice().catch(() => ({ available: false, call: false }));
   return probe;
+}
+
+function serverVoice(): Promise<boolean> {
+  return voiceOffer().then((r) => r.available);
+}
+
+export function useCallOffered(allowed: boolean): boolean {
+  const [offered, setOffered] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (allowed && canRecord()) void voiceOffer().then((r) => live && setOffered(r.call));
+    return () => {
+      live = false;
+    };
+  }, [allowed]);
+  return allowed && offered;
 }
 
 function canRecord(): boolean {
@@ -44,7 +60,7 @@ function canRecord(): boolean {
 }
 
 // Opus where the browser records it, else Safari's AAC in MP4.
-function recordingType(): string {
+export function recordingType(): string {
   for (const type of ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]) {
     if (MediaRecorder.isTypeSupported(type)) return type;
   }

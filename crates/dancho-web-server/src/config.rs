@@ -50,6 +50,8 @@ pub struct Config {
     pub gemini_api_key: Option<String>,
     /// For speech to text; absent leaves dictation to the browser.
     pub elevenlabs_api_key: Option<String>,
+    /// The `ElevenLabs` voice a call speaks in.
+    pub elevenlabs_voice: Option<String>,
     pub image_model: String,
     pub daily_images: u32,
     /// The Sofia timetable database `deploy/transit.py` builds.
@@ -173,6 +175,7 @@ impl Config {
             extract: non_empty("DANCHO_WEB_EXTRACT"),
             gemini_api_key: non_empty("GEMINI_API_KEY"),
             elevenlabs_api_key: non_empty("ELEVENLABS_API_KEY"),
+            elevenlabs_voice: non_empty("ELEVENLABS_VOICE"),
             image_model: non_empty("DANCHO_WEB_IMAGE_MODEL")
                 .unwrap_or_else(|| crate::images::DEFAULT_IMAGE_MODEL.into()),
             daily_images,
