@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { Lang } from "./i18n";
-import { Sentences } from "./sentences";
+import { scriptLanguage, Sentences } from "./sentences";
 import { recordingType } from "./speech";
 import type { Listener } from "./useChats";
 import type { StreamEvent } from "./types";
@@ -21,6 +21,11 @@ export type Voice = "you" | "dancho" | "thinking" | "idle";
 export type CallState = "starting" | "listening" | "hearing" | "thinking" | "speaking" | "failed";
 
 const FILLER: Record<Lang, string> = { bg: "Момент, проверявам.", en: "One moment, let me check." };
+// Said in the language the person spoke, which is not the call's.
+const WRONG_LANGUAGE: Record<Lang, string> = {
+  bg: "Разговорът е на английски. Затвори и избери български, за да говорим на български.",
+  en: "This call is in Bulgarian. Hang up and choose English to talk in English.",
+};
 // Every tool but this one is slow enough to leave a silence.
 const QUIET_TOOL = "update_memory";
 
@@ -154,10 +159,10 @@ export function useCall({ lang, send, stop, ctx }: Options) {
   }, [move]);
 
   // Fetched as soon as it is known, played in order.
-  const say = useCallback((text: string, turn: number) => {
+  const say = useCallback((text: string, turn: number, voice: Lang = lang) => {
     const l = live.current;
     const signal = l.fetches.signal;
-    const audio = api.speak(text, lang, signal, l.said).then(decode, () => null);
+    const audio = api.speak(text, voice, signal, l.said).then(decode, () => null);
     l.said = l.said ? `${l.said} ${text}` : text;
     l.chain = l.chain.then(async () => {
       const buffer = await audio;
@@ -198,6 +203,17 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     }
     if (turn !== l.turn || l.closed) return;
     if (!text) return backToListening();
+    const spokenIn = scriptLanguage(text);
+    if (spokenIn && spokenIn !== lang) {
+      setHeard(text);
+      setSaying("");
+      setProblem(`wrong_${spokenIn}`);
+      l.said = "";
+      say(WRONG_LANGUAGE[spokenIn], turn, spokenIn);
+      await l.chain;
+      if (turn === l.turn) backToListening();
+      return;
+    }
     const transcribed = performance.now() - l.timing.ended;
     setProblem(null);
     setSaying("");

@@ -64,3 +64,16 @@ export class Sentences {
     return said ? [said] : [];
   }
 }
+
+// The language a transcript is in, from its letters. Scribe writes what was
+// said in its own script even when told to expect the other language, so a
+// Bulgarian sentence in an English call still comes back in Cyrillic.
+export function scriptLanguage(text: string): "bg" | "en" | null {
+  const cyrillic = (text.match(/[Ѐ-ӿ]/g) ?? []).length;
+  const latin = (text.match(/[A-Za-z]/g) ?? []).length;
+  // A brand or a name in the other script is not a change of language.
+  if (cyrillic + latin < 6) return null;
+  if (cyrillic > latin * 2) return "bg";
+  if (latin > cyrillic * 2) return "en";
+  return null;
+}
