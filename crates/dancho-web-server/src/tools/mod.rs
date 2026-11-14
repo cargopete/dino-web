@@ -1,5 +1,6 @@
 pub mod fares;
 pub mod fetch;
+pub mod news;
 mod readable;
 pub mod search;
 pub mod transit;
@@ -25,6 +26,7 @@ pub struct Tools {
     transit: Option<transit::Transit>,
     serpapi: Option<fares::SerpApi>,
     weather: weather::OpenMeteo,
+    news: news::Feeds,
     extractor: Option<crate::docs::Extractor>,
 }
 
@@ -73,6 +75,7 @@ impl Tools {
             transit: None,
             serpapi: None,
             weather: weather::OpenMeteo::default(),
+            news: news::Feeds::default(),
             extractor: None,
         }
     }
@@ -185,6 +188,7 @@ impl Tools {
             }),
         });
         tools.push(weather::definition());
+        tools.push(news::definition());
         if self.transit.is_some() {
             tools.push(ToolDefinition {
                 name: transit::TRANSIT.into(),
@@ -261,6 +265,11 @@ impl Tools {
                     Err(error) => Raw::Failed(format!("bad arguments: {error}")),
                 }
             }
+            news::NEWS => self
+                .news
+                .headlines()
+                .await
+                .map_or_else(Raw::Failed, Raw::Search),
             weather::WEATHER => {
                 match serde_json::from_value::<weather::Args>(call.arguments.clone()) {
                     Ok(args) => self

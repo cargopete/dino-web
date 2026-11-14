@@ -157,6 +157,7 @@ struct Draft {
     given_fetches: usize,
     fares: usize,
     forecasts: usize,
+    headlines: usize,
     project_searches: usize,
     project_reads: usize,
     /// Page reads that failed and were not counted.
@@ -821,6 +822,7 @@ impl Engine {
             given_fetches: 0,
             fares: 0,
             forecasts: 0,
+            headlines: 0,
             project_searches: 0,
             project_reads: 0,
             returned: 0,
@@ -2265,6 +2267,7 @@ fn looks_up(tool: &str) -> bool {
             | tools::fares::FLIGHTS
             | tools::fares::HOTELS
             | tools::weather::WEATHER
+            | tools::news::NEWS
             | crate::projects::SEARCH
             | crate::projects::READ
     )
@@ -2334,6 +2337,11 @@ fn refusal(
         tools::weather::WEATHER => {
             draft.forecasts += 1;
             draft.forecasts > MAX_FORECASTS
+        }
+        // The feeds are the same a second time.
+        tools::news::NEWS => {
+            draft.headlines += 1;
+            draft.headlines > 1
         }
         // Local and quick, so the web's time limit does not apply.
         crate::projects::SEARCH => {
@@ -2745,7 +2753,7 @@ fn system_prompt(
          such as dates, where they leave from or how many are going, search on a sensible \
          default (from where they live or else Sofia, the month they named, two adults, and \
          never fewer than they imply: \"we\" is at least two), say what you assumed, and ask \
-         your question at the end, not instead of searching. {WEATHER_RULE}\n\n\
+         your question at the end, not instead of searching. {WEATHER_RULE} {NEWS_RULE}\n\n\
          {PRICES_RULE}\n\n\
          When you use search results or a page you read, cite them inline as Markdown links \
          with their numbers, like [1](https://example.com), right after the claim they \
@@ -2983,6 +2991,11 @@ const PRICES_RULE: &str = "Prices, dates, timetables and availability are always
      the one result asked for rather than several equivalents. When the person weighs \
      several products or places over a chat, keep the ones still in the running with their \
      key figures in one short list, and offer it as a spreadsheet.";
+
+const NEWS_RULE: &str = "Asked what is in the news or for the day's top stories, call news \
+     first and choose from its headlines, Bulgarian stories before world ones unless asked \
+     otherwise; read with web_fetch the articles you will say more about than their line \
+     gives, and search only for a story the headlines lack.";
 
 const WEATHER_RULE: &str = "The weather and forecasts come from the weather tool, not \
      web_search: for the place asked about, else by the same default, where they live or else \

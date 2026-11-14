@@ -201,6 +201,8 @@ pub fn without_tracking(raw: &str) -> String {
                     | "mc_cid"
                     | "mc_eid"
                     | "_ga"
+                    | "at_medium"
+                    | "at_campaign"
             )
     };
     let kept: Vec<(String, String)> = url

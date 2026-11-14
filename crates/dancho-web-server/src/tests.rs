@@ -285,6 +285,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
             "web_search",
             "web_fetch",
             "weather",
+            "news",
             "food_diary",
             "update_memory"
         ]
@@ -3003,7 +3004,7 @@ async fn ghost_chats_leave_nothing_behind() {
     assert!(!prompt.contains("Plovdiv"), "the memory is not read");
     assert_eq!(
         *factory.tools_offered.lock().unwrap(),
-        ["web_fetch", "weather"],
+        ["web_fetch", "weather", "news"],
         "no update_memory"
     );
     assert_eq!(
