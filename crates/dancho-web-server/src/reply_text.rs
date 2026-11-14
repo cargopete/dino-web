@@ -90,6 +90,16 @@ pub fn link_citations(text: &str, sources: &[Source]) -> String {
 
 /// Drops a numbered citation whose URL the same line already links by name,
 /// as in `[See the sofa](u) [3](u)`, which shows one page twice.
+/// The pages `text` links to that the model knew only from a search result's
+/// line: it cited them without having read them.
+pub fn cited_unread<'a>(text: &str, sources: &'a [Source]) -> Vec<&'a str> {
+    sources
+        .iter()
+        .filter(|source| !source.read && text.contains(&format!("]({})", source.url)))
+        .map(|source| source.url.as_str())
+        .collect()
+}
+
 fn without_repeated_citations(line: &str) -> String {
     // Each link as (start, end past its `)`, label, target).
     let mut links: Vec<(usize, usize, &str, &str)> = Vec::new();
@@ -234,6 +244,21 @@ mod tests {
             snippet: String::new(),
             ..Source::default()
         }
+    }
+
+    #[test]
+    fn a_cited_page_that_was_only_a_search_result_is_named() {
+        let read = Source {
+            read: true,
+            ..source("https://a.example/read")
+        };
+        let sources = [
+            read,
+            source("https://b.example/snippet"),
+            source("https://c.example/unused"),
+        ];
+        let text = "One [1](https://a.example/read), two [2](https://b.example/snippet).";
+        assert_eq!(cited_unread(text, &sources), ["https://b.example/snippet"]);
     }
 
     #[test]

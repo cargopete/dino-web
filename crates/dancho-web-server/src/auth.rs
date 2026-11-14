@@ -54,7 +54,7 @@ pub fn routes() -> Router<Engine> {
 }
 
 /// Shown to people before they can chat. Bump it when the notice changes.
-pub const CONSENT_VERSION: &str = "2026-11-10.2";
+pub const CONSENT_VERSION: &str = "2026-11-14";
 
 /// Whether this person has accepted the notice. Development needs no notice.
 pub async fn consented(engine: &Engine, user: &str) -> anyhow::Result<bool> {
@@ -283,6 +283,28 @@ struct Credentials {
     password: String,
     #[serde(default)]
     code: Option<String>,
+    /// Where they live, asked at sign-up so that a first local question has a place.
+    #[serde(default)]
+    town: Option<String>,
+}
+
+/// The note a new account starts with. A town is one short line, nothing else.
+fn first_note(town: Option<&str>) -> String {
+    let town: String = town
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(60)
+        .collect();
+    let town = town.trim();
+    if town.is_empty() {
+        String::new()
+    } else {
+        format!("Lives in {town}.")
+    }
 }
 
 fn normalise_username(raw: &str) -> Result<String, ApiError> {
@@ -339,13 +361,14 @@ async fn register(
     check_length(&body.password)?;
     let password_hash = hash_password(body.password).await?;
     let created = sqlx::query(
-        "INSERT INTO users (id, name, username, password_hash) VALUES (?, ?, ?, ?) \
+        "INSERT INTO users (id, name, username, password_hash, memory) VALUES (?, ?, ?, ?, ?) \
          ON CONFLICT DO NOTHING",
     )
     .bind(db::new_id())
     .bind(&username)
     .bind(&username)
     .bind(password_hash)
+    .bind(first_note(body.town.as_deref()))
     .execute(&engine.pool)
     .await
     .map_err(anyhow::Error::from)?;

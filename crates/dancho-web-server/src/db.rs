@@ -132,6 +132,9 @@ pub struct Source {
     /// The picture a read page names for itself, such as a product's photo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// Its text was given to the model, not only a search result's line about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,6 +458,16 @@ pub async fn save_trace(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// The name the person signs in with.
+pub async fn account_name(pool: &SqlitePool, user: &str) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT coalesce(username, name) FROM users WHERE id = ?")
+            .bind(user)
+            .fetch_optional(pool)
+            .await?,
+    )
 }
 
 pub async fn memory(pool: &SqlitePool, user: &str) -> Result<String> {

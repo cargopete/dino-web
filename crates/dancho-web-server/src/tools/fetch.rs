@@ -27,6 +27,9 @@ const MAX_FILE: usize = 20 * 1024 * 1024;
 /// a script fills in. parliament.bg gave 52 characters and was cited for the
 /// Constitution.
 const MIN_PAGE: usize = 200;
+/// How long a site may take to start answering. Of 124 pages read in production
+/// the slowest took 5.3 s in all; an airline's took the whole 20 and failed.
+const FIRST_BYTE: Duration = Duration::from_secs(8);
 
 /// What a fetch brought back: a page's text, or a PDF or spreadsheet still to be read.
 pub enum Fetched {
@@ -75,7 +78,9 @@ fn blocked(host: &str, status: Option<reqwest::StatusCode>) -> String {
     }
 }
 
-pub async fn fetch(raw: &str) -> Result<Fetched, String> {
+/// `language` is the Accept-Language to send: a shop with several storefronts
+/// otherwise answers in whichever it guesses, prices included.
+pub async fn fetch(raw: &str, language: &str) -> Result<Fetched, String> {
     let mut url = Url::parse(raw).map_err(|error| format!("not a URL: {error}"))?;
     if let Some(host) = url.host_str()
         && blocks_automated_reads(host)
@@ -91,17 +96,16 @@ pub async fn fetch(raw: &str) -> Result<Fetched, String> {
             .resolve_to_addrs(&host, &addrs)
             .build()
             .map_err(|error| format!("could not build a client: {error}"))?;
-        let response = client
+        let request = client
             .get(url.clone())
-            .send()
+            .header(reqwest::header::ACCEPT_LANGUAGE, language)
+            .send();
+        let response = tokio::time::timeout(FIRST_BYTE, request)
             .await
+            .map_err(|_| format!("no answer in {} s", FIRST_BYTE.as_secs()))?
             .map_err(|error| format!("request failed: {error}"))?;
         if response.status().is_redirection() {
-            let location = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .ok_or("redirect without a location")?;
+            let location = location(response.headers()).ok_or("redirect without a location")?;
             url = url
                 .join(location)
                 .map_err(|error| format!("bad redirect: {error}"))?;
@@ -138,6 +142,12 @@ pub async fn fetch(raw: &str) -> Result<Fetched, String> {
         return to_page(&url, &content_type, &body).map(Fetched::Page);
     }
     Err(format!("more than {MAX_REDIRECTS} redirects"))
+}
+
+/// Where a redirect leads. Bulgarian sites send a Cyrillic address as raw
+/// UTF-8, which `HeaderValue::to_str` refuses.
+fn location(headers: &reqwest::header::HeaderMap) -> Option<&str> {
+    std::str::from_utf8(headers.get(reqwest::header::LOCATION)?.as_bytes()).ok()
 }
 
 async fn public_addrs(url: &Url) -> Result<(String, Vec<SocketAddr>), String> {
@@ -392,6 +402,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cyrillic_redirect_is_followed() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let raw = "https://nova.bg/news/view/2026/11/02/557750/президентски-избори/";
+        headers.insert(
+            reqwest::header::LOCATION,
+            reqwest::header::HeaderValue::from_bytes(raw.as_bytes()).unwrap(),
+        );
+        let base = Url::parse("https://nova.bg/news/view/2026/11/02/557750/").unwrap();
+        let next = base.join(location(&headers).unwrap()).unwrap();
+        assert!(next.path().ends_with("/557750/%D0%BF%D1%80%D0%B5%D0%B7%D0%B8%D0%B4%D0%B5%D0%BD%D1%82%D1%81%D0%BA%D0%B8-%D0%B8%D0%B7%D0%B1%D0%BE%D1%80%D0%B8/"));
+    }
+
+    #[test]
     fn files_are_known_by_type_or_by_name() {
         let at = |path: &str| Url::parse(&format!("https://www.bnb.bg{path}")).unwrap();
         let xlsx = at("/bnb_download/dep_q_dyn_type_eur_bg.xlsx");
@@ -460,7 +483,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_known_blocker_is_not_even_fetched() {
-        let error = fetch("https://www.reuters.com/world/").await.err().unwrap();
+        let error = fetch("https://www.reuters.com/world/", "bg")
+            .await
+            .err()
+            .unwrap();
         assert!(error.contains("blocks automated reading"), "{error}");
         assert!(blocks_automated_reads("reuters.com"));
         assert!(blocks_automated_reads("www.apnews.com"));
@@ -470,14 +496,14 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_loopback_and_other_schemes() {
-        let error = fetch("http://127.0.0.1:8787/api/health")
+        let error = fetch("http://127.0.0.1:8787/api/health", "bg")
             .await
             .err()
             .unwrap();
         assert!(error.contains("not public"), "{error}");
-        let error = fetch("http://localhost/").await.err().unwrap();
+        let error = fetch("http://localhost/", "bg").await.err().unwrap();
         assert!(error.contains("not public"), "{error}");
-        let error = fetch("file:///etc/passwd").await.err().unwrap();
+        let error = fetch("file:///etc/passwd", "bg").await.err().unwrap();
         assert!(error.contains("only http and https"), "{error}");
     }
 

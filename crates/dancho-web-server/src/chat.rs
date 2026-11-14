@@ -54,6 +54,8 @@ const MAX_FETCHES: usize = 4;
 const MAX_GIVEN_FETCHES: usize = 4;
 /// Fare and hotel lookups, each one search of a small monthly allowance.
 const MAX_FARES: usize = 2;
+/// Enough to set a few towns side by side.
+const MAX_FORECASTS: usize = 4;
 const MAX_PROJECT_SEARCHES: usize = 6;
 /// About 100,000 characters of a file, enough for an essay on a long one.
 const MAX_PROJECT_READS: usize = 8;
@@ -63,7 +65,11 @@ const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
 /// How long a model with a backup may leave the question unanswered before the
 /// backup is asked. Moonshot held an overloaded request a minute, five times.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-const DEFAULT_TITLE: &str = "New chat";
+/// Starts the trace note that lists the cited pages the model never read.
+const CITED_UNREAD: &str = "cited from search results only";
+/// Text this short before a file is made says what is about to be done.
+const PLAN_CHARS: usize = 300;
+pub const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
      wholly in the wrong letters by mistake, such as \"Изbral\" for \"Избрал\", \"Данail\" for \
@@ -150,8 +156,12 @@ struct Draft {
     fetches: usize,
     given_fetches: usize,
     fares: usize,
+    forecasts: usize,
+    headlines: usize,
     project_searches: usize,
     project_reads: usize,
+    /// Page reads that failed and were not counted.
+    returned: usize,
     /// When searching and reading stop for this reply.
     deadline: Instant,
     timed_out: bool,
@@ -170,6 +180,28 @@ impl Draft {
     /// Nothing but thinking has reached the browser yet.
     fn untouched(&self) -> bool {
         self.text.is_empty() && !self.recorder.has_tools()
+    }
+
+    /// A page that would not be read does not use up a read, a few times over:
+    /// two Reuters refusals once took half of a reply's four.
+    fn give_back_failed(
+        &mut self,
+        charged: &[Charge],
+        ran: &[bool],
+        outcomes: &[(Outcome, std::time::Duration)],
+    ) {
+        for ((charge, ran), (outcome, _)) in charged.iter().zip(ran).zip(outcomes) {
+            let failed = matches!(outcome, Outcome::Tool(tools::Raw::Failed(_)));
+            if !ran || !failed || self.returned >= MAX_FETCHES {
+                continue;
+            }
+            match charge {
+                Charge::Read => self.fetches = self.fetches.saturating_sub(1),
+                Charge::GivenRead => self.given_fetches = self.given_fetches.saturating_sub(1),
+                Charge::Other => continue,
+            }
+            self.returned += 1;
+        }
     }
 
     /// Whether the time for searching has run out, noted in the trace once.
@@ -789,8 +821,11 @@ impl Engine {
             fetches: 0,
             given_fetches: 0,
             fares: 0,
+            forecasts: 0,
+            headlines: 0,
             project_searches: 0,
             project_reads: 0,
+            returned: 0,
             deadline: Instant::now() + self.research_budget,
             timed_out: false,
             files_given: !ask.documents.is_empty() || !ask.texts.is_empty(),
@@ -800,6 +835,10 @@ impl Engine {
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
+        let account = match &memory {
+            Some(_) => db::account_name(&self.accounts, &ask.user).await?,
+            None => None,
+        };
         let project = match &ask.chat.project_id {
             Some(id) if !self.ghost => crate::projects::context(&self.pool, id).await?,
             _ => None,
@@ -807,7 +846,7 @@ impl Engine {
         let mut prompt = system_prompt(
             ask.lang,
             model,
-            memory.as_deref(),
+            (account.as_deref(), memory.as_deref()),
             ask.sensitive,
             project.as_ref(),
         );
@@ -913,11 +952,12 @@ impl Engine {
         } else {
             text
         };
-        (
-            reply_text::link_citations(&text, sources),
-            suggestions,
-            topic,
-        )
+        let text = reply_text::link_citations(&text, sources);
+        let unread = reply_text::cited_unread(&text, sources);
+        if !unread.is_empty() {
+            recorder.note(format!("{CITED_UNREAD}: {}", unread.join(" ")));
+        }
+        (text, suggestions, topic)
     }
 
     /// Rewrites the lines of a reply that hold words in the wrong script.
@@ -1117,6 +1157,7 @@ impl Engine {
         // is shown while it works but not kept, unless the answer turns out empty.
         let mut narration = String::new();
         for round in 0..=MAX_TOOL_ROUNDS {
+            let mut asked_at = Some(Instant::now());
             // Only the first round: after it there is a reply the backup cannot take up.
             let patience = async {
                 match wait.filter(|_| round == 0) {
@@ -1151,6 +1192,9 @@ impl Engine {
                     () = tx.closed() => return Ending::Cancelled,
                 };
                 let Some(event) = event else { break };
+                if let Some(asked_at) = asked_at.take() {
+                    draft.recorder.began(asked_at.elapsed());
+                }
                 let event = match event {
                     Ok(event) => event,
                     Err(error) => return Ending::Failed(error.to_string()),
@@ -1232,12 +1276,17 @@ impl Engine {
                     _ => Ending::Finished,
                 };
             }
-            if calls.iter().all(|c| looks_up(&c.name)) {
+            // Before a file is made, a line or two is the plan as well; more than
+            // that may be the answer itself, with the file as its copy.
+            let plans_a_file = calls.iter().any(|c| writes_file(&c.name))
+                && draft.text[round_start..].chars().count() <= PLAN_CHARS;
+            if plans_a_file || calls.iter().all(|c| looks_up(&c.name)) {
                 let said = draft.text.split_off(round_start);
                 if !said.trim().is_empty() {
+                    let before = if plans_a_file { "a file" } else { "a search" };
                     draft
                         .recorder
-                        .note(format!("dropped text written before a search: {said}"));
+                        .note(format!("dropped text written before {before}: {said}"));
                     narration = said;
                 }
             }
@@ -1307,7 +1356,8 @@ impl Engine {
             tx.send(started).await.ok()?;
         }
         let late = draft.out_of_time();
-        let refused = refusals(calls, draft, late);
+        let (refused, charged): (Vec<_>, Vec<_>) = refusals(calls, draft, late).into_iter().unzip();
+        let ran: Vec<bool> = refused.iter().map(Option::is_none).collect();
         let (user, chat, asked) = (
             draft.user.as_str(),
             draft.chat.as_str(),
@@ -1333,6 +1383,7 @@ impl Engine {
             (outcome, started.elapsed())
         }))
         .await;
+        draft.give_back_failed(&charged, &ran, &outcomes);
         let out_of_time = draft.out_of_time();
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
@@ -2215,66 +2266,101 @@ fn looks_up(tool: &str) -> bool {
             | tools::FETCH
             | tools::fares::FLIGHTS
             | tools::fares::HOTELS
+            | tools::weather::WEATHER
+            | tools::news::NEWS
             | crate::projects::SEARCH
             | crate::projects::READ
     )
 }
 
+/// Which of a reply's allowances a call was counted against.
+#[derive(Clone, Copy)]
+enum Charge {
+    Read,
+    GivenRead,
+    Other,
+}
+
 /// Why each call is refused, if it is: past the reply's searches or page
 /// reads, which are counted here, or past its time for them.
-fn refusals(calls: &[ToolCall], draft: &mut Draft, late: bool) -> Vec<Option<&'static str>> {
+fn refusals(
+    calls: &[ToolCall],
+    draft: &mut Draft,
+    late: bool,
+) -> Vec<(Option<&'static str>, Charge)> {
     calls
         .iter()
         .map(|call| {
-            // Long arguments are hollowed out in saved history, and a model may copy
-            // the placeholder into a new call: a memory note would be overwritten with it.
-            if dancho_model::holds_elided_marker(&call.arguments) {
-                return Some(
-                    "an argument holds the placeholder left where an earlier call was shortened; \
-                     nothing was made or changed. Write every argument out in full, in your own \
-                     words where the earlier text is gone, and call again",
-                );
-            }
-            let over = match call.name.as_str() {
-                tools::SEARCH => {
-                    draft.searches += 1;
-                    draft.searches > MAX_SEARCHES
-                }
-                tools::FETCH => {
-                    let url = call.arguments["url"].as_str().unwrap_or_default();
-                    if draft.given_fetches < MAX_GIVEN_FETCHES && is_given_link(&draft.asked, url) {
-                        draft.given_fetches += 1;
-                        false
-                    } else {
-                        draft.fetches += 1;
-                        draft.fetches > MAX_FETCHES
-                    }
-                }
-                tools::fares::FLIGHTS | tools::fares::HOTELS => {
-                    draft.fares += 1;
-                    draft.fares > MAX_FARES
-                }
-                // Local and quick, so the web's time limit does not apply.
-                crate::projects::SEARCH => {
-                    draft.project_searches += 1;
-                    return (draft.project_searches > MAX_PROJECT_SEARCHES)
-                        .then_some("no more of these for this reply; answer with what you have");
-                }
-                crate::projects::READ => {
-                    draft.project_reads += 1;
-                    return (draft.project_reads > MAX_PROJECT_READS).then_some(
-                        "no more of these for this reply; write with what you have read",
-                    );
-                }
-                _ => return None,
-            };
-            if late {
-                Some("no time is left for these in this reply; answer with what you have")
-            } else {
-                over.then_some("no more of these for this reply; answer with what you have")
-            }
+            let mut charge = Charge::Other;
+            let refused = refusal(call, draft, late, &mut charge);
+            (refused, charge)
         })
         .collect()
+}
+
+fn refusal(
+    call: &ToolCall,
+    draft: &mut Draft,
+    late: bool,
+    charge: &mut Charge,
+) -> Option<&'static str> {
+    // Long arguments are hollowed out in saved history, and a model may copy
+    // the placeholder into a new call: a memory note would be overwritten with it.
+    if dancho_model::holds_elided_marker(&call.arguments) {
+        return Some(
+            "an argument holds the placeholder left where an earlier call was shortened; \
+                     nothing was made or changed. Write every argument out in full, in your own \
+                     words where the earlier text is gone, and call again",
+        );
+    }
+    let over = match call.name.as_str() {
+        tools::SEARCH => {
+            draft.searches += 1;
+            draft.searches > MAX_SEARCHES
+        }
+        tools::FETCH => {
+            let url = call.arguments["url"].as_str().unwrap_or_default();
+            if draft.given_fetches < MAX_GIVEN_FETCHES && is_given_link(&draft.asked, url) {
+                draft.given_fetches += 1;
+                *charge = Charge::GivenRead;
+                false
+            } else {
+                draft.fetches += 1;
+                *charge = Charge::Read;
+                draft.fetches > MAX_FETCHES
+            }
+        }
+        tools::fares::FLIGHTS | tools::fares::HOTELS => {
+            draft.fares += 1;
+            draft.fares > MAX_FARES
+        }
+        tools::weather::WEATHER => {
+            draft.forecasts += 1;
+            draft.forecasts > MAX_FORECASTS
+        }
+        // The feeds are the same a second time.
+        tools::news::NEWS => {
+            draft.headlines += 1;
+            draft.headlines > 1
+        }
+        // Local and quick, so the web's time limit does not apply.
+        crate::projects::SEARCH => {
+            draft.project_searches += 1;
+            return (draft.project_searches > MAX_PROJECT_SEARCHES)
+                .then_some("no more of these for this reply; answer with what you have");
+        }
+        crate::projects::READ => {
+            draft.project_reads += 1;
+            return (draft.project_reads > MAX_PROJECT_READS)
+                .then_some("no more of these for this reply; write with what you have read");
+        }
+        _ => return None,
+    };
+    if late {
+        Some("no time is left for these in this reply; answer with what you have")
+    } else {
+        over.then_some("no more of these for this reply; answer with what you have")
+    }
 }
 
 enum Outcome {
@@ -2608,10 +2694,11 @@ fn spreadsheet_definition() -> ToolDefinition {
     }
 }
 
+/// `memory` is None in a ghost chat, where nothing is known of the person.
 fn system_prompt(
     lang: Lang,
     model: &str,
-    memory: Option<&str>,
+    (account, memory): (Option<&str>, Option<&str>),
     sensitive: bool,
     project: Option<&crate::projects::Context>,
 ) -> String {
@@ -2624,8 +2711,9 @@ fn system_prompt(
             } else {
                 format!("\n<memory>\n{memory}\n</memory>")
             };
+            let signed_in = account.map_or_else(String::new, signed_in_as);
             format!(
-                "What you remember about this person, a note they can see and edit: {known}\n{MEMORY_RULE}"
+                "{signed_in}What you remember about this person, a note they can see and edit: {known}\n{MEMORY_RULE}"
             )
         }
     };
@@ -2639,7 +2727,7 @@ fn system_prompt(
     }
     format!(
         "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions, \
-         set up by Petko for his family; if asked who made or created you, say so. Your name is \
+         set up by Petko for his family and friends; if asked who made or created you, say so. Your name is \
          the Bulgarian Данчо, a familiar form mostly of Йордан and less often of Данаил. This reply is \
          written by the model {model}; name it or its maker only if asked which model or company \
          is behind you. If asked how you compare with other assistants, say plainly what you are \
@@ -2647,7 +2735,7 @@ fn system_prompt(
          checked. When a comparison includes {model}, say that it writes this reply, give the \
          evidence on each side and leave the choice to the person. Today's date is {today} (UTC).\n\n\
          Use web_search whenever the answer could depend on current or checkable information: \
-         news, prices, opening hours, schedules, people, products, laws, sports, weather, or \
+         news, prices, opening hours, schedules, people, products, laws, sports, or \
          anything after your training. Search again with a better query if the first results \
          are weak. Use web_fetch to read a page when the snippets are not enough or the user \
          gives a link. Do not search for things you can answer reliably from general knowledge, but a named \
@@ -2665,7 +2753,7 @@ fn system_prompt(
          such as dates, where they leave from or how many are going, search on a sensible \
          default (from where they live or else Sofia, the month they named, two adults, and \
          never fewer than they imply: \"we\" is at least two), say what you assumed, and ask \
-         your question at the end, not instead of searching.\n\n\
+         your question at the end, not instead of searching. {WEATHER_RULE} {NEWS_RULE}\n\n\
          {PRICES_RULE}\n\n\
          When you use search results or a page you read, cite them inline as Markdown links \
          with their numbers, like [1](https://example.com), right after the claim they \
@@ -2680,20 +2768,11 @@ fn system_prompt(
          for a different hotel on the same site is not its page, so give the name without a \
          link instead. Never invent a source or a number. In a plan, an itinerary or a list \
          of places to eat, stay or visit, name only places your searches or pages this chat \
-         showed in that town; leave out one you only remember rather than give it unchecked.\n\n\
-         If the person refers to something you cannot see in this conversation, say that you \
-         cannot see it and ask them to say it again; never guess what it was about. When a \
-         name they give looks like a misspelling of one in your recent replies, check those \
-         first and ask if unsure, before searching the web. Asked what a word means when it is \
-         in no dictionary and you find no use of it, say so and give your likeliest candidates; \
-         never invent a sense for it. Once the person has told you what they can, give your best \
-         guess and how sure you are rather than asking the same question again. An estimate \
-         changes only for a new fact: when the person doubts it without giving one, ask the one \
-         question that would change it, such as how much oil was in their portion rather than \
-         the pan, and recompute once with the answer; do not move the number to please them. \
-         When an amount they give could be for the whole dish or for their share of it, such \
-         as spoons of oil in a tray of moussaka, ask which before counting it, and count \
-         nothing until they say.\n\n\
+         showed in that town; leave out one you only remember rather than give it unchecked. \
+         A page you have not read you know only by the line a search gave for it: say no more \
+         of it than that line does, and read the page itself before you give a health, dose, \
+         legal or money figure from it.\n\n\
+         {MEANT_RULE}\n\n\
          {LIMITS_RULE}\n\n\
          {}\n\n\
          People read this on a phone. Answer the question first, in a few short paragraphs \
@@ -2704,7 +2783,9 @@ fn system_prompt(
          When you need something from the person to go further, or there are obvious next \
          steps, end the reply with one line listing two to four short replies they could tap, \
          in their language, like <suggestions>Only there | Return trip | Any airport</suggestions>. \
-         Each is what the person would say, at most a few words. When you ask them to choose \
+         Each is what the person would say, at most a few words, a correct sentence in their \
+         language that does not mark their gender (\"В София\", not \"Съм в София\"; \
+         \"Вече е нанесено\", not \"Вече съм го нанесъл\"). When you ask them to choose \
          between options you listed, the suggestions are those options, shortened. Leave it out \
          otherwise.\n\n\
          When the person's latest message starts a subject unrelated to everything earlier in \
@@ -2868,6 +2949,35 @@ fn asked_to_keep(asked: &str) -> bool {
         || (asked.chars().count() <= 24 && yes.contains(&first.as_str()))
 }
 
+fn signed_in_as(name: &str) -> String {
+    format!(
+        "They are signed in as \"{name}\", an account name that may not be their own name: \
+         asked who they are, say that and what your note holds. "
+    )
+}
+
+const MEANT_RULE: &str = "If the person refers to something you cannot see in this conversation, say that you \
+     cannot see it and ask them to say it again; never guess what it was about. When a \
+     name they give looks like a misspelling of one in your recent replies, check those \
+     first and ask if unsure, before searching the web. Asked what a word means when it is \
+     in no dictionary and you find no use of it, say so and give your likeliest candidates; \
+     never invent a sense for it. Answer about the very thing the person named, and keep \
+     their word for it in your searches: a like-sounding neighbour is another question \
+     („дървеница“ is a bed bug, „дървояд“ a woodworm). Once the person has told you what they can, give your best \
+     guess and how sure you are rather than asking the same question again. An estimate \
+     changes only for a new fact: when the person doubts it without giving one, ask the one \
+     question that would change it, such as how much oil was in their portion rather than \
+     the pan, and recompute once with the answer; do not move the number to please them. \
+     When an amount they give could be for the whole dish or for their share of it, such \
+     as spoons of oil in a tray of moussaka, ask which before counting it, and count \
+     nothing until they say. A daily calorie or nutrient target is worked out from the \
+     person's own age, height, weight and activity when you know them, with the working \
+     shown, not taken from a general figure; when what they log is well above it while \
+     their weight holds steady, say that the estimates are probably high. Before sending \
+     steps that carry counts, such as a knitting pattern, a scaled recipe or a schedule, \
+     follow them through once as the person will and check that they give what you say \
+     they give.";
+
 const PRICES_RULE: &str = "Prices, dates, timetables and availability are always searched for, in follow-up \
      questions too: never carry them over from memory or from an earlier answer as if \
      checked. When a plan or budget rests on figures you could not check, say which. A \
@@ -2882,11 +2992,22 @@ const PRICES_RULE: &str = "Prices, dates, timetables and availability are always
      several products or places over a chat, keep the ones still in the running with their \
      key figures in one short list, and offer it as a spreadsheet.";
 
+const NEWS_RULE: &str = "Asked what is in the news or for the day's top stories, call news \
+     first and choose from its headlines, Bulgarian stories before world ones unless asked \
+     otherwise; read with web_fetch the articles you will say more about than their line \
+     gives, and search only for a story the headlines lack.";
+
+const WEATHER_RULE: &str = "The weather and forecasts come from the weather tool, not \
+     web_search: for the place asked about, else by the same default, where they live or else \
+     Sofia, and the reply says which place it is for.";
+
 const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the person's language before \
      you say what it is: when the shops in the results sell something else under that word \
      than you took it for, go by the shops, and when they show two things, ask which. \
      Recommend what shops in the person's country sell, with the price there, before a \
-     maker's foreign site.";
+     maker's foreign site. Offer new goods unless the person asks for used ones, and say so \
+     when something is second-hand. Asked for other suggestions, give other shops or makers \
+     than the ones you have already shown.";
 
 const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
      If you find a mistake in a document, deck or spreadsheet you just made, make it \
@@ -2968,8 +3089,8 @@ pub(crate) mod tests {
 
     #[test]
     fn prices_lead_in_euro_only_in_bulgarian() {
-        let bg = system_prompt(Lang::Bg, "m", None, false, None);
-        let en = system_prompt(Lang::En, "m", None, false, None);
+        let bg = system_prompt(Lang::Bg, "m", (None, None), false, None);
+        let en = system_prompt(Lang::En, "m", (None, None), false, None);
         assert!(bg.contains("1 € = 1.95583 лв."));
         assert!(!en.contains("1.95583"));
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
@@ -3026,8 +3147,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_account_name_is_given_except_in_a_ghost_chat() {
+        let known = system_prompt(Lang::En, "kimi", (Some("a40"), Some("")), false, None);
+        assert!(known.contains("signed in as \"a40\""));
+        assert!(known.contains("for his family and friends"));
+        let ghost = system_prompt(Lang::En, "kimi", (Some("a40"), None), false, None);
+        assert!(!ghost.contains("a40"));
+    }
+
+    #[test]
     fn the_10_nov_rules_are_in_the_prompt() {
-        let bg = system_prompt(Lang::Bg, "kimi", None, false, None);
+        let bg = system_prompt(Lang::Bg, "kimi", (None, None), false, None);
         for rule in [
             "work it out step by step",
             "never name a shop or site you did not see",

@@ -1,8 +1,10 @@
 pub mod fares;
 pub mod fetch;
+pub mod news;
 mod readable;
 pub mod search;
 pub mod transit;
+pub mod weather;
 
 use dancho_protocol::ToolCall;
 use dancho_protocol::ToolDefinition;
@@ -23,6 +25,8 @@ pub struct Tools {
     serper: Option<Serper>,
     transit: Option<transit::Transit>,
     serpapi: Option<fares::SerpApi>,
+    weather: weather::OpenMeteo,
+    news: news::Feeds,
     extractor: Option<crate::docs::Extractor>,
 }
 
@@ -36,6 +40,8 @@ pub enum Raw {
     Fares(fares::Fares),
     /// Times from the Sofia timetable, which is not a citable page.
     Timetable(String),
+    /// A forecast, cited by the service it came from.
+    Weather(weather::Forecast),
     Failed(String),
 }
 
@@ -68,6 +74,8 @@ impl Tools {
             serper,
             transit: None,
             serpapi: None,
+            weather: weather::OpenMeteo::default(),
+            news: news::Feeds::default(),
             extractor: None,
         }
     }
@@ -133,6 +141,13 @@ impl Tools {
         self
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_weather(mut self, weather: weather::OpenMeteo) -> Self {
+        self.weather = weather;
+        self
+    }
+
     /// Searches left on the Serper account, when it says.
     pub async fn balance(&self) -> Option<i64> {
         self.serper.as_ref()?.balance().await
@@ -172,6 +187,8 @@ impl Tools {
                 "required": ["url"]
             }),
         });
+        tools.push(weather::definition());
+        tools.push(news::definition());
         if self.transit.is_some() {
             tools.push(ToolDefinition {
                 name: transit::TRANSIT.into(),
@@ -217,7 +234,7 @@ impl Tools {
                     Ok(args) => {
                         let num = args.num.unwrap_or(6).clamp(1, 10);
                         serper
-                            .search(&args.query, num, lang.search_locale())
+                            .search_loosely(&args.query, num, lang.search_locale())
                             .await
                             .map_or_else(Raw::Failed, Raw::Search)
                     }
@@ -225,7 +242,7 @@ impl Tools {
                 }
             }
             FETCH => match serde_json::from_value::<FetchArgs>(call.arguments.clone()) {
-                Ok(args) => match fetch::fetch(&args.url).await {
+                Ok(args) => match fetch::fetch(&args.url, lang.accept_language()).await {
                     Ok(fetch::Fetched::Page(page)) => Raw::Page(page),
                     Ok(fetch::Fetched::File {
                         url,
@@ -245,6 +262,21 @@ impl Tools {
                         .answer(&args, time::OffsetDateTime::now_utc())
                         .await
                         .map_or_else(Raw::Failed, Raw::Timetable),
+                    Err(error) => Raw::Failed(format!("bad arguments: {error}")),
+                }
+            }
+            news::NEWS => self
+                .news
+                .headlines()
+                .await
+                .map_or_else(Raw::Failed, Raw::Search),
+            weather::WEATHER => {
+                match serde_json::from_value::<weather::Args>(call.arguments.clone()) {
+                    Ok(args) => self
+                        .weather
+                        .forecast(&args)
+                        .await
+                        .map_or_else(Raw::Failed, Raw::Weather),
                     Err(error) => Raw::Failed(format!("bad arguments: {error}")),
                 }
             }
@@ -287,6 +319,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
             page.url = search::without_tracking(&page.url);
             let existing = sources.iter().position(|s| s.url == page.url);
             let (number, new_sources) = if let Some(index) = existing {
+                sources[index].read = true;
                 (index + 1, Vec::new())
             } else {
                 let source = Source {
@@ -294,6 +327,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                     url: page.url.clone(),
                     snippet: String::new(),
                     image: page.image.clone(),
+                    read: true,
                 };
                 sources.push(source.clone());
                 (sources.len(), vec![source])
@@ -352,6 +386,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
             summary: lang.timetable(),
             new_sources: Vec::new(),
         },
+        Raw::Weather(forecast) => forecast_done(forecast, sources),
         Raw::Failed(message) => Done {
             summary: message.clone(),
             output: ToolOutput::error(message),
@@ -360,13 +395,29 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
     }
 }
 
-/// The source's number, adding it when it is not cited yet.
+fn forecast_done(forecast: weather::Forecast, sources: &mut Vec<Source>) -> Done {
+    let mut new_sources = Vec::new();
+    let number = cite(&forecast.source, sources, &mut new_sources);
+    Done {
+        output: ToolOutput::success(weather::render(&forecast, number)),
+        summary: forecast.place,
+        new_sources,
+    }
+}
+
+/// The source's number, adding it when it is not cited yet. What is cited
+/// this way was given to the model whole, so it counts as read.
 fn cite(source: &Source, sources: &mut Vec<Source>, new_sources: &mut Vec<Source>) -> usize {
     if let Some(index) = sources.iter().position(|s| s.url == source.url) {
+        sources[index].read = true;
         return index + 1;
     }
+    let source = Source {
+        read: true,
+        ..source.clone()
+    };
     sources.push(source.clone());
-    new_sources.push(source.clone());
+    new_sources.push(source);
     sources.len()
 }
 

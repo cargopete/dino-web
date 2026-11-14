@@ -9,7 +9,8 @@ to be piped over ssh, since the server's machine has no sqlite3 command:
     ssh thinkpad python3 - --flagged < scripts/review/dump.py
 
 `--flagged` keeps only the chats holding a reply the daily report would count:
-stopped, failed, over a minute, asked twice, or with unchecked figures.
+stopped, failed, over a minute, asked twice, with unchecked figures, or slow
+to start.
 Ghost chats are never stored, so they are never here. See README.md.
 """
 
@@ -20,6 +21,7 @@ import sqlite3
 import sys
 
 SLOW_MS = 60_000
+SLOW_START_MS = 10_000
 REPEAT_CHARS = 20
 UNCHECKED = "figures in the file that nothing read holds"
 
@@ -34,6 +36,8 @@ def flags(trace, question, earlier):
         found.append("asked twice")
     if any(str(note).startswith(UNCHECKED) for note in trace.get("notes") or []):
         found.append("unchecked figures")
+    if any(ms > SLOW_START_MS for ms in trace.get("starts_ms") or []):
+        found.append("slow to start")
     return found
 
 

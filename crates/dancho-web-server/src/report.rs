@@ -146,6 +146,9 @@ fn listed(totals: &[Total]) -> String {
 
 /// A reply is slow past this; the family stops waiting at about a minute.
 const SLOW_MS: i64 = 60_000;
+/// A model that says nothing for this long after being asked is worth knowing
+/// about: the backup takes over at twenty seconds.
+const SLOW_START_MS: i64 = 10_000;
 /// Shorter questions, such as "yes" or "thanks", are repeated in the ordinary way.
 const REPEAT_CHARS: i64 = 20;
 
@@ -160,6 +163,8 @@ pub struct Trouble {
     pub repeated: i64,
     /// A made file kept percentages that nothing read holds.
     pub unchecked: i64,
+    /// The model was slow to begin a round.
+    pub slow_start: i64,
     /// Whose replies those were, in the order met.
     pub users: Vec<String>,
 }
@@ -172,6 +177,7 @@ struct Troubled {
     slow: i64,
     repeated: i64,
     unchecked: i64,
+    slow_start: i64,
 }
 
 /// Among the replies started from `since` until `until`.
@@ -186,7 +192,9 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
           WHERE p.chat_id = m.chat_id AND p.role = 'user' AND p.seq < m.seq \
           AND p.content = m.content)) AS repeated, \
          EXISTS(SELECT 1 FROM json_each(t.trace, '$.notes') n \
-          WHERE n.value LIKE ? || '%') AS unchecked \
+          WHERE n.value LIKE ? || '%') AS unchecked, \
+         EXISTS(SELECT 1 FROM json_each(t.trace, '$.starts_ms') s \
+          WHERE s.value > ?) AS slow_start \
          FROM traces t JOIN messages m ON m.id = t.user_message_id \
          JOIN chats c ON c.id = m.chat_id JOIN users u ON u.id = c.user_id \
          WHERE json_extract(t.trace, '$.started_at') >= ? \
@@ -195,13 +203,22 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
     .bind(SLOW_MS)
     .bind(REPEAT_CHARS)
     .bind(crate::figures::UNCHECKED)
+    .bind(SLOW_START_MS)
     .bind(since)
     .bind(until)
     .fetch_all(pool)
     .await?;
     let mut trouble = Trouble::default();
     for row in rows {
-        if row.stopped + row.failed + row.slow + row.repeated + row.unchecked == 0 {
+        let flags = [
+            row.stopped,
+            row.failed,
+            row.slow,
+            row.repeated,
+            row.unchecked,
+            row.slow_start,
+        ];
+        if flags.iter().sum::<i64>() == 0 {
             continue;
         }
         trouble.stopped += row.stopped;
@@ -209,6 +226,7 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
         trouble.slow += row.slow;
         trouble.repeated += row.repeated;
         trouble.unchecked += row.unchecked;
+        trouble.slow_start += row.slow_start;
         if !trouble.users.contains(&row.user) {
             trouble.users.push(row.user);
         }
@@ -225,6 +243,7 @@ impl Trouble {
             (self.slow, "over a minute"),
             (self.repeated, "asked twice"),
             (self.unchecked, "with unchecked figures"),
+            (self.slow_start, "slow to start"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
@@ -615,6 +634,10 @@ mod tests {
                 let mut trace = recorder.finish(ending, None);
                 trace.started_at = "2026-11-12T10:00:00Z".into();
                 trace.duration_ms = ms;
+                // The failed one also kept its person waiting twelve seconds in a round.
+                if ending == Ending::Failed {
+                    trace.starts_ms = vec![400, 12_000];
+                }
                 crate::db::save_trace(&pool, &asked.id, None, &trace)
                     .await
                     .unwrap();
@@ -647,13 +670,14 @@ mod tests {
                 slow: 1,
                 repeated: 1,
                 unchecked: 1,
+                slow_start: 1,
                 users: vec!["carol".into(), "dave".into()],
             }
         );
         assert_eq!(
             day.line().unwrap(),
             "Worth a look: 1 stopped, 1 failed, 1 over a minute, 1 asked twice, \
-             1 with unchecked figures (carol, dave)"
+             1 with unchecked figures, 1 slow to start (carol, dave)"
         );
         let quiet = trouble(&pool, "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z")
             .await

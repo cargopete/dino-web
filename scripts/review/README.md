@@ -15,7 +15,7 @@ its quotes, so pipe the file as above. `--user`, `--reply-chars` and `--db` are
 described by `--help`.
 
 `--flagged` keeps the chats with a reply the morning report lists under "Worth
-a look": stopped, failed, over a minute, a question sent twice word for word,
+a look": stopped, failed, over a minute, slow to start, a question sent twice word for word,
 or a made file with percentages nothing read holds. The thresholds here mirror
 `report.rs`; change them together.
 

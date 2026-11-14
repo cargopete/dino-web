@@ -3,9 +3,10 @@
 import { Version } from "./Version";
 import Link from "next/link";
 import { useI18n } from "@/lib/i18n";
-import type { ChatSummary, Me, ProjectSummary } from "@/lib/types";
+import type { ChatSummary, Me, ProjectSummary, SnippetPart } from "@/lib/types";
+import { useChatSearch, type ChatSearch } from "@/lib/useChatSearch";
 import { ChatItem } from "./ChatItem";
-import { IconClose, IconPlus } from "./Icons";
+import { IconClose, IconPlus, IconSearch } from "./Icons";
 import { InstallButton } from "./InstallButton";
 import { useEffect, useRef, useState } from "react";
 import { TEXT_SIZES, useTextSize } from "@/lib/textSize";
@@ -51,6 +52,8 @@ export function Sidebar({
   onOpenProject,
 }: Props) {
   const { t } = useI18n();
+  const search = useChatSearch();
+  const field = useRef<HTMLInputElement>(null);
   // A project's chats are listed on its own page, unless the projects did not load.
   const loose = projectsFailed ? chats : chats.filter((c) => !c.project_id);
   return (
@@ -86,7 +89,7 @@ export function Sidebar({
             <IconClose />
           </button>
         </div>
-        <div className="p-3">
+        <div className="flex flex-col gap-2 p-3">
           <button
             type="button"
             onClick={onNew}
@@ -95,8 +98,42 @@ export function Sidebar({
             <IconPlus width={16} height={16} />
             {t.newChat}
           </button>
+          <div role="search" className="relative">
+            <IconSearch width={15} height={15} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint" />
+            {/* 1rem on a phone: iOS zooms the page into a field with smaller text. */}
+            <input
+              ref={field}
+              type="search"
+              value={search.query}
+              onChange={(e) => search.setQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") search.setQuery("");
+              }}
+              placeholder={t.searchChats}
+              aria-label={t.searchChats}
+              enterKeyHint="search"
+              autoComplete="off"
+              className="w-full rounded-[6px] border border-line bg-inset py-1.5 pr-9 pl-8 text-base text-ink outline-none placeholder:text-faint focus:border-accent md:text-sm [&::-webkit-search-cancel-button]:appearance-none"
+            />
+            {search.query && (
+              <button
+                type="button"
+                onClick={() => {
+                  search.setQuery("");
+                  field.current?.focus();
+                }}
+                aria-label={t.clearSearch}
+                title={t.clearSearch}
+                className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-[6px] text-muted hover:text-ink"
+              >
+                <IconClose width={14} height={14} />
+              </button>
+            )}
+          </div>
         </div>
-        <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+        {search.active && <Found search={search} activeId={activeId} projects={projects} onSelect={onSelect} />}
+        {/* Hidden, not unmounted, so clearing the search gives the list back as it was. */}
+        <nav className={`min-h-0 flex-1 overflow-y-auto px-2 pb-4 ${search.active ? "hidden" : ""}`}>
           <div className="flex items-center justify-between px-2 pt-2 pb-2">
             <p className="kicker">{t.projects}</p>
             <button
@@ -152,6 +189,61 @@ export function Sidebar({
         <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} onMemory={onMemory} />
       </aside>
     </>
+  );
+}
+
+type FoundProps = { search: ChatSearch; activeId: string | null; projects: ProjectSummary[]; onSelect: (id: string) => void };
+
+function Found({ search: { hits, pending, failed }, activeId, projects, onSelect }: FoundProps) {
+  const { t, chatTitle } = useI18n();
+  const status = failed ? t.searchFailed : hits.length ? t.chatsFound(hits.length) : pending ? t.searchingChats : t.nothingFound;
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4" aria-busy={pending}>
+      <p className="kicker px-2 pt-2 pb-2">{t.searchResults}</p>
+      {/* Read out as it changes; the list speaks for itself to those who see it. */}
+      <p role="status" className={hits.length ? "sr-only" : `px-2.5 text-sm ${failed ? "text-rust" : "text-muted"}`}>
+        {status}
+      </p>
+      <ul className="flex flex-col gap-0.5">
+        {hits.map((h) => {
+          const project = projects.find((p) => p.id === h.project_id)?.name;
+          return (
+            <li key={h.id}>
+              <button
+                type="button"
+                onClick={() => onSelect(h.id)}
+                aria-current={h.id === activeId ? "page" : undefined}
+                className={`block w-full rounded-[6px] border px-2.5 py-1.5 text-left transition-colors duration-150 ${
+                  h.id === activeId ? "border-line bg-elev" : "border-transparent hover:bg-elev"
+                }`}
+              >
+                <span className="block truncate text-sm text-ink">
+                  {project && <span className="text-faint">{project} / </span>}
+                  {h.matched === "title" ? <Marked parts={h.snippet} /> : chatTitle(h.title)}
+                </span>
+                {h.matched === "message" && (
+                  <span className="mt-0.5 line-clamp-2 text-xs leading-snug break-words text-muted">
+                    <Marked parts={h.snippet} />
+                  </span>
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function Marked({ parts }: { parts: SnippetPart[] }) {
+  return parts.map((p, i) =>
+    p.hit ? (
+      <mark key={i} className="rounded-[2px] bg-wash-blue text-accent-ink">
+        {p.text}
+      </mark>
+    ) : (
+      p.text
+    ),
   );
 }
 

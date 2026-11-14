@@ -61,6 +61,9 @@ pub struct Trace {
     /// At the prices of the day the reply ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<crate::prices::Cost>,
+    /// How long the model took to say or think anything, each round it was asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starts_ms: Vec<u64>,
 }
 
 /// A trace being written while the reply runs.
@@ -87,6 +90,7 @@ impl Recorder {
                 notes: Vec::new(),
                 version: format!("{}+{}", crate::VERSION, crate::COMMIT),
                 cost: None,
+                starts_ms: Vec::new(),
             },
             started: Instant::now(),
         }
@@ -102,6 +106,10 @@ impl Recorder {
         self.trace.usage.cached_input_tokens += usage.cached_input_tokens;
         self.trace.usage.output_tokens += usage.output_tokens;
         self.trace.usage.reasoning_tokens += usage.reasoning_tokens;
+    }
+
+    pub fn began(&mut self, after: Duration) {
+        self.trace.starts_ms.push(millis(after));
     }
 
     pub fn note(&mut self, note: impl Into<String>) {

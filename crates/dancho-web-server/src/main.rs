@@ -18,6 +18,7 @@ mod projects;
 mod queue;
 mod reply_text;
 mod report;
+mod search;
 mod tools;
 mod trace;
 mod voice;

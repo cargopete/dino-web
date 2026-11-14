@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -35,6 +35,7 @@ async function toError(res: Response): Promise<ApiError> {
 
 export const api = {
   listChats: () => call<ChatSummary[]>("/chats"),
+  searchChats: (q: string, signal: AbortSignal) => call<ChatHit[]>(`/chats/search?q=${encodeURIComponent(q)}`, { signal }),
   createChat: (ghost = false, project?: string) =>
     call<ChatSummary>(`/chats${ghost ? "?ghost=true" : project ? `?project=${encodeURIComponent(project)}` : ""}`, { method: "POST", body: "{}" }),
   getChat: (id: string) => call<Chat>(`/chats/${id}`),
@@ -52,8 +53,11 @@ export const api = {
   logout: () => call<void>("/auth/logout", { method: "POST" }),
   login: (username: string, password: string) =>
     call<Me>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
-  register: (username: string, password: string, code: string) =>
-    call<Me>("/auth/register", { method: "POST", body: JSON.stringify({ username, password, code: code || undefined }) }),
+  register: (username: string, password: string, code: string, town: string) =>
+    call<Me>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ username, password, code: code || undefined, town: town.trim() || undefined }),
+    }),
   changePassword: (current: string, password: string) =>
     call<Me>("/auth/password", { method: "POST", body: JSON.stringify({ current, password }) }),
   consent: (accept: boolean) => call<Me>("/consent", { method: "POST", body: JSON.stringify({ accept }) }),

@@ -1,7 +1,8 @@
 // Wire types from RFC-0001 to RFC-0005.
 
 // `image` is the picture a read page names for itself, such as a product photo.
-export type Source = { title: string; url: string; snippet: string; image?: string };
+// `read`: the model was given the page itself, not only a search result's line about it.
+export type Source = { title: string; url: string; snippet: string; image?: string; read?: boolean };
 
 export type ImageRef = { id: string; url: string };
 
@@ -25,13 +26,17 @@ export type Model = { key: string; name: string; level: Level; default: boolean;
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string };
+export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string };
 
 export type Rating = 1 | -1;
 
 export type Feedback = { rating: Rating; comment: string | null };
 
 export type ChatSummary = { id: string; title: string; updated_at: string; project_id?: string | null };
+
+// A chat a search found. `snippet` is the words round the match in a message, or the title when only that matched.
+export type SnippetPart = { text: string; hit: boolean };
+export type ChatHit = ChatSummary & { matched: "title" | "message"; snippet: SnippetPart[] };
 
 export type ProjectSummary = { id: string; name: string; updated_at: string };
 export type ProjectFile = { id: string; url: string; name: string; media_type: string; chars: number };

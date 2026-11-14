@@ -187,7 +187,11 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             }}
           />
         ) : (
-          <EmptyState mode={c.mode} onPick={(prompt) => void send(prompt)} />
+          <EmptyState
+            mode={c.mode}
+            onPick={(prompt) => void send(prompt)}
+            resume={c.leftIdle && { title: c.leftIdle.title, onResume: () => c.select(c.leftIdle!.id) }}
+          />
         )}
         <Composer
           key={c.mode}

@@ -22,6 +22,8 @@ pub struct SearchResults {
     pub answer: Option<String>,
     pub knowledge: Option<String>,
     pub organic: Vec<Source>,
+    /// The query these are for, when the one asked found nothing and was loosened.
+    pub loosened: Option<String>,
 }
 
 impl Serper {
@@ -59,6 +61,23 @@ impl Serper {
             .ok()?;
         let body: serde_json::Value = response.error_for_status().ok()?.json().await.ok()?;
         body["balance"].as_i64()
+    }
+
+    /// One search in eight came back empty, each time with `site:` or a quoted
+    /// phrase. Such a query is tried once more without them.
+    pub async fn search_loosely(
+        &self,
+        query: &str,
+        num: u8,
+        locale: Option<(&str, &str)>,
+    ) -> Result<SearchResults, String> {
+        let found = self.search(query, num, locale).await?;
+        let Some(loose) = loosened(query).filter(|_| found.is_empty()) else {
+            return Ok(found);
+        };
+        let mut found = self.search(&loose, num, locale).await?;
+        found.loosened = Some(loose);
+        Ok(found)
     }
 
     pub async fn search(
@@ -141,6 +160,26 @@ impl Serper {
     }
 }
 
+impl SearchResults {
+    fn is_empty(&self) -> bool {
+        self.organic.is_empty() && self.answer.is_none() && self.knowledge.is_none()
+    }
+}
+
+/// The query without its quotes and with each `site:` left as a plain word.
+/// None when it had neither.
+fn loosened(query: &str) -> Option<String> {
+    let loose = query
+        .replace(['"', '“', '”', '„'], " ")
+        .split_whitespace()
+        .map(|word| word.strip_prefix("site:").unwrap_or(word))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let same = query.split_whitespace().collect::<Vec<_>>().join(" ") == loose;
+    (!same && !loose.is_empty()).then_some(loose)
+}
+
 /// The URL without the parameters that only say where a click came from,
 /// such as Google's `srsltid` and `utm_source`.
 pub fn without_tracking(raw: &str) -> String {
@@ -162,6 +201,8 @@ pub fn without_tracking(raw: &str) -> String {
                     | "mc_cid"
                     | "mc_eid"
                     | "_ga"
+                    | "at_medium"
+                    | "at_campaign"
             )
     };
     let kept: Vec<(String, String)> = url
@@ -252,6 +293,7 @@ impl From<SerperResponse> for SearchResults {
                     ..Source::default()
                 })
                 .collect(),
+            loosened: None,
         }
     }
 }
@@ -262,6 +304,12 @@ pub fn render(results: &SearchResults, first: usize) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
+    if let Some(loose) = &results.loosened {
+        let _ = write!(
+            out,
+            "Nothing matched the query as written, so these are for: {loose}\n\n"
+        );
+    }
     if let Some(answer) = &results.answer {
         let _ = write!(out, "Answer box: {answer}\n\n");
     }
@@ -371,6 +419,48 @@ mod tests {
                 "https://news.example/story"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn an_empty_search_is_tried_again_without_quotes_and_site() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let asked = seen.clone();
+        let serper = axum::Router::new().route(
+            "/search",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let asked = asked.clone();
+                async move {
+                    let query = body["q"].as_str().unwrap().to_owned();
+                    let found = if query.contains('"') || query.contains("site:") {
+                        json!([])
+                    } else {
+                        json!([{ "title": "Review", "link": "https://www.bnb.bg/review" }])
+                    };
+                    asked.lock().unwrap().push(query);
+                    axum::Json(json!({ "organic": found }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/search", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, serper).await.unwrap() });
+        let search = Serper::with_endpoint("key".into(), endpoint);
+
+        let query = "site:bnb.bg \"Икономически преглед, 1/2026\" депозити";
+        let results = search.search_loosely(query, 6, None).await.unwrap();
+        let loose = "bnb.bg Икономически преглед, 1/2026 депозити";
+        assert_eq!(*seen.lock().unwrap(), [query, loose]);
+        assert_eq!(results.loosened.as_deref(), Some(loose));
+        assert!(render(&results, 1).starts_with(
+            "Nothing matched the query as written, so these are for: bnb.bg Икономически"
+        ));
+
+        // A plain query that finds nothing has nothing to loosen.
+        seen.lock().unwrap().clear();
+        assert_eq!(loosened("плодни дръвчета цени"), None);
+        let results = search.search_loosely("\"\"", 6, None).await.unwrap();
+        assert_eq!(results.loosened, None);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]

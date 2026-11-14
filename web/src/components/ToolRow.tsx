@@ -48,6 +48,12 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "hotel_prices") {
     return { verb: running ? t.checkingHotels : t.checkedHotels, object: tool.input.query ?? "" };
   }
+  if (tool.name === "news") {
+    return { verb: running ? t.readingHeadlines : t.readHeadlines, object: "" };
+  }
+  if (tool.name === "weather") {
+    return { verb: running ? t.checkingWeather : t.checkedWeather, object: tool.input.place ?? "" };
+  }
   if (tool.name === "make_spreadsheet") {
     return { verb: running ? t.makingSpreadsheet : t.madeSpreadsheet, object: tool.input.title ?? "" };
   }
