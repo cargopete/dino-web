@@ -156,6 +156,7 @@ const en = {
     problems: {
       mic: "Microphone access was refused.",
       transcribe: "That was not caught. Say it again.",
+      speak: "The answer could not be spoken, so here it is in writing.",
       reply: "The answer did not come through. Try again.",
       daily_limit: "Today's messages are used up.",
       call_unavailable: "Calls are not set up on this server.",
@@ -431,6 +432,7 @@ const bg: Strings = {
     problems: {
       mic: "Достъпът до микрофона е отказан.",
       transcribe: "Не те чух добре. Кажи го пак.",
+      speak: "Отговорът не можа да се изговори, ето го написан.",
       reply: "Отговорът не дойде. Опитай пак.",
       daily_limit: "Съобщенията за днес свършиха.",
       call_unavailable: "Разговорите не са настроени на този сървър.",
