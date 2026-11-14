@@ -147,6 +147,8 @@ const en = {
   call: {
     start: "Call dancho",
     hangUp: "Hang up",
+    misheard: "Not what I said",
+    marked: "Marked as misheard. Say it again.",
     mute: "Mute",
     unmute: "Unmute",
     starting: "Connecting",
@@ -426,6 +428,8 @@ const bg: Strings = {
   call: {
     start: "Обади се на Данчо",
     hangUp: "Затвори",
+    misheard: "Не това казах",
+    marked: "Отбелязах, че не съм чул. Кажи го пак.",
     mute: "Без звук",
     unmute: "Със звук",
     starting: "Свързване",

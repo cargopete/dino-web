@@ -5632,3 +5632,37 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
     let (status, _) = send(&app, "POST", "/api/messages/nope/call-timing", Some(timing)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_misheard_question_is_marked_in_its_trace() {
+    let factory = scripted(vec![vec![saying("Не е опасно.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+    let chat = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Колко е опасно ракийното вино?" })),
+    )
+    .await;
+    let question = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "user")
+        .unwrap()
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/messages/{question}/misheard");
+    let (status, _) = send(&app, "POST", &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let trace: Value = serde_json::from_str(&trace).unwrap();
+    assert_eq!(trace["notes"], json!([api::MISHEARD]));
+    let (status, _) = send(&app, "POST", "/api/messages/nope/misheard", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

@@ -83,6 +83,7 @@ export const api = {
     call<{ text: string }>(`/transcribe${lang ? `?lang=${lang}` : ""}`, { method: "POST", body: audio, headers: { "content-type": audio.type || "audio/webm" } }),
   callTiming: (messageId: string, timing: { transcribed: number; first_text?: number; first_sound?: number }) =>
     call<void>(`/messages/${messageId}/call-timing`, { method: "POST", body: JSON.stringify(timing) }),
+  misheard: (questionId: string) => call<void>(`/messages/${questionId}/misheard`, { method: "POST" }),
   upload: (jpeg: Blob, ghost = false) =>
     call<Upload>(uploads(ghost), { method: "POST", body: jpeg, headers: { "content-type": "image/jpeg" } }),
   uploadFile: (file: File, ghost = false) =>
