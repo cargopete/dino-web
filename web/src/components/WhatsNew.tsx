@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { IconClose } from "./Icons";
 
 // Bump when there is something new to announce; each device shows it once.
-const ANNOUNCEMENT = "2026-11-13";
+const ANNOUNCEMENT = "2026-11-14";
 const KEY = "dancho.news-seen";
 
 const copy = {
@@ -13,10 +13,10 @@ const copy = {
     title: "New in dancho",
     lead: "A few things it can do now:",
     items: [
-      ["Long documents", "Ask for coursework or a long story and it writes the document a chapter at a time, adding to the same file."],
-      ["Pictures of products", "When it recommends something from a shop, you see the product's photo under the answer."],
-      ["Food diary", "Tell it what you ate and it keeps the day, with calories and macros, to look back on."],
-      ["A fresh chat", "Come back after a few hours and a new chat is waiting, so a new question does not land in an old one."],
+      ["Weather", "Ask about the weather and it reads a proper forecast for your town, not a search result."],
+      ["Find an old chat", "Type a word in the search box above the chat list to see where it was said."],
+      ["Today's news", "The day's stories now come straight from BNT, Nova, bTV, Darik and the BBC, and sooner."],
+      ["Back to where you were", "When a fresh chat opens after a long break, one tap takes you back to the last one."],
     ],
     go: "Try it",
   },
@@ -24,10 +24,10 @@ const copy = {
     title: "Ново в dancho",
     lead: "Няколко неща, които вече може:",
     items: [
-      ["Дълги документи", "Поискай курсова работа или дълъг разказ и ще пише документа глава по глава, в един и същи файл."],
-      ["Снимки на продуктите", "Когато препоръча нещо от магазин, под отговора се вижда снимката му."],
-      ["Хранителен дневник", "Кажи какво си яла или ял и ще запази деня с калориите и макросите, за да ги видиш после."],
-      ["Нов разговор", "Като се върнеш след няколко часа, те чака нов разговор, за да не попадне новият въпрос в стар."],
+      ["Времето", "Питай за времето и ще прочете истинска прогноза за твоя град, а не резултат от търсене."],
+      ["Намери стар чат", "Напиши дума в полето за търсене над списъка с чатове и ще видиш къде е казана."],
+      ["Новините днес", "Новините от деня вече идват направо от БНТ, Nova, bTV, Дарик и Би Би Си, и то по-бързо."],
+      ["Обратно към разговора", "Когато след дълга пауза се отвори нов разговор, с едно докосване се връщаш в предишния."],
     ],
     go: "Пробвай",
   },
