@@ -249,6 +249,13 @@ const en = {
   searchingProject: "Searching the project for",
   searchedProject: "Searched the project for",
   projectFile: "Project file",
+  searchChats: "Search chats",
+  clearSearch: "Clear search",
+  searchResults: "Found",
+  searchingChats: "Searching",
+  nothingFound: "Nothing found.",
+  searchFailed: "The search did not work. Try again.",
+  chatsFound: (n: number) => (n === 1 ? "1 chat found" : `${n} chats found`),
 };
 
 export type Strings = typeof en;
@@ -498,6 +505,13 @@ const bg: Strings = {
   searchingProject: "Търся в проекта за",
   searchedProject: "Потърсих в проекта за",
   projectFile: "Файл от проекта",
+  searchChats: "Търси в чатовете",
+  clearSearch: "Изчисти търсенето",
+  searchResults: "Намерени",
+  searchingChats: "Търся",
+  nothingFound: "Нищо не е намерено.",
+  searchFailed: "Търсенето не успя. Опитай пак.",
+  chatsFound: (n: number) => (n === 1 ? "Намерен е 1 чат" : `Намерени са ${n} чата`),
 };
 
 const STRINGS: Record<Lang, Strings> = { en, bg };

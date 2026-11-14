@@ -34,6 +34,10 @@ export type Feedback = { rating: Rating; comment: string | null };
 
 export type ChatSummary = { id: string; title: string; updated_at: string; project_id?: string | null };
 
+// A chat a search found. `snippet` is the words round the match in a message, or the title when only that matched.
+export type SnippetPart = { text: string; hit: boolean };
+export type ChatHit = ChatSummary & { matched: "title" | "message"; snippet: SnippetPart[] };
+
 export type ProjectSummary = { id: string; name: string; updated_at: string };
 export type ProjectFile = { id: string; url: string; name: string; media_type: string; chars: number };
 // "whole": the files go to the model in full; "search": it searches them.

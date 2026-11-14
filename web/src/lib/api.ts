@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -35,6 +35,7 @@ async function toError(res: Response): Promise<ApiError> {
 
 export const api = {
   listChats: () => call<ChatSummary[]>("/chats"),
+  searchChats: (q: string, signal: AbortSignal) => call<ChatHit[]>(`/chats/search?q=${encodeURIComponent(q)}`, { signal }),
   createChat: (ghost = false, project?: string) =>
     call<ChatSummary>(`/chats${ghost ? "?ghost=true" : project ? `?project=${encodeURIComponent(project)}` : ""}`, { method: "POST", body: "{}" }),
   getChat: (id: string) => call<Chat>(`/chats/${id}`),

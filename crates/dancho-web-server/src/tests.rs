@@ -4873,3 +4873,465 @@ async fn the_weather_comes_from_open_meteo_cited_once_and_capped_at_four() {
     assert!(results[4].output.is_error);
     assert!(results[4].output.content.contains("no more of these"));
 }
+
+/// What a search for `q` gives the person with this session, as (chat, where
+/// it matched, the matched words of the snippet).
+async fn found(app: &Router, cookie: &str, q: &str) -> Vec<(String, String, Vec<String>)> {
+    let (status, _, body) = call(app, "GET", &search_uri(q), Some(cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "{q}: {body}");
+    let chats: Vec<Value> = serde_json::from_str(&body).unwrap();
+    chats
+        .iter()
+        .map(|c| {
+            assert!(c["updated_at"].is_string(), "{c}");
+            let hits = c["snippet"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["hit"] == true)
+                .map(|p| p["text"].as_str().unwrap().to_owned())
+                .collect();
+            (
+                c["id"].as_str().unwrap().to_owned(),
+                c["matched"].as_str().unwrap().to_owned(),
+                hits,
+            )
+        })
+        .collect()
+}
+
+fn search_uri(q: &str) -> String {
+    use std::fmt::Write as _;
+    q.bytes()
+        .fold(String::from("/api/chats/search?q="), |mut uri, b| {
+            let _ = write!(uri, "%{b:02X}");
+            uri
+        })
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn chats_are_found_by_what_was_said_in_them() {
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let probe = pool.clone();
+    let ghosts = db::open_ghosts().await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), scripted(vec![]))
+            .with_auth(auth, 10)
+            .with_ghosts(ghosts.clone(), None),
+    );
+    let (_, alice, _) = account(&app, "register", "alice", "correct horse").await;
+    let alice = alice.unwrap();
+    let (_, bob, _) = account(&app, "register", "bob", "bobs password").await;
+    let bob = bob.unwrap();
+    let chat = async |cookie: &str, uri: &str, said: &[(&str, &str)]| {
+        let (status, _, body) = call(&app, "POST", uri, Some(cookie), Some(json!({}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let place = if db::is_ghost(&id) { &ghosts } else { &probe };
+        for (role, content) in said {
+            db::add_message(place, &id, role, content, &[], None)
+                .await
+                .unwrap();
+        }
+        id
+    };
+    let dated = async |id: &str, day: u8| {
+        sqlx::query("UPDATE chats SET updated_at = ? WHERE id = ?")
+            .bind(format!("2026-01-{day:02}T00:00:00.000Z"))
+            .bind(id)
+            .execute(&probe)
+            .await
+            .unwrap();
+    };
+    let indexed = async |word: &str| {
+        // Fails if the index and the messages it points at have drifted apart.
+        sqlx::query(
+            "INSERT INTO message_search (message_search, rank) VALUES ('integrity-check', 1)",
+        )
+        .execute(&probe)
+        .await
+        .unwrap();
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM message_search WHERE message_search MATCH ?",
+        )
+        .bind(word)
+        .fetch_one(&probe)
+        .await
+        .unwrap()
+    };
+
+    let train = chat(
+        &alice,
+        "/api/chats",
+        &[
+            ("user", "Кога тръгва влакът за София? Трябва ми билет."),
+            (
+                "assistant",
+                "## Разписание\n\nВлакът за **София** тръгва в 10:30 от Централна гара.",
+            ),
+        ],
+    )
+    .await;
+    dated(&train, 1).await;
+    let baking = chat(
+        &alice,
+        "/api/chats",
+        &[(
+            "user",
+            "How do I bake Banitsa? No ticket needed, д-р Иванов.",
+        )],
+    )
+    .await;
+    call(
+        &app,
+        "PATCH",
+        &format!("/api/chats/{baking}"),
+        Some(&alice),
+        Some(json!({ "title": "Рецепти" })),
+    )
+    .await;
+    dated(&baking, 2).await;
+    let bobs = chat(
+        &bob,
+        "/api/chats",
+        &[("user", "София е столицата. Banitsa, билет, ticket.")],
+    )
+    .await;
+
+    let hit = |id: &str, matched: &str, hits: &[&str]| {
+        (
+            id.to_owned(),
+            matched.to_owned(),
+            hits.iter().map(|h| (*h).to_owned()).collect::<Vec<_>>(),
+        )
+    };
+    // Either alphabet in either case, by the start of a word, in the first
+    // message that says it.
+    for q in ["софия", "СОФИЯ", "Соф"] {
+        assert_eq!(
+            found(&app, &alice, q).await,
+            [hit(&train, "message", &["София"])],
+            "{q}"
+        );
+    }
+    for q in ["banitsa", "BANI", " bAn "] {
+        assert_eq!(
+            found(&app, &alice, q).await,
+            [hit(&baking, "message", &["Banitsa"])],
+            "{q}"
+        );
+    }
+    assert_eq!(found(&app, &alice, "офия").await, []);
+    // Every word typed, in one message; the snippet is a line of plain text.
+    assert_eq!(
+        found(&app, &alice, "гара влак").await,
+        [hit(&train, "message", &["Влакът", "гара"])]
+    );
+    let (_, _, body) = call(&app, "GET", &search_uri("гара влак"), Some(&alice), None).await;
+    let snippet: String = serde_json::from_str::<Value>(&body).unwrap()[0]["snippet"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        snippet,
+        "Разписание Влакът за София тръгва в 10:30 от Централна гара."
+    );
+    assert_eq!(found(&app, &alice, "гара banitsa").await, []);
+    assert_eq!(
+        found(&app, &alice, "рецеп").await,
+        [hit(&baking, "title", &["Рецепти"])]
+    );
+
+    // Newest first.
+    let newest_first = async || -> Vec<String> {
+        let mut ids = Vec::new();
+        for (id, _, _) in found(&app, &alice, "тръгва").await {
+            ids.push(id);
+        }
+        ids
+    };
+    db::add_message(
+        &probe,
+        &baking,
+        "assistant",
+        "Тръгва се от тестото.",
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
+    dated(&baking, 2).await;
+    assert_eq!(newest_first().await, [baking.as_str(), train.as_str()]);
+    dated(&train, 3).await;
+    assert_eq!(newest_first().await, [train.as_str(), baking.as_str()]);
+
+    // Nobody finds another person's chats, and nobody unknown finds any.
+    for q in ["софия", "banitsa", "билет", "ticket", "столицата"] {
+        let mine: Vec<String> = found(&app, &bob, q)
+            .await
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(mine, [bobs.as_str()], "{q}");
+        let hers = found(&app, &alice, q).await;
+        assert!(hers.iter().all(|(id, _, _)| *id != bobs), "{q}");
+    }
+    assert_eq!(found(&app, &bob, "рецепти").await, []);
+    assert_eq!(found(&app, &bob, "влак").await, []);
+    let (status, _, _) = call(&app, "GET", &search_uri("софия"), None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // What is typed is words to find, never FTS5 syntax.
+    assert_eq!(found(&app, &alice, "софия\" OR \"banitsa").await, []);
+    assert_eq!(found(&app, &alice, "софия OR banitsa").await, []);
+    assert_eq!(found(&app, &alice, "content:софия").await, []);
+    assert_eq!(found(&app, &alice, "banitsa NOT иванов").await, []);
+    for q in ["-софия", "соф*", "(софия)", "^софия", "\"софия", "софия\0"]
+    {
+        assert_eq!(
+            found(&app, &alice, q).await,
+            [hit(&train, "message", &["София"])],
+            "{q}"
+        );
+    }
+    assert_eq!(
+        found(&app, &alice, "д-р иван").await,
+        [hit(&baking, "message", &["д-р", "Иванов"])]
+    );
+    for q in [
+        "NEAR(софия билет, 5)",
+        "{title content}: софия",
+        "софия AND",
+        "'; DROP TABLE messages; --",
+        "\"\"\" ** (( )) :: -- ab",
+        "a:b\"c*(d)-e^f+g",
+    ] {
+        let theirs = found(&app, &alice, q).await;
+        assert!(theirs.iter().all(|(id, _, _)| *id != bobs), "{q}");
+    }
+    for (q, code) in [
+        ("", "too_short"),
+        ("с", "too_short"),
+        ("\"*-:()", "too_short"),
+        (&"ab ".repeat(34), "too_long"),
+    ] {
+        let (status, _, body) = call(&app, "GET", &search_uri(q), Some(&alice), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{q}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["code"], code);
+    }
+    let (status, _, _) = call(&app, "GET", "/api/chats/search", Some(&alice), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A ghost chat is not stored, so it is not found, stand-ins and all.
+    chat(
+        &alice,
+        "/api/chats?ghost=true",
+        &[("user", "Who paid IBAN_1 from EMAIL_1? София")],
+    )
+    .await;
+    assert_eq!(found(&app, &alice, "IBAN_1").await, []);
+    assert_eq!(found(&app, &alice, "email").await, []);
+    assert_eq!(found(&app, &alice, "софия").await.len(), 1);
+
+    // A project's chats are the person's own.
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(&alice),
+        Some(json!({ "name": "Апартамент" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rent = chat(
+        &alice,
+        &format!("/api/chats?project={project}"),
+        &[("user", "Колко е наемът?")],
+    )
+    .await;
+    let (_, _, body) = call(&app, "GET", &search_uri("наем"), Some(&alice), None).await;
+    let chats: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(chats.as_array().unwrap().len(), 1, "{chats}");
+    assert_eq!(chats[0]["id"], rent.as_str());
+    assert_eq!(chats[0]["project_id"], project.as_str());
+    assert_eq!(chats[0]["title"], "New chat");
+    assert_eq!(found(&app, &alice, "new chat").await, []);
+
+    // A subject moved to its own chat is found there.
+    let pets = chat(
+        &alice,
+        "/api/chats",
+        &[
+            ("user", "Какво ядат котките?"),
+            ("assistant", "Месо."),
+            ("user", "А папагалите?"),
+            ("assistant", "Семена."),
+        ],
+    )
+    .await;
+    assert_eq!(
+        found(&app, &alice, "папагал").await,
+        [hit(&pets, "message", &["папагалите"])]
+    );
+    let reply: String = sqlx::query_scalar(
+        "SELECT id FROM messages WHERE chat_id = ? AND role = 'assistant' ORDER BY seq DESC",
+    )
+    .bind(&pets)
+    .fetch_one(&probe)
+    .await
+    .unwrap();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{pets}/split"),
+        Some(&alice),
+        Some(json!({ "reply": reply })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let parrots = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        found(&app, &alice, "папагал").await,
+        [hit(&parrots, "message", &["папагалите"])]
+    );
+    assert_eq!(
+        found(&app, &alice, "котки").await,
+        [hit(&pets, "message", &["котките"])]
+    );
+
+    // No more than twenty at once, the newest of them.
+    let (_, _, body) = call(&app, "GET", "/api/me", Some(&alice), None).await;
+    let alice_id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for day in 1..=22 {
+        let id = db::create_chat(&probe, &alice_id, None).await.unwrap().id;
+        db::add_message(&probe, &id, "user", "жираф", &[], None)
+            .await
+            .unwrap();
+        db::rename_chat(&probe, &alice_id, &id, &format!("Жираф {day}"))
+            .await
+            .unwrap();
+        dated(&id, day).await;
+    }
+    let (_, _, body) = call(&app, "GET", &search_uri("жираф"), Some(&alice), None).await;
+    let chats: Vec<Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(chats.len(), 20);
+    assert_eq!(chats[0]["title"], "Жираф 22");
+    assert_eq!(chats[19]["title"], "Жираф 3");
+
+    // A deleted chat is gone from the results and from the index, and a
+    // deleted project or account takes all of its chats with it.
+    assert_eq!(indexed("софия").await, 3);
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/chats/{train}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(found(&app, &alice, "софия").await, []);
+    assert_eq!(found(&app, &alice, "влак").await, []);
+    assert_eq!(indexed("софия").await, 1, "only bob's is left");
+    assert_eq!(indexed("наемът").await, 1);
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(found(&app, &alice, "наем").await, []);
+    assert_eq!(indexed("наемът").await, 0);
+    let (status, _, _) = call(&app, "DELETE", "/api/me", Some(&bob), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(indexed("софия").await, 0);
+    assert_eq!(indexed("banitsa").await, 1, "alice's is untouched");
+    let (titles, chats): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM chat_title_search), (SELECT count(*) FROM chats)",
+    )
+    .fetch_one(&probe)
+    .await
+    .unwrap();
+    assert_eq!(titles, chats);
+    let stale: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM chat_title_search WHERE chat_id IN (?, ?, ?)")
+            .bind(&bobs)
+            .bind(&train)
+            .bind(&rent)
+            .fetch_one(&probe)
+            .await
+            .unwrap();
+    assert_eq!(stale, 0);
+}
+
+#[tokio::test]
+async fn what_was_said_before_the_search_index_existed_is_found() {
+    let path = temp_db();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let old = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations.to_mut().retain(|m| m.version < 14);
+    before.run(&old).await.unwrap();
+    sqlx::query("INSERT INTO users (id, name) VALUES ('local', 'Local')")
+        .execute(&old)
+        .await
+        .unwrap();
+    let chat = db::create_chat(&old, db::LOCAL_USER, None).await.unwrap();
+    db::rename_chat(&old, db::LOCAL_USER, &chat.id, "Почивка в Гърция")
+        .await
+        .unwrap();
+    for content in ["Колко струва фериботът до Тасос?", "", "Около 5 евро."]
+    {
+        db::add_message(&old, &chat.id, "user", content, &[], None)
+            .await
+            .unwrap();
+    }
+    old.close().await;
+
+    // Twice, as the server does on every start.
+    db::open(&path).await.unwrap().close().await;
+    let pool = db::open(&path).await.unwrap();
+    let app = api::router(Engine::new(
+        pool.clone(),
+        Tools::new(None),
+        scripted(vec![]),
+    ));
+    for (q, matched) in [("ФЕРИБОТ", "message"), ("гърц", "title")] {
+        let (status, body) = send(&app, "GET", &search_uri(q), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chats: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(chats.as_array().unwrap().len(), 1, "{q}: {chats}");
+        assert_eq!(chats[0]["id"], chat.id.as_str());
+        assert_eq!(chats[0]["matched"], matched);
+    }
+    sqlx::query("INSERT INTO message_search (message_search, rank) VALUES ('integrity-check', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+}

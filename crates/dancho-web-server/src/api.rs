@@ -35,6 +35,7 @@ pub fn router(engine: Engine) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/chats", get(list_chats).post(create_chat))
+        .route("/api/chats/search", get(search_chats))
         .route(
             "/api/chats/{id}",
             get(get_chat).patch(rename_chat).delete(delete_chat),
@@ -124,6 +125,39 @@ async fn list_chats(
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Vec<db::Chat>>> {
     Ok(Json(db::list_chats(&engine.pool, &user).await?))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    #[serde(default)]
+    q: String,
+}
+
+/// The chats whose title or messages hold every word of `q`. Ghost chats are
+/// in another database and are never among them.
+async fn search_chats(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Query(query): Query<Search>,
+) -> ApiResult<Json<Vec<crate::search::Found>>> {
+    use crate::search::MAX_QUERY_CHARS;
+    use crate::search::MIN_QUERY_CHARS;
+    let q = query.q.trim();
+    if q.chars().filter(|c| c.is_alphanumeric()).count() < MIN_QUERY_CHARS {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "too_short",
+            format!("a search needs at least {MIN_QUERY_CHARS} letters or digits"),
+        ));
+    }
+    if q.chars().count() > MAX_QUERY_CHARS {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "too_long",
+            format!("a search is at most {MAX_QUERY_CHARS} characters"),
+        ));
+    }
+    Ok(Json(crate::search::chats(&engine.pool, &user, q).await?))
 }
 
 #[derive(Deserialize, Default)]

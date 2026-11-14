@@ -69,7 +69,7 @@ const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const CITED_UNREAD: &str = "cited from search results only";
 /// Text this short before a file is made says what is about to be done.
 const PLAN_CHARS: usize = 300;
-const DEFAULT_TITLE: &str = "New chat";
+pub const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
      wholly in the wrong letters by mistake, such as \"Изbral\" for \"Избрал\", \"Данail\" for \
