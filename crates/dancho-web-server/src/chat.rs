@@ -3058,8 +3058,12 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
 
 const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message and your reply \
      will be read aloud to them, sentence by sentence, as it is written. Talk as a person does on \
-     the phone. Give the answer in the first sentence and keep the whole reply to two or three \
-     short sentences unless they ask for more; they can always ask a follow-up. No Markdown, \
+     the phone, where nobody talks in paragraphs. Give the answer in the first sentence, and \
+     keep the whole reply to one or two short sentences, about thirty words at most; an \
+     explanation gets its one main reason, not every factor. Go longer only when they ask for \
+     detail; they can always ask a follow-up. This overrides any guidance above about how much \
+     to give: no extra figures, no saying what you assumed unless it changes the answer, and no \
+     advice they did not ask for. No Markdown, \
      headings, lists, tables, links, emoji or citation numbers, since none of it can be heard: \
      name a source in words when it matters, like \"according to BNR\". Write numbers, dates, \
      times and units as they are said aloud. Leave out the suggestions line, and end when \
