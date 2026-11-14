@@ -281,7 +281,13 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
     );
     assert_eq!(
         *factory.tools_offered.lock().unwrap(),
-        ["web_search", "web_fetch", "food_diary", "update_memory"]
+        [
+            "web_search",
+            "web_fetch",
+            "weather",
+            "food_diary",
+            "update_memory"
+        ]
     );
 
     // The model saw the numbered result, not the raw Serper JSON.
@@ -2997,7 +3003,7 @@ async fn ghost_chats_leave_nothing_behind() {
     assert!(!prompt.contains("Plovdiv"), "the memory is not read");
     assert_eq!(
         *factory.tools_offered.lock().unwrap(),
-        ["web_fetch"],
+        ["web_fetch", "weather"],
         "no update_memory"
     );
     assert_eq!(
@@ -4788,4 +4794,81 @@ async fn a_long_document_grows_a_part_at_a_time() {
             .unwrap()
             .contains("no Word document has been made in this chat")
     );
+}
+
+#[tokio::test]
+async fn the_weather_comes_from_open_meteo_cited_once_and_capped_at_four() {
+    use crate::tools::weather::tests::fake_open_meteo;
+    use crate::tools::weather::tests::sofia;
+    use crate::tools::weather::tests::three_days;
+
+    let seen = Arc::default();
+    let weather = fake_open_meteo(sofia, (200, three_days()), Arc::clone(&seen)).await;
+    let mut round = calling("w1", "weather", json!({ "place": "Sofia" }));
+    for id in ["w2", "w3", "w4", "w5"] {
+        let again = calling(
+            id,
+            "weather",
+            json!({ "place": "Sofia, Moldova", "days": 1 }),
+        );
+        round.splice(1..1, again.into_iter().take(1));
+    }
+    let factory = scripted(vec![vec![
+        round,
+        saying("In Sofia today: 4° to 13°, showers [1]."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(None).with_weather(weather);
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Weather this weekend?" })),
+    )
+    .await;
+
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(
+        done["content"],
+        "In Sofia today: 4° to 13°, showers [1](https://open-meteo.com/)."
+    );
+    assert_eq!(
+        done["sources"].as_array().unwrap().len(),
+        1,
+        "one source, however many places"
+    );
+    let shown = &events.iter().find(|(n, _)| n == "tool_done").unwrap().1;
+    assert_eq!(shown["summary"], "Sofia, Sofia-Capital, Bulgaria");
+    let forecasts = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path == "forecast")
+        .count();
+    assert_eq!(forecasts, 4, "the fifth lookup is refused");
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert_eq!(offered[..2], ["web_fetch", "weather"], "needs no key");
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("from the weather tool, not web_search"),
+        "{prompt}"
+    );
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("second input should be tool results: {inputs:?}");
+    };
+    assert!(results[0].output.content.starts_with(
+        "[1] Open-Meteo\nhttps://open-meteo.com/\nWeather for Sofia, Sofia-Capital, Bulgaria"
+    ));
+    assert!(
+        results[1]
+            .output
+            .content
+            .contains("Weather for Sofia, Drochia, Moldova")
+    );
+    assert!(results[4].output.is_error);
+    assert!(results[4].output.content.contains("no more of these"));
 }

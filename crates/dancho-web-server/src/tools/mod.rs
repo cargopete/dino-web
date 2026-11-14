@@ -3,6 +3,7 @@ pub mod fetch;
 mod readable;
 pub mod search;
 pub mod transit;
+pub mod weather;
 
 use dancho_protocol::ToolCall;
 use dancho_protocol::ToolDefinition;
@@ -23,6 +24,7 @@ pub struct Tools {
     serper: Option<Serper>,
     transit: Option<transit::Transit>,
     serpapi: Option<fares::SerpApi>,
+    weather: weather::OpenMeteo,
     extractor: Option<crate::docs::Extractor>,
 }
 
@@ -36,6 +38,8 @@ pub enum Raw {
     Fares(fares::Fares),
     /// Times from the Sofia timetable, which is not a citable page.
     Timetable(String),
+    /// A forecast, cited by the service it came from.
+    Weather(weather::Forecast),
     Failed(String),
 }
 
@@ -68,6 +72,7 @@ impl Tools {
             serper,
             transit: None,
             serpapi: None,
+            weather: weather::OpenMeteo::default(),
             extractor: None,
         }
     }
@@ -133,6 +138,13 @@ impl Tools {
         self
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_weather(mut self, weather: weather::OpenMeteo) -> Self {
+        self.weather = weather;
+        self
+    }
+
     /// Searches left on the Serper account, when it says.
     pub async fn balance(&self) -> Option<i64> {
         self.serper.as_ref()?.balance().await
@@ -172,6 +184,7 @@ impl Tools {
                 "required": ["url"]
             }),
         });
+        tools.push(weather::definition());
         if self.transit.is_some() {
             tools.push(ToolDefinition {
                 name: transit::TRANSIT.into(),
@@ -245,6 +258,16 @@ impl Tools {
                         .answer(&args, time::OffsetDateTime::now_utc())
                         .await
                         .map_or_else(Raw::Failed, Raw::Timetable),
+                    Err(error) => Raw::Failed(format!("bad arguments: {error}")),
+                }
+            }
+            weather::WEATHER => {
+                match serde_json::from_value::<weather::Args>(call.arguments.clone()) {
+                    Ok(args) => self
+                        .weather
+                        .forecast(&args)
+                        .await
+                        .map_or_else(Raw::Failed, Raw::Weather),
                     Err(error) => Raw::Failed(format!("bad arguments: {error}")),
                 }
             }
@@ -354,11 +377,22 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
             summary: lang.timetable(),
             new_sources: Vec::new(),
         },
+        Raw::Weather(forecast) => forecast_done(forecast, sources),
         Raw::Failed(message) => Done {
             summary: message.clone(),
             output: ToolOutput::error(message),
             new_sources: Vec::new(),
         },
+    }
+}
+
+fn forecast_done(forecast: weather::Forecast, sources: &mut Vec<Source>) -> Done {
+    let mut new_sources = Vec::new();
+    let number = cite(&forecast.source, sources, &mut new_sources);
+    Done {
+        output: ToolOutput::success(weather::render(&forecast, number)),
+        summary: forecast.place,
+        new_sources,
     }
 }
 

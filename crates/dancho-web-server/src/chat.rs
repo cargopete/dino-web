@@ -54,6 +54,8 @@ const MAX_FETCHES: usize = 4;
 const MAX_GIVEN_FETCHES: usize = 4;
 /// Fare and hotel lookups, each one search of a small monthly allowance.
 const MAX_FARES: usize = 2;
+/// Enough to set a few towns side by side.
+const MAX_FORECASTS: usize = 4;
 const MAX_PROJECT_SEARCHES: usize = 6;
 /// About 100,000 characters of a file, enough for an essay on a long one.
 const MAX_PROJECT_READS: usize = 8;
@@ -154,6 +156,7 @@ struct Draft {
     fetches: usize,
     given_fetches: usize,
     fares: usize,
+    forecasts: usize,
     project_searches: usize,
     project_reads: usize,
     /// Page reads that failed and were not counted.
@@ -817,6 +820,7 @@ impl Engine {
             fetches: 0,
             given_fetches: 0,
             fares: 0,
+            forecasts: 0,
             project_searches: 0,
             project_reads: 0,
             returned: 0,
@@ -2260,6 +2264,7 @@ fn looks_up(tool: &str) -> bool {
             | tools::FETCH
             | tools::fares::FLIGHTS
             | tools::fares::HOTELS
+            | tools::weather::WEATHER
             | crate::projects::SEARCH
             | crate::projects::READ
     )
@@ -2325,6 +2330,10 @@ fn refusal(
         tools::fares::FLIGHTS | tools::fares::HOTELS => {
             draft.fares += 1;
             draft.fares > MAX_FARES
+        }
+        tools::weather::WEATHER => {
+            draft.forecasts += 1;
+            draft.forecasts > MAX_FORECASTS
         }
         // Local and quick, so the web's time limit does not apply.
         crate::projects::SEARCH => {
@@ -2718,7 +2727,7 @@ fn system_prompt(
          checked. When a comparison includes {model}, say that it writes this reply, give the \
          evidence on each side and leave the choice to the person. Today's date is {today} (UTC).\n\n\
          Use web_search whenever the answer could depend on current or checkable information: \
-         news, prices, opening hours, schedules, people, products, laws, sports, weather, or \
+         news, prices, opening hours, schedules, people, products, laws, sports, or \
          anything after your training. Search again with a better query if the first results \
          are weak. Use web_fetch to read a page when the snippets are not enough or the user \
          gives a link. Do not search for things you can answer reliably from general knowledge, but a named \
@@ -2736,7 +2745,7 @@ fn system_prompt(
          such as dates, where they leave from or how many are going, search on a sensible \
          default (from where they live or else Sofia, the month they named, two adults, and \
          never fewer than they imply: \"we\" is at least two), say what you assumed, and ask \
-         your question at the end, not instead of searching.\n\n\
+         your question at the end, not instead of searching. {WEATHER_RULE}\n\n\
          {PRICES_RULE}\n\n\
          When you use search results or a page you read, cite them inline as Markdown links \
          with their numbers, like [1](https://example.com), right after the claim they \
@@ -2974,6 +2983,10 @@ const PRICES_RULE: &str = "Prices, dates, timetables and availability are always
      the one result asked for rather than several equivalents. When the person weighs \
      several products or places over a chat, keep the ones still in the running with their \
      key figures in one short list, and offer it as a spreadsheet.";
+
+const WEATHER_RULE: &str = "The weather and forecasts come from the weather tool, not \
+     web_search: for the place asked about, else by the same default, where they live or else \
+     Sofia, and the reply says which place it is for.";
 
 const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the person's language before \
      you say what it is: when the shops in the results sell something else under that word \
