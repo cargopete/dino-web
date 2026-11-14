@@ -21,6 +21,7 @@ function Svg({ children, ...props }: P) {
   );
 }
 
+export const IconRefresh = (p: P) => <Svg {...p}><path d="M19 12a7 7 0 1 1-2.05-4.95M19 4.5V8h-3.5" /></Svg>;
 export const IconPlus = (p: P) => <Svg {...p}><path d="M12 5v14M5 12h14" /></Svg>;
 export const IconMenu = (p: P) => <Svg {...p}><path d="M4 7h16M4 12h16M4 17h10" /></Svg>;
 export const IconClose = (p: P) => <Svg {...p}><path d="M6 6l12 12M18 6L6 18" /></Svg>;

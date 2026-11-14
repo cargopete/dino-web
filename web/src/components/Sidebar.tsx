@@ -1,12 +1,12 @@
 "use client";
 
-import { Version } from "./Version";
+import { useRelease, Version } from "./Version";
 import Link from "next/link";
 import { useI18n } from "@/lib/i18n";
 import type { ChatSummary, Me, ProjectSummary, SnippetPart } from "@/lib/types";
 import { useChatSearch, type ChatSearch } from "@/lib/useChatSearch";
 import { ChatItem } from "./ChatItem";
-import { IconClose, IconPlus, IconSearch } from "./Icons";
+import { IconClose, IconPlus, IconRefresh, IconSearch } from "./Icons";
 import { InstallButton } from "./InstallButton";
 import { useEffect, useRef, useState } from "react";
 import { TEXT_SIZES, useTextSize } from "@/lib/textSize";
@@ -53,6 +53,7 @@ export function Sidebar({
 }: Props) {
   const { t } = useI18n();
   const search = useChatSearch();
+  const release = useRelease();
   const field = useRef<HTMLInputElement>(null);
   // A project's chats are listed on its own page, unless the projects did not load.
   const loose = projectsFailed ? chats : chats.filter((c) => !c.project_id);
@@ -80,14 +81,29 @@ export function Sidebar({
           >
             dancho<span className="text-rust">.</span>
           </Link>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.closeList}
-            className="grid size-8 place-items-center rounded-[6px] text-muted hover:text-ink md:hidden"
-          >
-            <IconClose />
-          </button>
+          <div className="flex items-center gap-1">
+            {/* An installed app has no reload of its own, and keeps an old release until asked. */}
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              aria-label={release.stale ? t.reloadNew : t.reload}
+              title={release.stale ? t.reloadNew : t.reload}
+              className={`relative grid size-8 place-items-center rounded-[6px] transition-colors active:scale-[0.96] ${
+                release.stale ? "text-accent" : "text-muted hover:text-ink"
+              }`}
+            >
+              <IconRefresh />
+              {release.stale && <span className="absolute top-1 right-1 size-2 rounded-full bg-rust" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t.closeList}
+              className="grid size-8 place-items-center rounded-[6px] text-muted hover:text-ink md:hidden"
+            >
+              <IconClose />
+            </button>
+          </div>
         </div>
         <div className="flex flex-col gap-2 p-3">
           <button
@@ -186,7 +202,7 @@ export function Sidebar({
             </ul>
           )}
         </nav>
-        <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} onMemory={onMemory} />
+        <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} onMemory={onMemory} release={release} />
       </aside>
     </>
   );
@@ -247,9 +263,9 @@ function Marked({ parts }: { parts: SnippetPart[] }) {
   );
 }
 
-type AccountProps = { me: Me; onSignOut: () => void; onDeleteAccount: () => void; onMemory: () => void };
+type AccountProps = { me: Me; onSignOut: () => void; onDeleteAccount: () => void; onMemory: () => void; release: ReturnType<typeof useRelease> };
 
-function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
+function Account({ me, onSignOut, onDeleteAccount, onMemory, release }: AccountProps) {
   const { t } = useI18n();
   const { used, limit, images_used, images_limit } = me.usage;
   const [menu, setMenu] = useState(false);
@@ -326,7 +342,7 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory }: AccountProps) {
           {t.imageUsage(images_used ?? 0, images_limit)}
         </p>
       )}
-      <Version />
+      <Version server={release.server} stale={release.stale} />
     </div>
   );
 }

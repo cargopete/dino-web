@@ -7,16 +7,29 @@ const WEB = { version: process.env.NEXT_PUBLIC_VERSION ?? "", commit: process.en
 
 const tag = (r: { version?: string; commit?: string }) => [r.version && `v${r.version}`, r.commit].filter(Boolean).join(" · ");
 
-// One line while the page and the API are the same release; both when they differ.
-export function Version() {
-  const [server, setServer] = useState<{ version?: string; commit?: string } | null>(null);
+type Release = { version?: string; commit?: string };
+
+// The API's release, asked again whenever the page comes back into view, so a
+// phone left open for days still notices a new one. `stale` means this page
+// is older than the server: a reload gets the new one.
+export function useRelease() {
+  const [server, setServer] = useState<Release | null>(null);
   useEffect(() => {
-    api.health().then(setServer, () => {});
+    const ask = () => api.health().then(setServer, () => {});
+    ask();
+    const onShow = () => document.visibilityState === "visible" && ask();
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
   }, []);
-  const same = !server || (server.version === WEB.version && server.commit === WEB.commit);
+  const stale = !!server && (server.version !== WEB.version || server.commit !== WEB.commit);
+  return { server, stale };
+}
+
+// One line while the page and the API are the same release; both when they differ.
+export function Version({ server, stale }: { server: Release | null; stale: boolean }) {
   return (
     <p className="label text-faint select-all" title="dancho release">
-      {same ? tag(WEB) : `web ${tag(WEB)} · api ${tag(server)}`}
+      {stale && server ? `web ${tag(WEB)} · api ${tag(server)}` : tag(WEB)}
     </p>
   );
 }
