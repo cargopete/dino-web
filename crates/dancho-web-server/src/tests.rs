@@ -2701,6 +2701,73 @@ async fn text_before_other_tools_is_kept_and_narration_stands_in_for_no_answer()
 }
 
 #[tokio::test]
+async fn a_failed_page_read_is_not_counted() {
+    // Loopback is refused before any request, which stands in for a page that fails.
+    let fetching = |i: usize| {
+        let url = format!("http://localhost/{i}");
+        calling(&format!("f{i}"), "web_fetch", json!({ "url": url }))
+    };
+    let mut round: Vec<ModelEvent> = (0..4)
+        .flat_map(|i| fetching(i).into_iter().take(1))
+        .collect();
+    round.push(ModelEvent::Finished {
+        reason: StopReason::ToolUse,
+    });
+    let factory = scripted(vec![vec![round, fetching(4), saying("Done.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+    send(&app, "POST", &uri, Some(json!({ "content": "Read these" }))).await;
+
+    let inputs = factory.inputs.lock().unwrap();
+    let TurnInput::ToolResults { results, .. } = &inputs[2] else {
+        panic!("the third turn is the fifth read's result");
+    };
+    let fifth = &results[0].output.content;
+    assert!(fifth.contains("not public"), "{fifth}");
+    // Four were handed back and no more, so this one counts.
+    assert!(fifth.contains("and 3 page reads"), "{fifth}");
+}
+
+#[tokio::test]
+async fn a_line_before_a_file_is_the_plan_and_a_long_text_is_the_answer() {
+    let making = || calling("d1", "make_document", json!({ "title": "T" }));
+    let long = "Ето отговора. ".repeat(30);
+    let factory = scripted(vec![
+        vec![
+            saying_then("Подготвям документа.", making()),
+            saying("Документът не беше направен."),
+        ],
+        vec![saying_then(&long, making()), saying("Готово.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let uri = format!("/api/chats/{id}/messages");
+
+    let mut replies = Vec::new();
+    for content in ["Направи документ", "Пак"] {
+        let (_, body) = send(&app, "POST", &uri, Some(json!({ "content": content }))).await;
+        let done = sse_events(&body)
+            .into_iter()
+            .find(|(n, _)| n == "done")
+            .unwrap()
+            .1;
+        replies.push(done["content"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(replies[0], "Документът не беше направен.");
+    assert_eq!(replies[1], format!("{long}\n\nГотово."));
+
+    let (_, body) = send(&app, "GET", &format!("/api/admin/chats/{id}"), None).await;
+    assert!(
+        body.contains("dropped text written before a file"),
+        "{body}"
+    );
+    assert!(body.contains("starts_ms"), "{body}");
+}
+
+#[tokio::test]
 async fn a_reply_may_search_six_times() {
     let hits = Arc::new(AtomicUsize::new(0));
     let endpoint = fake_serper(hits.clone(), Arc::default()).await;

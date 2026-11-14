@@ -20,9 +20,20 @@ impl Lang {
         }
     }
 
+    /// What `web_fetch` asks pages for.
+    pub fn accept_language(self) -> &'static str {
+        match self {
+            Self::En => "en,bg;q=0.5",
+            Self::Bg => "bg-BG,bg;q=0.9,en;q=0.5",
+        }
+    }
+
     pub fn reply_rule(self) -> &'static str {
         match self {
-            Self::En => "Answer in the language the user writes in.",
+            Self::En => {
+                "Answer in the language the user writes in; what counts is the language of \
+                 their own words, not of a word or name they quote or ask about."
+            }
             Self::Bg => {
                 "The user has chosen Bulgarian. Reply in Bulgarian, in natural, correct Bulgarian \
                  (Cyrillic, not transliterated), unless the user clearly writes in another language; \
