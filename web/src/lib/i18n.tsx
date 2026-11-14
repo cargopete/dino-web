@@ -151,7 +151,7 @@ const en = {
     listening: "Listening",
     hearing: "Go on",
     thinking: "Thinking",
-    speaking: "Speaking: talk or tap to interrupt",
+    speaking: "Speaking: tap to stop",
     failed: "The call could not start",
     problems: {
       mic: "Microphone access was refused.",
@@ -427,7 +427,7 @@ const bg: Strings = {
     listening: "Слушам",
     hearing: "Говори",
     thinking: "Мисля",
-    speaking: "Говоря: прекъсни с глас или докосване",
+    speaking: "Говоря: докосни, за да спра",
     failed: "Разговорът не можа да започне",
     problems: {
       mic: "Достъпът до микрофона е отказан.",
