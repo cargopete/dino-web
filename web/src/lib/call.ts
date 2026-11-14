@@ -31,6 +31,25 @@ const BARGE_MS = 300;
 const SILENCE_MS = 800;
 const IDLE_SEGMENT_MS = 60_000;
 
+// iOS's echo cancellation turns playback down whenever you speak. On iPhone the
+// call opens the microphone without it and keeps Dancho from interrupting
+// himself with `echo` below instead.
+function isIos(): boolean {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function rms(samples: Float32Array<ArrayBuffer>): number {
+  let sum = 0;
+  for (const v of samples) sum += v * v;
+  return Math.sqrt(sum / samples.length);
+}
+
+// How loud Dancho's own voice comes back through the microphone, as a share of
+// what he plays. Guessed high and learnt down while he talks uninterrupted.
+const ECHO_START = 1.5;
+// Talking over him must beat his echo by this much.
+const ECHO_MARGIN = 2.5;
+
 type Send = (text: string, listen: Listener) => Promise<void>;
 type Options = { lang: Lang; send: Send; stop: () => void; ctx: AudioContext };
 
@@ -71,6 +90,9 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     said: "",
     // Milliseconds from the end of the utterance, for the reply's trace.
     timing: { ended: 0, firstSound: 0 },
+    ios: false,
+    echo: ECHO_START,
+    played: new Float32Array(1024),
   });
   const sendRef = useRef(send);
   const stopRef = useRef(stop);
@@ -261,25 +283,38 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     const l = live.current;
     if (l.closed) return;
     analyser.getFloatTimeDomainData(samples);
-    let sum = 0;
-    for (const v of samples) sum += v * v;
-    const rms = Math.sqrt(sum / samples.length);
+    const heard = rms(samples);
+    let playing = 0;
+    if (l.ios && l.state === "speaking" && l.meter) {
+      l.meter.getFloatTimeDomainData(l.played);
+      playing = rms(l.played);
+    }
     if (l.calibrating > 0) {
       l.calibrating--;
-      l.floor = Math.max(l.floor, rms);
+      l.floor = Math.max(l.floor, heard);
       return;
     }
     if (l.muted) return;
     const answering = l.state === "thinking" || l.state === "speaking";
-    const threshold = Math.max(0.015, l.floor * 3) * (l.state === "speaking" ? 2.5 : 1);
-    if (rms > threshold) {
+    // Without the system's gain control an iPhone's microphone reads quieter.
+    let threshold = Math.max(l.ios ? 0.008 : 0.015, l.floor * 3);
+    if (l.state === "speaking") {
+      if (!l.ios) threshold *= 2.5;
+      else if (playing > 0.005) {
+        const share = heard / playing;
+        // Quieter than a barge-in: that is his echo, so learn from it.
+        if (share < l.echo * ECHO_MARGIN) l.echo = Math.max(0.05, l.echo * 0.97 + share * 0.03);
+        threshold = Math.max(threshold, playing * l.echo * ECHO_MARGIN);
+      }
+    }
+    if (heard > threshold) {
       l.loudFor += TICK_MS;
       l.quietFor = 0;
     } else {
       l.quietFor += TICK_MS;
       if (l.quietFor > ONSET_MS) l.loudFor = 0;
       // The room's noise drifts; follow it slowly while nobody speaks.
-      if (!answering && !l.spoke) l.floor = l.floor * 0.98 + rms * 0.02;
+      if (!answering && !l.spoke) l.floor = l.floor * 0.98 + heard * 0.02;
     }
     if (answering) {
       if (l.loudFor >= BARGE_MS) interrupt(true);
@@ -328,10 +363,12 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     l.calibrating = 10;
     l.floor = 0.01;
     l.ctx = ctx.state === "closed" ? unlockAudio() : ctx;
+    l.ios = isIos();
+    l.echo = ECHO_START;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: { echoCancellation: !l.ios, noiseSuppression: !l.ios, autoGainControl: !l.ios },
       });
     } catch {
       if (run !== l.run) return;
