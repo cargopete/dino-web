@@ -766,6 +766,8 @@ async fn voice(
 struct SpeakBody {
     text: String,
     #[serde(default)]
+    previous: Option<String>,
+    #[serde(default)]
     lang: Lang,
 }
 
@@ -789,9 +791,16 @@ async fn speak(
             crate::voice::MAX_SPEECH_CHARS
         )));
     }
-    let upstream = speaker.speak(text, body.lang).await.map_err(|error| {
-        ApiError::coded(StatusCode::BAD_GATEWAY, "failed", format!("{error:#}"))
-    })?;
+    let upstream = speaker
+        .speak(
+            text,
+            body.previous.as_deref().filter(|p| !p.trim().is_empty()),
+            body.lang,
+        )
+        .await
+        .map_err(|error| {
+            ApiError::coded(StatusCode::BAD_GATEWAY, "failed", format!("{error:#}"))
+        })?;
     Response::builder()
         .header(axum::http::header::CONTENT_TYPE, "audio/mpeg")
         .header(axum::http::header::CACHE_CONTROL, "no-store")

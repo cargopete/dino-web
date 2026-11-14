@@ -5385,6 +5385,12 @@ async fn fake_speech() -> String {
                 assert_eq!(headers["xi-api-key"], "eleven-key");
                 assert_eq!(body["model_id"], "eleven_flash_v2_5");
                 assert_eq!(body["language_code"], "bg");
+                assert_eq!(body["voice_settings"]["stability"], 0.6);
+                if body["text"] == "Второ." {
+                    assert_eq!(body["previous_text"], "Първо изречение.");
+                } else {
+                    assert_eq!(body["previous_text"], Value::Null);
+                }
                 if body["text"] == "откажи" {
                     return (
                         StatusCode::UNAUTHORIZED,
@@ -5434,6 +5440,18 @@ async fn a_sentence_is_spoken_through_elevenlabs() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&bytes[..], "mp3:Добър ден.".as_bytes());
 
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/speak")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "text": "Второ.", "previous": "Първо изречение.", "lang": "bg" }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(request).await.unwrap().status(),
+        StatusCode::OK
+    );
     assert_eq!(
         speak("   ").await.unwrap().status(),
         StatusCode::BAD_REQUEST

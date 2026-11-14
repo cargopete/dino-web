@@ -99,6 +99,8 @@ const SPEECH_MODEL: &str = "eleven_flash_v2_5";
 pub const DEFAULT_VOICE: &str = "JBFqnCBsd6RMkjVDRZzb";
 /// A sentence or two; a call speaks its answer a piece at a time.
 pub const MAX_SPEECH_CHARS: usize = 600;
+/// Of what came before, only the end is sent.
+const MAX_PREVIOUS_CHARS: usize = 600;
 
 pub struct Speaker {
     client: reqwest::Client,
@@ -130,12 +132,19 @@ impl Speaker {
         }
     }
 
-    /// `text` spoken as MP3, streamed as it is made.
+    /// `text` spoken as MP3, streamed as it is made. `previous` is what was
+    /// said just before it, so a reply spoken a sentence at a time keeps one
+    /// pitch and loudness instead of starting afresh each time.
     pub async fn speak(
         &self,
         text: &str,
+        previous: Option<&str>,
         lang: crate::lang::Lang,
     ) -> anyhow::Result<reqwest::Response> {
+        let previous = previous.map(|p| {
+            let skip = p.chars().count().saturating_sub(MAX_PREVIOUS_CHARS);
+            p.chars().skip(skip).collect::<String>()
+        });
         let language = match lang {
             crate::lang::Lang::Bg => "bg",
             crate::lang::Lang::En => "en",
@@ -149,8 +158,10 @@ impl Speaker {
             .header("xi-api-key", &self.key)
             .json(&serde_json::json!({
                 "text": text,
+                "previous_text": previous,
                 "model_id": SPEECH_MODEL,
                 "language_code": language,
+                "voice_settings": { "stability": 0.6, "similarity_boost": 0.75 },
             }))
             .send()
             .await

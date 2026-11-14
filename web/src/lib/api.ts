@@ -67,12 +67,12 @@ export const api = {
   models: () => call<Model[]>("/models"),
   voice: () => call<{ available: boolean; call: boolean }>("/voice"),
   // One sentence of a spoken answer, as MP3.
-  speak: async (text: string, lang: Lang, signal: AbortSignal) => {
+  speak: async (text: string, lang: Lang, signal: AbortSignal, previous?: string) => {
     const res = await fetch(`${BASE}/api/speak`, {
       method: "POST",
       credentials: "include",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text, lang }),
+      body: JSON.stringify({ text, lang, previous: previous || undefined }),
       signal,
     });
     if (!res.ok) throw await toError(res);
