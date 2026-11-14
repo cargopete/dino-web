@@ -46,6 +46,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/chats/{id}/split", post(split_chat))
         .route("/api/messages/{id}/feedback", post(feedback))
         .route("/api/messages/{id}/call-timing", post(call_timing))
+        .route("/api/messages/{id}/misheard", post(misheard))
         .route("/api/models", get(models))
         .route(
             "/api/uploads",
@@ -649,13 +650,12 @@ async fn call_timing(
         seconds(timing.first_text),
         seconds(timing.first_sound),
     );
-    let updated = sqlx::query(
-        "UPDATE traces SET trace = json_set(trace, '$.notes', \
-           json(json_insert(coalesce(json_extract(trace, '$.notes'), '[]'), '$[#]', ?))) \
+    let updated = sqlx::query(&format!(
+        "UPDATE traces SET trace = {NOTED} \
          WHERE assistant_message_id = ? AND assistant_message_id IN ( \
            SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id \
            WHERE c.user_id = ? AND m.role = 'assistant')",
-    )
+    ))
     .bind(&note)
     .bind(&id)
     .bind(&user)
@@ -664,6 +664,38 @@ async fn call_timing(
     .map_err(anyhow::Error::from)?;
     if updated.rows_affected() == 0 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such reply"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A trace with `?` added to its notes.
+const NOTED: &str = "json_set(trace, '$.notes', \
+    json(json_insert(coalesce(json_extract(trace, '$.notes'), '[]'), '$[#]', ?)))";
+
+/// The note a question gets when the person said it was misheard.
+pub const MISHEARD: &str = "call: misheard";
+
+/// Marks a spoken question as misheard, on its latest answer's trace, so a
+/// review can find what Scribe got wrong.
+async fn misheard(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let updated = sqlx::query(&format!(
+        "UPDATE traces SET trace = {NOTED} WHERE id = ( \
+           SELECT max(t.id) FROM traces t JOIN messages m ON m.id = t.user_message_id \
+           JOIN chats c ON c.id = m.chat_id \
+           WHERE t.user_message_id = ? AND c.user_id = ? AND m.role = 'user')",
+    ))
+    .bind(MISHEARD)
+    .bind(&id)
+    .bind(&user)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such question"));
     }
     Ok(StatusCode::NO_CONTENT)
 }

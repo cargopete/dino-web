@@ -165,6 +165,8 @@ pub struct Trouble {
     pub unchecked: i64,
     /// The model was slow to begin a round.
     pub slow_start: i64,
+    /// The person said a spoken question was misheard.
+    pub misheard: i64,
     /// Whose replies those were, in the order met.
     pub users: Vec<String>,
 }
@@ -178,6 +180,7 @@ struct Troubled {
     repeated: i64,
     unchecked: i64,
     slow_start: i64,
+    misheard: i64,
 }
 
 /// Among the replies started from `since` until `until`.
@@ -194,7 +197,9 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
          EXISTS(SELECT 1 FROM json_each(t.trace, '$.notes') n \
           WHERE n.value LIKE ? || '%') AS unchecked, \
          EXISTS(SELECT 1 FROM json_each(t.trace, '$.starts_ms') s \
-          WHERE s.value > ?) AS slow_start \
+          WHERE s.value > ?) AS slow_start, \
+         EXISTS(SELECT 1 FROM json_each(t.trace, '$.notes') n \
+          WHERE n.value = ?) AS misheard \
          FROM traces t JOIN messages m ON m.id = t.user_message_id \
          JOIN chats c ON c.id = m.chat_id JOIN users u ON u.id = c.user_id \
          WHERE json_extract(t.trace, '$.started_at') >= ? \
@@ -204,6 +209,7 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
     .bind(REPEAT_CHARS)
     .bind(crate::figures::UNCHECKED)
     .bind(SLOW_START_MS)
+    .bind(crate::api::MISHEARD)
     .bind(since)
     .bind(until)
     .fetch_all(pool)
@@ -217,6 +223,7 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
             row.repeated,
             row.unchecked,
             row.slow_start,
+            row.misheard,
         ];
         if flags.iter().sum::<i64>() == 0 {
             continue;
@@ -227,6 +234,7 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
         trouble.repeated += row.repeated;
         trouble.unchecked += row.unchecked;
         trouble.slow_start += row.slow_start;
+        trouble.misheard += row.misheard;
         if !trouble.users.contains(&row.user) {
             trouble.users.push(row.user);
         }
@@ -244,6 +252,7 @@ impl Trouble {
             (self.repeated, "asked twice"),
             (self.unchecked, "with unchecked figures"),
             (self.slow_start, "slow to start"),
+            (self.misheard, "misheard"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
@@ -657,7 +666,9 @@ mod tests {
             Some(figures),
         )
         .await;
-        asked(dave, "And again", Ending::Failed, 100, None).await;
+        asked(dave.clone(), "And again", Ending::Failed, 100, None).await;
+        let misheard = Some(crate::api::MISHEARD.to_owned());
+        asked(dave, "Ракийно вино", Ending::Finished, 900, misheard).await;
 
         let day = trouble(&pool, "2026-11-12T00:00:00Z", "2026-11-13T00:00:00Z")
             .await
@@ -671,13 +682,14 @@ mod tests {
                 repeated: 1,
                 unchecked: 1,
                 slow_start: 1,
+                misheard: 1,
                 users: vec!["carol".into(), "dave".into()],
             }
         );
         assert_eq!(
             day.line().unwrap(),
             "Worth a look: 1 stopped, 1 failed, 1 over a minute, 1 asked twice, \
-             1 with unchecked figures, 1 slow to start (carol, dave)"
+             1 with unchecked figures, 1 slow to start, 1 misheard (carol, dave)"
         );
         let quiet = trouble(&pool, "2026-11-13T00:00:00Z", "2026-11-14T00:00:00Z")
             .await

@@ -51,7 +51,20 @@ export function CallView({ ctx, send, stop, onClose }: Props) {
           />
         </div>
         <div className="min-h-[7rem] w-full space-y-3 text-center">
-          {call.heard && <p className="text-[0.9rem] text-muted">{call.heard}</p>}
+          {call.heard && (
+            <p className="text-[0.9rem] text-muted">
+              {call.heard}
+              {call.canMark && (
+                <>
+                  {" "}
+                  <button type="button" onClick={call.misheard} className="whitespace-nowrap underline decoration-line-hi underline-offset-4">
+                    {t.call.misheard}
+                  </button>
+                </>
+              )}
+            </p>
+          )}
+          {call.marked && <p className="text-[0.9rem] text-muted">{t.call.marked}</p>}
           {call.saying && <p className="text-[1.05rem] leading-relaxed">{call.saying}</p>}
           {problem && (
             <p role="status" className="text-[0.9rem] text-rust">

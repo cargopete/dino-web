@@ -53,6 +53,12 @@ function rms(samples: Float32Array<ArrayBuffer>): number {
   return Math.sqrt(sum / samples.length);
 }
 
+// A stopped reply's trace is written as the server winds it down, which can
+// be just after the browser has let go of the stream.
+function markMisheard(question: string) {
+  api.misheard(question).catch(() => setTimeout(() => void api.misheard(question).catch(() => {}), 2000));
+}
+
 type Send = (text: string, listen: Listener) => Promise<void>;
 type Options = { lang: Lang; send: Send; stop: () => void; ctx: AudioContext };
 
@@ -62,6 +68,9 @@ export function useCall({ lang, send, stop, ctx }: Options) {
   const [saying, setSaying] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
+  // The question last heard, once the server has stored it, and whether it was marked misheard.
+  const [question, setQuestion] = useState<string | null>(null);
+  const [marked, setMarked] = useState(false);
 
   // Everything the audio loop touches lives in refs; React state is only for drawing.
   const live = useRef({
@@ -91,6 +100,10 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     meter: null as AnalyserNode | null,
     // What this reply has said so far, so each sentence sounds like the one before.
     said: "",
+    // The question marked misheard before its trace was written, and the last
+    // question whose answer has finished streaming, so whose trace exists.
+    misheard: "",
+    answered: "",
     // Milliseconds from the end of the utterance, for the reply's trace.
     timing: { ended: 0, firstSound: 0 },
     micSource: null as MediaStreamAudioSourceNode | null,
@@ -249,6 +262,8 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     const spokenIn = scriptLanguage(text);
     if (spokenIn && spokenIn !== lang) {
       setHeard(text);
+      setQuestion(null);
+      setMarked(false);
       setSaying("");
       setProblem(`wrong_${spokenIn}`);
       l.said = "";
@@ -261,6 +276,9 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     setProblem(null);
     setSaying("");
     setHeard(text);
+    setQuestion(null);
+    setMarked(false);
+    let asked = "";
     const sentences = new Sentences();
     l.said = "";
     let filled = false;
@@ -270,6 +288,10 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     const listen: Listener = {
       restart: () => sentences.restart(),
       event: (ev: StreamEvent) => {
+        if (ev.event === "user" && !asked) {
+          asked = ev.data.id;
+          setQuestion(asked);
+        }
         if (turn !== l.turn) return;
         switch (ev.event) {
           case "text":
@@ -293,6 +315,8 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       },
     };
     await sendRef.current(text, listen);
+    l.answered = asked;
+    if (asked && l.misheard === asked) markMisheard(asked);
     if (turn !== l.turn) return;
     if (!failed) sentences.flush().forEach((s) => say(s, turn));
     await l.chain;
@@ -458,6 +482,17 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     else if (s === "hearing") endUtterance();
   }, [interrupt, endUtterance]);
 
+  // Stops a reply to words never said and listens again; the mark lets a
+  // review find what speech recognition got wrong.
+  const misheard = useCallback(() => {
+    const l = live.current;
+    if (!question || marked) return;
+    setMarked(true);
+    if (l.answered === question) markMisheard(question);
+    else l.misheard = question;
+    if (l.state === "thinking" || l.state === "speaking") interrupt();
+  }, [question, marked, interrupt]);
+
   // For drawing: whose voice is sounding, and its spectrum written into `bins`.
   const listen = useCallback((bins: Uint8Array<ArrayBuffer>): Voice => {
     const l = live.current;
@@ -469,5 +504,5 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     return who;
   }, []);
 
-  return { state, heard, saying, problem, muted, hangUp, toggleMute, tap, listen };
+  return { state, heard, saying, problem, muted, marked, canMark: !!question && !marked, hangUp, toggleMute, tap, misheard, listen };
 }
