@@ -1891,6 +1891,88 @@ async fn sonnet_answers_when_kimi_cannot() {
     assert!(body.contains("kimi-k3.1-pro failed"), "{body}");
 }
 
+/// A first model that never answers the request, then the scripted ones.
+struct Deaf(Arc<Factory>, AtomicUsize);
+
+struct DeafSession(ModelProfile);
+
+impl SessionFactory for Deaf {
+    fn create(
+        &self,
+        model: &str,
+        system_prompt: String,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Ok(Box::new(DeafSession(
+                crate::models::profile(model).unwrap(),
+            )));
+        }
+        self.0.create(model, system_prompt, tools)
+    }
+}
+
+impl ModelSession for DeafSession {
+    fn profile(&self) -> &ModelProfile {
+        &self.0
+    }
+
+    fn next(&mut self, _: TurnInput) -> ModelFuture<'_, ModelEventStream> {
+        Box::pin(std::future::pending())
+    }
+
+    fn export_state(&self) -> Result<SessionState, ModelError> {
+        Err(ModelError::Configuration("not kept".into()))
+    }
+
+    fn restore_state(&mut self, _: &SessionState) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("From Claude.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let deaf = Arc::new(Deaf(factory.clone(), AtomicUsize::new(0)));
+    let engine = Engine::new(pool, Tools::new(None), deaf)
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true)
+        .with_answer_wait(std::time::Duration::from_millis(50));
+    let app = api::router(engine);
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["model"], "claude-sonnet-5.5");
+    assert_eq!(*factory.models.lock().unwrap(), ["claude-sonnet-5.5"]);
+
+    let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
+    assert!(
+        body.contains("kimi-k3.1-pro failed: no answer in 0 s"),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn running_dry_everywhere_warns_and_posts_once() {
     let posts = Arc::new(Mutex::new(Vec::<Value>::new()));

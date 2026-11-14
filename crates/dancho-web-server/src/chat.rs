@@ -60,6 +60,9 @@ const MAX_PROJECT_READS: usize = 8;
 /// After this long, a reply searches and reads no more and answers with what it
 /// has. Kimi otherwise kept researching for up to three and a half minutes.
 const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
+/// How long a model with a backup may leave the question unanswered before the
+/// backup is asked. Moonshot held an overloaded request a minute, five times.
+const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
@@ -104,6 +107,7 @@ pub struct Engine {
     pub voice: Option<Arc<crate::voice::Transcriber>>,
     pub daily_images: u32,
     research_budget: std::time::Duration,
+    answer_wait: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
     pub live: Arc<crate::live::Live>,
     pub queue: Arc<crate::queue::Queue>,
@@ -367,6 +371,7 @@ impl Engine {
             voice: None,
             daily_images: u32::MAX,
             research_budget: RESEARCH_BUDGET,
+            answer_wait: ANSWER_WAIT,
             busy: Arc::default(),
             live: Arc::default(),
             queue: Arc::default(),
@@ -429,6 +434,13 @@ impl Engine {
     #[must_use]
     pub fn with_research_budget(mut self, budget: std::time::Duration) -> Self {
         self.research_budget = budget;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_answer_wait(mut self, wait: std::time::Duration) -> Self {
+        self.answer_wait = wait;
         self
     }
 
@@ -829,8 +841,9 @@ impl Engine {
         };
         self.restore(session.as_mut(), &ask.chat.id, asked).await?;
         let input = model_input(&ask.content, &ask.images, &ask.documents, &ask.texts);
+        let wait = crate::models::backup(model, self.offer).map(|_| self.answer_wait);
         let ending = self
-            .run_turns(session.as_mut(), input, ask.lang, tx, &mut draft)
+            .run_turns(session.as_mut(), input, ask.lang, wait, tx, &mut draft)
             .await;
         Ok(Attempt {
             model: model.to_owned(),
@@ -1096,6 +1109,7 @@ impl Engine {
         session: &mut dyn ModelSession,
         mut input: TurnInput,
         lang: Lang,
+        wait: Option<std::time::Duration>,
         tx: &mpsc::Sender<Event>,
         draft: &mut Draft,
     ) -> Ending {
@@ -1103,6 +1117,16 @@ impl Engine {
         // is shown while it works but not kept, unless the answer turns out empty.
         let mut narration = String::new();
         for round in 0..=MAX_TOOL_ROUNDS {
+            // Only the first round: after it there is a reply the backup cannot take up.
+            let patience = async {
+                match wait.filter(|_| round == 0) {
+                    Some(wait) => {
+                        tokio::time::sleep(wait).await;
+                        wait
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             // Stop closes `tx`; a model thinking in silence must still hear it.
             let mut stream = tokio::select! {
                 next = session.next(input) => match next {
@@ -1110,6 +1134,9 @@ impl Engine {
                     Err(error) => return Ending::Failed(error.to_string()),
                 },
                 () = tx.closed() => return Ending::Cancelled,
+                waited = patience => {
+                    return Ending::Failed(format!("no answer in {} s", waited.as_secs()));
+                }
             };
             let mut calls: Vec<ToolCall> = Vec::new();
             // Files shown as being written while their text streams in as arguments.
