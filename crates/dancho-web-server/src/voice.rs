@@ -76,3 +76,79 @@ impl Transcriber {
         Ok(reply["text"].as_str().unwrap_or_default().trim().to_owned())
     }
 }
+
+const SPEECH_ENDPOINT: &str = "https://api.elevenlabs.io/v1/text-to-speech";
+/// The quickest to the first sound of `ElevenLabs`' models that speak Bulgarian.
+const SPEECH_MODEL: &str = "eleven_flash_v2_5";
+/// George, a premade voice every account has.
+pub const DEFAULT_VOICE: &str = "JBFqnCBsd6RMkjVDRZzb";
+/// A sentence or two; a call speaks its answer a piece at a time.
+pub const MAX_SPEECH_CHARS: usize = 600;
+
+pub struct Speaker {
+    client: reqwest::Client,
+    endpoint: String,
+    key: String,
+    voice: String,
+}
+
+impl Speaker {
+    pub fn new(key: String, voice: Option<String>) -> Self {
+        Self::with_endpoint(
+            SPEECH_ENDPOINT.into(),
+            key,
+            voice.unwrap_or_else(|| DEFAULT_VOICE.into()),
+        )
+    }
+
+    pub fn with_endpoint(endpoint: String, key: String, voice: String) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .user_agent(concat!("dancho-web/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("a client with a timeout and an agent builds");
+        Self {
+            client,
+            endpoint,
+            key,
+            voice,
+        }
+    }
+
+    /// `text` spoken as MP3, streamed as it is made.
+    pub async fn speak(
+        &self,
+        text: &str,
+        lang: crate::lang::Lang,
+    ) -> anyhow::Result<reqwest::Response> {
+        let language = match lang {
+            crate::lang::Lang::Bg => "bg",
+            crate::lang::Lang::En => "en",
+        };
+        let response = self
+            .client
+            .post(format!(
+                "{}/{}/stream?output_format=mp3_44100_64",
+                self.endpoint, self.voice
+            ))
+            .header("xi-api-key", &self.key)
+            .json(&serde_json::json!({
+                "text": text,
+                "model_id": SPEECH_MODEL,
+                "language_code": language,
+            }))
+            .send()
+            .await
+            .context("the speech service could not be reached")?;
+        let status = response.status();
+        if !status.is_success() {
+            let reply: Value = response.json().await.unwrap_or_default();
+            let message = reply["detail"]["message"]
+                .as_str()
+                .or_else(|| reply["detail"].as_str())
+                .unwrap_or("no message");
+            bail!("the speech service refused ({status}): {message}");
+        }
+        Ok(response)
+    }
+}

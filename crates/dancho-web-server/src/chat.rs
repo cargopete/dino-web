@@ -85,6 +85,17 @@ pub trait SessionFactory: Send + Sync {
         system_prompt: String,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError>;
+
+    /// The same, for a reply spoken in a call, where the first word matters
+    /// more than the depth of thought.
+    fn create_for_call(
+        &self,
+        model: &str,
+        system_prompt: String,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        self.create(model, system_prompt, tools)
+    }
 }
 
 #[derive(Clone)]
@@ -111,6 +122,7 @@ pub struct Engine {
     pub extractor: Option<Arc<crate::docs::Extractor>>,
     pub painter: Option<Arc<Painter>>,
     pub voice: Option<Arc<crate::voice::Transcriber>>,
+    pub speaker: Option<Arc<crate::voice::Speaker>>,
     pub daily_images: u32,
     research_budget: std::time::Duration,
     answer_wait: std::time::Duration,
@@ -249,6 +261,8 @@ pub struct Ask {
     pub texts: Vec<TextIn>,
     /// Private details in this message are stand-ins like `EMAIL_1`.
     pub sensitive: bool,
+    /// Said aloud in a call, and the answer will be spoken.
+    pub call: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -401,6 +415,7 @@ impl Engine {
             extractor: None,
             painter: None,
             voice: None,
+            speaker: None,
             daily_images: u32::MAX,
             research_budget: RESEARCH_BUDGET,
             answer_wait: ANSWER_WAIT,
@@ -417,6 +432,17 @@ impl Engine {
     pub fn with_voice(mut self, voice: crate::voice::Transcriber) -> Self {
         self.voice = Some(Arc::new(voice));
         self
+    }
+
+    #[must_use]
+    pub fn with_speaker(mut self, speaker: crate::voice::Speaker) -> Self {
+        self.speaker = Some(Arc::new(speaker));
+        self
+    }
+
+    /// Whether a call can be held: heard, answered by Claude, and spoken.
+    pub fn can_call(&self) -> bool {
+        self.voice.is_some() && self.speaker.is_some() && self.offer.claude
     }
 
     #[must_use]
@@ -855,6 +881,9 @@ impl Engine {
         } else {
             NO_DRAWING_RULE
         });
+        if ask.call {
+            prompt.push_str(CALL_RULE);
+        }
         if !self.ghost {
             let family = db::family_note(&self.accounts).await?;
             if !family.trim().is_empty() {
@@ -864,10 +893,13 @@ impl Engine {
         let search = project
             .as_ref()
             .is_some_and(crate::projects::Context::searchable);
-        let mut session = match self
-            .sessions
-            .create(model, prompt, self.definitions(search))
-        {
+        let tools = self.definitions(search);
+        let made = if ask.call {
+            self.sessions.create_for_call(model, prompt, tools)
+        } else {
+            self.sessions.create(model, prompt, tools)
+        };
+        let mut session = match made {
             Ok(session) => session,
             Err(error) => {
                 return Ok(Attempt {
@@ -3023,6 +3055,17 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      leave a blank only for what they have not said. Never call a file ready to hand in. \
      Write nothing about what you are about to look up or make before calling a tool: the \
      person sees each step as it runs.";
+
+const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message and your reply \
+     will be read aloud to them, sentence by sentence, as it is written. Talk as a person does on \
+     the phone. Give the answer in the first sentence and keep the whole reply to two or three \
+     short sentences unless they ask for more; they can always ask a follow-up. No Markdown, \
+     headings, lists, tables, links, emoji or citation numbers, since none of it can be heard: \
+     name a source in words when it matters, like \"according to BNR\". Write numbers, dates, \
+     times and units as they are said aloud. Leave out the suggestions line. The transcript may \
+     have misheard a word; when it plainly did, answer what was meant, and when you cannot tell, \
+     ask briefly. Searching and reading pages work as usual, and are worth the pause when the \
+     answer depends on them.";
 
 const NO_DRAWING_RULE: &str = "\n\nYou cannot draw, make or edit pictures. Asked for one, say \
      so plainly, then offer what you can do: describe the result precisely, or find real photos \

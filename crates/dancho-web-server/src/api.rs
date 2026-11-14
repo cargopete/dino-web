@@ -54,6 +54,7 @@ pub fn router(engine: Engine) -> Router {
         )
         .route("/api/files/{id}", get(file))
         .route("/api/voice", get(voice))
+        .route("/api/speak", post(speak))
         .route(
             "/api/transcribe",
             post(transcribe).layer(axum::extract::DefaultBodyLimit::max(
@@ -303,6 +304,9 @@ struct NewMessage {
     sensitive: bool,
     #[serde(default)]
     texts: Vec<crate::chat::TextIn>,
+    /// Spoken in a call: answered by `models::CALL`, whatever was picked.
+    #[serde(default)]
+    call: bool,
 }
 
 impl NewMessage {
@@ -385,8 +389,19 @@ async fn send_message(
         return Err(ApiError::bad_request("the message is empty"));
     }
     let content = body.content.trim().to_owned();
-    let model = body.model.unwrap_or_else(|| engine.default_model.clone());
-    if !crate::models::is_offered(&model, &engine.default_model, engine.offer) {
+    let model = if body.call {
+        if !engine.can_call() {
+            return Err(ApiError::coded(
+                StatusCode::BAD_REQUEST,
+                "call_unavailable",
+                "calls are not set up",
+            ));
+        }
+        crate::models::CALL.to_owned()
+    } else {
+        body.model.unwrap_or_else(|| engine.default_model.clone())
+    };
+    if !body.call && !crate::models::is_offered(&model, &engine.default_model, engine.offer) {
         return Err(ApiError::coded(
             StatusCode::BAD_REQUEST,
             "unknown_model",
@@ -451,6 +466,7 @@ async fn send_message(
         documents,
         texts: body.texts,
         sensitive: body.sensitive,
+        call: body.call,
     };
     let plain = ask.images.is_empty() && ask.documents.is_empty() && ask.texts.is_empty();
     let (ticket, folded) = engine.queue.push(&ask.chat.id, ask.content.clone(), plain);
@@ -694,7 +710,50 @@ async fn voice(
     State(engine): State<Engine>,
     CurrentUser(_): CurrentUser,
 ) -> Json<serde_json::Value> {
-    Json(json!({ "available": engine.voice.is_some() }))
+    Json(json!({ "available": engine.voice.is_some(), "call": engine.can_call() }))
+}
+
+#[derive(Deserialize)]
+struct SpeakBody {
+    text: String,
+    #[serde(default)]
+    lang: Lang,
+}
+
+/// A piece of a spoken answer, as MP3 passed through while it is made.
+async fn speak(
+    State(engine): State<Engine>,
+    CurrentUser(_): CurrentUser,
+    Json(body): Json<SpeakBody>,
+) -> ApiResult<Response> {
+    let Some(speaker) = &engine.speaker else {
+        return Err(ApiError::coded(
+            StatusCode::NOT_FOUND,
+            "not_available",
+            "text to speech is not set up",
+        ));
+    };
+    let text = body.text.trim();
+    if text.is_empty() || text.chars().count() > crate::voice::MAX_SPEECH_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "speak between 1 and {} characters",
+            crate::voice::MAX_SPEECH_CHARS
+        )));
+    }
+    let upstream = speaker.speak(text, body.lang).await.map_err(|error| {
+        ApiError::coded(StatusCode::BAD_GATEWAY, "failed", format!("{error:#}"))
+    })?;
+    Response::builder()
+        .header(axum::http::header::CONTENT_TYPE, "audio/mpeg")
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from_stream(upstream.bytes_stream()))
+        .map_err(|error| {
+            ApiError::coded(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed",
+                error.to_string(),
+            )
+        })
 }
 
 async fn transcribe(

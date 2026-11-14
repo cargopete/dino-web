@@ -12,7 +12,7 @@ import { toJpeg, Unreadable } from "@/lib/photos";
 import { useDictation } from "@/lib/speech";
 import type { FileRef, ImageRef } from "@/lib/types";
 import { CameraDialog } from "./CameraDialog";
-import { IconArrowUp, IconCamera, IconClose, IconImage, IconMic, IconStop } from "./Icons";
+import { IconArrowUp, IconCamera, IconClose, IconImage, IconMic, IconPhone, IconStop } from "./Icons";
 import { Badge, label } from "./Images";
 import { ModelPicker } from "./ModelPicker";
 
@@ -33,9 +33,10 @@ type Props = {
   models: Models;
   // Uploads for a ghost chat go to its own store, so they are deleted with it.
   mode: Mode;
+  onCall?: () => void;
 };
 
-export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: Props) {
+export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onCall }: Props) {
   const ghost = mode !== "kept";
   const sensitive = mode === "sensitive";
   const [text, setText] = useState("");
@@ -330,6 +331,11 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode }: P
               className={`${tool} ${dictation.listening ? "bg-wash-rust text-rust hover:bg-wash-rust hover:text-rust" : ""}`}
             >
               <IconMic className={dictation.listening || dictation.transcribing ? "pulse" : undefined} />
+            </button>
+          )}
+          {onCall && (
+            <button type="button" onClick={onCall} aria-label={t.call.start} title={t.call.start} className={tool}>
+              <IconPhone />
             </button>
           )}
           {models.current && (

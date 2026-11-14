@@ -1,11 +1,14 @@
 "use client";
 
 import { useState } from "react";
+import { unlockAudio } from "@/lib/call";
+import { useCallOffered } from "@/lib/speech";
 import { useI18n } from "@/lib/i18n";
 import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
 import { useChats } from "@/lib/useChats";
 import type { FileRef, ImageRef, Me } from "@/lib/types";
+import { CallView } from "./CallView";
 import { Composer } from "./Composer";
 import { EmptyState } from "./EmptyState";
 import { IconGhost, IconLock, IconMenu, IconPlus } from "./Icons";
@@ -33,6 +36,10 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   // A project just made, whose page opens with its name ready to type.
   const [naming, setNaming] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // Set while a call is open; made in the tap that opened it.
+  const [call, setCall] = useState<AudioContext | null>(null);
+  // A sensitive chat masks what is typed before it leaves the tab; a spoken message could not be.
+  const callOffered = useCallOffered(c.mode !== "sensitive");
   const found = c.chats.find((x) => x.id === c.activeId);
   const activeProject = c.projectNext ?? found?.project_id ?? null;
   const projectName = projects.projects.find((p) => p.id === activeProject)?.name ?? t.project;
@@ -201,8 +208,17 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           autoFocusKey={c.activeId ?? "new"}
           models={models}
           mode={c.mode}
+          onCall={callOffered ? () => setCall(unlockAudio()) : undefined}
         />
       </main>
+      {call && (
+        <CallView
+          ctx={call}
+          send={(text, listen) => c.send(text, { call: true, listen })}
+          stop={c.stop}
+          onClose={() => setCall(null)}
+        />
+      )}
     </div>
   );
 }

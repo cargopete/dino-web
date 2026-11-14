@@ -25,6 +25,9 @@ pub const BACKUP: &str = "claude-sonnet-5.5";
 
 const LIGHT: &str = "claude-haiku-5.5";
 
+/// Answers a call, whichever level is picked.
+pub const CALL: &str = BACKUP;
+
 const NAMES: [(&str, &str); 5] = [
     (LIGHT, "Claude Haiku 5.5"),
     (KIMI, "Kimi K3.1 Pro"),

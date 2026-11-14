@@ -65,7 +65,19 @@ export const api = {
   feedback: (messageId: string, rating: Rating, comment?: string) =>
     call<Feedback>(`/messages/${messageId}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment: comment || undefined }) }),
   models: () => call<Model[]>("/models"),
-  voice: () => call<{ available: boolean }>("/voice"),
+  voice: () => call<{ available: boolean; call: boolean }>("/voice"),
+  // One sentence of a spoken answer, as MP3.
+  speak: async (text: string, lang: Lang, signal: AbortSignal) => {
+    const res = await fetch(`${BASE}/api/speak`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text, lang }),
+      signal,
+    });
+    if (!res.ok) throw await toError(res);
+    return res.arrayBuffer();
+  },
   transcribe: (audio: Blob) =>
     call<{ text: string }>("/transcribe", { method: "POST", body: audio, headers: { "content-type": audio.type || "audio/webm" } }),
   upload: (jpeg: Blob, ghost = false) =>
@@ -115,6 +127,7 @@ export type Outgoing = {
   files?: string[];
   sensitive?: boolean;
   texts?: { name: string; text: string }[];
+  call?: boolean;
 };
 
 // The reply being written in a chat, from its start. Ends at once when none is,
@@ -140,7 +153,7 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamE
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files, sensitive, texts }: Outgoing,
+  { content, model, images, files, sensitive, texts, call }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
@@ -155,6 +168,7 @@ export async function* sendMessage(
       files: files?.length ? files : undefined,
       sensitive: sensitive || undefined,
       texts: texts?.length ? texts : undefined,
+      call: call || undefined,
     }),
     credentials: "include",
     signal,
