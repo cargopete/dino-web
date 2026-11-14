@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Sentences, spoken } from "./sentences.ts";
+import { Sentences, scriptLanguage, spoken } from "./sentences.ts";
 
 const stream = (s: Sentences, text: string) => [...text].flatMap((c) => s.feed(c));
 
@@ -35,4 +35,13 @@ test("a reply followed again from the start is not said twice", () => {
 test("Markdown, links and citations are not read out", () => {
   assert.equal(spoken("**Според** [БНР](https://bnr.bg/a) е така [1](https://x.bg)."), "Според БНР е така .");
   assert.equal(spoken("- първо\n- второ"), "първо второ");
+});
+
+test("the language of a transcript is told from its letters", () => {
+  assert.equal(scriptLanguage("Колко градуса е навън днес?"), "bg");
+  assert.equal(scriptLanguage("What is the weather like in London tomorrow?"), "en");
+  assert.equal(scriptLanguage("Колко струва iPhone 17 в Технополис?"), "bg");
+  assert.equal(scriptLanguage("How much is a ticket to Пловдив?"), "en");
+  assert.equal(scriptLanguage("OK"), null);
+  assert.equal(scriptLanguage(""), null);
 });
