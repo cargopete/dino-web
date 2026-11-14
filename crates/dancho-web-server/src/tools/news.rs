@@ -4,6 +4,7 @@
 //! page reads each time, half of them refused. A feed is public, small and
 //! says nothing about who asked.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
@@ -32,7 +33,8 @@ const FEEDS: [(&str, &str); 5] = [
 pub struct Feeds {
     client: reqwest::Client,
     outlets: Vec<(String, String)>,
-    kept: Mutex<Option<(Instant, Vec<Source>)>>,
+    /// Each feed's headlines and when they were read, by its address.
+    kept: Mutex<HashMap<String, (Instant, Vec<Source>)>>,
 }
 
 pub fn definition() -> ToolDefinition {
@@ -58,47 +60,58 @@ impl Default for Feeds {
 impl Feeds {
     pub fn with_feeds(outlets: Vec<(String, String)>) -> Self {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(4))
             .user_agent(concat!("dancho-web/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("a client with a timeout and a name builds");
         Self {
             client,
             outlets,
-            kept: Mutex::new(None),
+            kept: Mutex::default(),
         }
     }
 
     /// The headlines as search results, so they are numbered and cited alike.
-    /// A feed that fails is left out; only all of them failing is an error.
+    /// A feed that fails gives what it gave last, or is left out; only all of
+    /// them giving nothing is an error.
     pub async fn headlines(&self) -> Result<SearchResults, String> {
-        let kept = self.kept.lock().expect("kept headlines").clone();
-        let organic = match kept {
-            Some((at, headlines)) if at.elapsed() < FRESH => headlines,
-            _ => {
-                let read = self
-                    .outlets
-                    .iter()
-                    .map(|(outlet, url)| self.read(outlet, url));
-                let headlines: Vec<Source> = futures_util::future::join_all(read)
-                    .await
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                if headlines.is_empty() {
-                    return Err(
-                        "none of the news feeds answered; search for the news instead".into(),
-                    );
-                }
-                *self.kept.lock().expect("kept headlines") =
-                    Some((Instant::now(), headlines.clone()));
-                headlines
-            }
-        };
+        let read = self
+            .outlets
+            .iter()
+            .map(|(outlet, url)| self.fresh(outlet, url));
+        let organic: Vec<Source> = futures_util::future::join_all(read)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        if organic.is_empty() {
+            return Err("none of the news feeds answered; search for the news instead".into());
+        }
         Ok(SearchResults {
             organic,
             ..SearchResults::default()
         })
+    }
+
+    /// Kept by feed, so one that failed is asked again the next time and the
+    /// others are not.
+    async fn fresh(&self, outlet: &str, url: &str) -> Vec<Source> {
+        let kept = self.kept.lock().expect("kept headlines").get(url).cloned();
+        if let Some((at, headlines)) = &kept
+            && at.elapsed() < FRESH
+        {
+            return headlines.clone();
+        }
+        let headlines = self.read(outlet, url).await;
+        if headlines.is_empty() {
+            return kept.map(|(_, stale)| stale).unwrap_or_default();
+        }
+        let now = (Instant::now(), headlines.clone());
+        self.kept
+            .lock()
+            .expect("kept headlines")
+            .insert(url.to_owned(), now);
+        headlines
     }
 
     async fn read(&self, outlet: &str, url: &str) -> Vec<Source> {
@@ -213,13 +226,23 @@ mod tests {
     async fn feeds_are_read_once_and_a_dead_one_is_left_out() {
         let hits = Arc::new(AtomicUsize::new(0));
         let counted = hits.clone();
-        let app = axum::Router::new().route(
-            "/feed",
-            axum::routing::get(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-                async { FEED }
-            }),
-        );
+        let missed = Arc::new(AtomicUsize::new(0));
+        let lost = missed.clone();
+        let app = axum::Router::new()
+            .route(
+                "/feed",
+                axum::routing::get(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    async { FEED }
+                }),
+            )
+            .route(
+                "/missing",
+                axum::routing::get(move || {
+                    lost.fetch_add(1, Ordering::SeqCst);
+                    async { axum::http::StatusCode::BAD_GATEWAY }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -232,9 +255,18 @@ mod tests {
         assert_eq!(first.organic.len(), 2);
         let again = feeds.headlines().await.unwrap();
         assert_eq!(again.organic, first.organic);
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "the feed that answered is kept"
+        );
+        assert_eq!(
+            missed.load(Ordering::SeqCst),
+            2,
+            "the one that failed is asked again"
+        );
 
-        let none = Feeds::with_feeds(vec![("Gone".into(), format!("{base}/missing"))]);
+        let none = Feeds::with_feeds(vec![("Gone".into(), format!("{base}/nowhere"))]);
         assert!(
             none.headlines()
                 .await
