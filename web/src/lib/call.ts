@@ -134,10 +134,15 @@ export function useCall({ lang, send, stop, ctx }: Options) {
   // Fetched as soon as it is known, played in order.
   const say = useCallback((text: string, turn: number) => {
     const l = live.current;
-    const audio = api.speak(text, lang, l.fetches.signal).then(decode, () => null);
+    const signal = l.fetches.signal;
+    const audio = api.speak(text, lang, signal).then(decode, () => null);
     l.chain = l.chain.then(async () => {
       const buffer = await audio;
-      if (buffer) await play(buffer, text, turn);
+      if (buffer) return play(buffer, text, turn);
+      // Unspoken, the answer is at least shown.
+      if (signal.aborted || turn !== l.turn) return;
+      setProblem("speak");
+      setSaying((shown) => (shown ? `${shown} ${text}` : text));
     });
   }, [lang, decode, play]);
 
@@ -171,6 +176,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     if (turn !== l.turn || l.closed) return;
     if (!text) return backToListening();
     setProblem(null);
+    setSaying("");
     setHeard(text);
     const sentences = new Sentences();
     let filled = false;
