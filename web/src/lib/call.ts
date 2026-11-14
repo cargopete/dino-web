@@ -65,7 +65,10 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     timer: 0 as ReturnType<typeof setInterval> | 0,
     wake: null as WakeLockSentinel | null,
     mic: null as AnalyserNode | null,
-    out: null as AnalyserNode | null,
+    out: null as AudioNode | null,
+    meter: null as AnalyserNode | null,
+    // What this reply has said so far, so each sentence sounds like the one before.
+    said: "",
     // Milliseconds from the end of the utterance, for the reply's trace.
     timing: { ended: 0, firstSound: 0 },
   });
@@ -142,7 +145,8 @@ export function useCall({ lang, send, stop, ctx }: Options) {
   const say = useCallback((text: string, turn: number) => {
     const l = live.current;
     const signal = l.fetches.signal;
-    const audio = api.speak(text, lang, signal).then(decode, () => null);
+    const audio = api.speak(text, lang, signal, l.said).then(decode, () => null);
+    l.said = l.said ? `${l.said} ${text}` : text;
     l.chain = l.chain.then(async () => {
       const buffer = await audio;
       if (buffer) return play(buffer, text, turn);
@@ -187,6 +191,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     setSaying("");
     setHeard(text);
     const sentences = new Sentences();
+    l.said = "";
     let filled = false;
     let failed = false;
     let firstText = 0;
@@ -343,11 +348,22 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     analyser.smoothingTimeConstant = 0.75;
     audio.createMediaStreamSource(stream).connect(analyser);
     l.mic = analyser;
-    const out = audio.createAnalyser();
-    out.fftSize = 1024;
-    out.smoothingTimeConstant = 0.75;
-    out.connect(audio.destination);
-    l.out = out;
+    // Sentences come back from separate requests at slightly different
+    // loudness; a gentle compressor evens them out before they are heard.
+    const level = audio.createDynamicsCompressor();
+    level.threshold.value = -24;
+    level.knee.value = 24;
+    level.ratio.value = 4;
+    level.attack.value = 0.005;
+    level.release.value = 0.3;
+    const makeUp = audio.createGain();
+    makeUp.gain.value = 1.4;
+    const meter = audio.createAnalyser();
+    meter.fftSize = 1024;
+    meter.smoothingTimeConstant = 0.75;
+    level.connect(makeUp).connect(meter).connect(audio.destination);
+    l.out = level;
+    l.meter = meter;
     const samples = new Float32Array(analyser.fftSize);
     l.timer = setInterval(() => tick(analyser, samples), TICK_MS);
     segment();
@@ -383,7 +399,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     const l = live.current;
     const who: Voice =
       l.state === "speaking" ? "dancho" : l.state === "thinking" ? "thinking" : (l.state === "listening" || l.state === "hearing") && !l.muted ? "you" : "idle";
-    const from = who === "dancho" ? l.out : who === "you" ? l.mic : null;
+    const from = who === "dancho" ? l.meter : who === "you" ? l.mic : null;
     if (from) from.getByteFrequencyData(bins);
     else bins.fill(0);
     return who;
