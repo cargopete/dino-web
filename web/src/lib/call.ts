@@ -35,10 +35,16 @@ const ONSET_MS = 150;
 const SILENCE_MS = 800;
 const IDLE_SEGMENT_MS = 60_000;
 
-// iOS's echo cancellation turns playback down whenever you speak. A call is
-// turn-based, so nothing listens while Dancho talks and iPhone can do without it.
-function isIos(): boolean {
-  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// Ignored after the microphone opens, while it clicks and settles.
+const SETTLE_TICKS = 4;
+
+// While a microphone is open, iOS plays everything at call volume and ducks it
+// further under speech. A call is turn-based, so the microphone is closed for
+// each answer and Dancho is heard at media volume.
+type SessionType = "auto" | "playback" | "play-and-record";
+function audioSession(type: SessionType) {
+  const session = (navigator as Navigator & { audioSession?: { type: SessionType } }).audioSession;
+  if (session) session.type = type;
 }
 
 function rms(samples: Float32Array<ArrayBuffer>): number {
@@ -87,7 +93,8 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     said: "",
     // Milliseconds from the end of the utterance, for the reply's trace.
     timing: { ended: 0, firstSound: 0 },
-    ios: false,
+    micSource: null as MediaStreamAudioSourceNode | null,
+    settle: 0,
   });
   const sendRef = useRef(send);
   const stopRef = useRef(stop);
@@ -184,12 +191,48 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     });
   }, [lang, play]);
 
-  const backToListening = useCallback(() => {
+  const openMic = useCallback(async () => {
+    const l = live.current;
+    if (l.stream) return true;
+    const run = l.run;
+    audioSession("play-and-record");
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    if (run !== l.run || l.closed || !l.ctx) {
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    stream.getAudioTracks().forEach((t) => (t.enabled = !l.muted));
+    l.stream = stream;
+    l.micSource = l.ctx.createMediaStreamSource(stream);
+    if (l.mic) l.micSource.connect(l.mic);
+    l.settle = SETTLE_TICKS;
+    return true;
+  }, []);
+
+  const closeMic = useCallback((session: SessionType = "playback") => {
+    const l = live.current;
+    l.micSource?.disconnect();
+    l.micSource = null;
+    l.stream?.getTracks().forEach((t) => t.stop());
+    l.stream = null;
+    audioSession(session);
+  }, []);
+
+  const backToListening = useCallback(async () => {
     if (live.current.closed) return;
     setSaying("");
+    try {
+      if (!(await openMic())) return;
+    } catch {
+      setProblem("mic");
+      move("failed");
+      return;
+    }
     segment();
     move("listening");
-  }, [segment, move]);
+  }, [openMic, segment, move]);
 
   const answer = useCallback(async (audio: Blob) => {
     const l = live.current;
@@ -269,10 +312,13 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     l.timing = { ended: performance.now() - SILENCE_MS, firstSound: 0 };
     const type = r.mimeType || recordingType() || "audio/webm";
     r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    r.onstop = () => void answer(new Blob(chunks, { type }));
+    r.onstop = () => {
+      closeMic();
+      void answer(new Blob(chunks, { type }));
+    };
     l.recorder = null;
     r.stop();
-  }, [answer]);
+  }, [answer, closeMic]);
 
   // A tap silences Dancho and hands the turn back.
   const interrupt = useCallback(() => {
@@ -280,13 +326,16 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     const answering = l.state === "thinking" || l.state === "speaking";
     hush();
     if (answering) stopRef.current();
-    segment();
-    move("listening");
-  }, [hush, segment, move]);
+    void backToListening();
+  }, [hush, backToListening]);
 
   const tick = useCallback((analyser: AnalyserNode, samples: Float32Array<ArrayBuffer>) => {
     const l = live.current;
-    if (l.closed) return;
+    if (l.closed || !l.stream) return;
+    if (l.settle > 0) {
+      l.settle--;
+      return;
+    }
     analyser.getFloatTimeDomainData(samples);
     const heard = rms(samples);
     if (l.calibrating > 0) {
@@ -296,8 +345,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     }
     // Turn-based: while Dancho thinks or talks, nothing said is heard.
     if (l.muted || l.state === "thinking" || l.state === "speaking") return;
-    // Without the system's gain control an iPhone's microphone reads quieter.
-    const threshold = Math.max(l.ios ? 0.008 : 0.015, l.floor * 3);
+    const threshold = Math.max(0.015, l.floor * 3);
     if (heard > threshold) {
       l.loudFor += TICK_MS;
       l.quietFor = 0;
@@ -334,12 +382,11 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       if (l.recorder.state !== "inactive") l.recorder.stop();
     }
     l.recorder = null;
-    l.stream?.getTracks().forEach((t) => t.stop());
-    l.stream = null;
+    closeMic("auto");
     void l.ctx?.close();
     void l.wake?.release().catch(() => {});
     l.wake = null;
-  }, [hush]);
+  }, [hush, closeMic]);
 
   // `ctx` is made by `unlockAudio` in the tap that opened the call. A closed one
   // means React ran this twice in development, after the tap had passed.
@@ -350,27 +397,19 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     l.calibrating = 10;
     l.floor = 0.01;
     l.ctx = ctx.state === "closed" ? unlockAudio() : ctx;
-    l.ios = isIos();
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: !l.ios, noiseSuppression: !l.ios, autoGainControl: !l.ios },
-      });
-    } catch {
-      if (run !== l.run) return;
+    const audio = l.ctx;
+    const analyser = audio.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.75;
+    l.mic = analyser;
+    const opened = await openMic().catch(() => null);
+    if (run !== l.run || opened === false) return;
+    if (opened === null) {
       setProblem("mic");
       move("failed");
       return;
     }
-    if (run !== l.run) return stream.getTracks().forEach((t) => t.stop());
-    l.stream = stream;
-    const audio = l.ctx;
     l.filler = api.speak(FILLER[lang], lang, new AbortController().signal).then(decode, () => null);
-    const analyser = audio.createAnalyser();
-    analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.75;
-    audio.createMediaStreamSource(stream).connect(analyser);
-    l.mic = analyser;
     // Sentences come back from separate requests at slightly different
     // loudness; a gentle compressor evens them out before they are heard.
     const level = audio.createDynamicsCompressor();
@@ -396,9 +435,11 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       if (run === l.run) l.wake = wake;
       else void wake?.release();
     } catch {}
-  }, [lang, decode, tick, segment, move]);
+  }, [lang, decode, openMic, tick, segment, move]);
 
   useEffect(() => {
+    // Every state change in `begin` comes after it awaits the microphone.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void begin(ctx);
     return hangUp;
   }, [ctx, begin, hangUp]);
