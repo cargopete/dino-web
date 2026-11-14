@@ -219,6 +219,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
+  const [town, setTown] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -228,7 +229,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
     setBusy(true);
     setError(null);
     try {
-      const me = mode === "signIn" ? await api.login(username, password) : await api.register(username, password, code);
+      const me = mode === "signIn" ? await api.login(username, password) : await api.register(username, password, code, town);
       onSignedIn(me);
     } catch (e) {
       if (e instanceof ApiError && e.code) {
@@ -280,6 +281,19 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
             required
           />
         </label>
+        {mode === "create" && (
+          <label className="flex flex-col gap-1.5">
+            <span className="label text-muted">{t.town}</span>
+            <input
+              className={field}
+              value={town}
+              onChange={(e) => setTown(e.target.value)}
+              autoComplete="address-level2"
+              maxLength={60}
+            />
+            <span className="text-xs text-faint">{t.townWhy}</span>
+          </label>
+        )}
         {mode === "create" && needsCode && (
           <label className="flex flex-col gap-1.5">
             <span className="label text-muted">{t.signupCode}</span>

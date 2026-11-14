@@ -52,8 +52,11 @@ export const api = {
   logout: () => call<void>("/auth/logout", { method: "POST" }),
   login: (username: string, password: string) =>
     call<Me>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
-  register: (username: string, password: string, code: string) =>
-    call<Me>("/auth/register", { method: "POST", body: JSON.stringify({ username, password, code: code || undefined }) }),
+  register: (username: string, password: string, code: string, town: string) =>
+    call<Me>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ username, password, code: code || undefined, town: town.trim() || undefined }),
+    }),
   changePassword: (current: string, password: string) =>
     call<Me>("/auth/password", { method: "POST", body: JSON.stringify({ current, password }) }),
   consent: (accept: boolean) => call<Me>("/consent", { method: "POST", body: JSON.stringify({ accept }) }),

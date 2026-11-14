@@ -1,7 +1,8 @@
 // Wire types from RFC-0001 to RFC-0005.
 
 // `image` is the picture a read page names for itself, such as a product photo.
-export type Source = { title: string; url: string; snippet: string; image?: string };
+// `read`: the model was given the page itself, not only a search result's line about it.
+export type Source = { title: string; url: string; snippet: string; image?: string; read?: boolean };
 
 export type ImageRef = { id: string; url: string };
 

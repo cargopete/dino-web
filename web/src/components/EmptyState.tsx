@@ -1,11 +1,33 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Mode } from "@/lib/useChats";
 import { IconGhost, IconLock } from "./Icons";
 
-export function EmptyState({ onPick, mode }: { onPick: (prompt: string) => void; mode: Mode }) {
+const SHOWN = 4;
+const never = () => () => {};
+
+// The first example stays; the rest take turns by the day, so the newer tools
+// are seen without the list growing on a phone.
+function todays<T>(examples: readonly T[], day: number): T[] {
+  const [first, ...rest] = examples;
+  const from = day % rest.length;
+  return [first, ...[...rest.slice(from), ...rest.slice(0, from)].slice(0, SHOWN - 1)];
+}
+
+export function EmptyState({
+  onPick,
+  mode,
+  resume,
+}: {
+  onPick: (prompt: string) => void;
+  mode: Mode;
+  // The chat left behind for a fresh one after a long absence.
+  resume?: { title: string; onResume: () => void };
+}) {
   const { t } = useI18n();
+  const day = useSyncExternalStore(never, () => Math.floor(Date.now() / 86_400_000), () => 0);
   const copy = {
     kept: { kicker: "dancho", title: t.heroTitle, body: t.heroBody },
     ghost: { kicker: t.ghostChat, title: t.ghostTitle, body: t.ghostBody },
@@ -25,8 +47,17 @@ export function EmptyState({ onPick, mode }: { onPick: (prompt: string) => void;
         <p className="mt-4 max-w-[52ch] text-muted">
           {copy.body}
         </p>
+        {resume && mode === "kept" && (
+          <button
+            type="button"
+            onClick={resume.onResume}
+            className="mt-6 w-fit max-w-full truncate rounded-[10px] border border-line bg-elev px-4 py-2.5 text-left text-[0.95rem] text-ink transition-colors duration-200 hover:border-line-hi"
+          >
+            {t.continueChat(resume.title)}
+          </button>
+        )}
         <ul className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {t.examples.map((e) => (
+          {todays(t.examples, day).map((e) => (
             <li key={e.kicker}>
               <button
                 type="button"

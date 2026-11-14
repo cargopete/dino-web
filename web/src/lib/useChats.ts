@@ -67,6 +67,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [listError, setListError] = useState<ListError | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [leftIdle, setLeftIdle] = useState<string | null>(null);
   // What the next chat started is; an open chat's id and masker say what it is.
   const [modeNext, setModeNext] = useState<Mode>("kept");
   // The project whose page is open, which the next chat started is in.
@@ -212,6 +213,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     }
     active.current = id;
     setActiveId(id);
+    if (id) setLeftIdle(null);
   }, []);
 
   const select = useCallback(
@@ -272,7 +274,10 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       // A ghost or sensitive chat is deleted once left, so it is never left for the person.
       if (!id || isGhost(id) || latest.current.streaming[id]) return;
       const chat = latest.current.chats.find((c) => c.id === id);
-      if (chat && Date.now() - Date.parse(chat.updated_at) > IDLE_MS) select(null);
+      // A project's chat is somewhere to come back to, so it is not left.
+      if (!chat || chat.project_id || Date.now() - Date.parse(chat.updated_at) <= IDLE_MS) return;
+      select(null);
+      setLeftIdle(id);
     };
     document.addEventListener("visibilitychange", onShow);
     return () => document.removeEventListener("visibilitychange", onShow);
@@ -518,6 +523,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     thread: activeId ? threads[activeId] : undefined,
     busy: !!(activeId && streaming[activeId]),
     select,
+    // The chat a long absence took the person out of, for a way back to it.
+    leftIdle: chats.find((c) => c.id === leftIdle),
     send,
     stop,
     rename,

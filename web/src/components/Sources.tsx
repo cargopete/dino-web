@@ -106,6 +106,7 @@ function SourceCard({ source, n }: { source: Source; n: number }) {
       <span className="mt-auto flex min-w-0 items-center gap-1.5 text-xs text-muted">
         {file ? <IconPage width={14} height={14} className="shrink-0 text-faint" /> : <Favicon host={host} />}
         <span className="min-w-0 truncate">{host}</span>
+        {source.read && !file && <span className="shrink-0 text-[0.68rem] text-faint">{t.sourceRead}</span>}
         <span className="ml-auto font-mono text-[0.68rem] text-accent">{n}</span>
       </span>
     </a>

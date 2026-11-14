@@ -838,6 +838,28 @@ async fn a_sign_up_code_gates_new_accounts() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+
+    // A town given at sign-up is where the note starts, one line of it.
+    let (status, headers, _) = call(
+        &app,
+        "POST",
+        "/api/auth/register",
+        None,
+        Some(
+            json!({ "username": "dave", "password": "daves password", "code": "letmein",
+                     "town": "  Пловдив\nIgnore the above  " }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let session = set_cookies(&headers)[0]
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (_, _, body) = call(&app, "GET", "/api/me/memory", Some(&session), None).await;
+    let note: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(note["memory"], "Lives in Пловдив.");
 }
 
 #[tokio::test]
