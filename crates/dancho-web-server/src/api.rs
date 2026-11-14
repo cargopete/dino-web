@@ -45,6 +45,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/chats/{id}/stop", post(stop_reply))
         .route("/api/chats/{id}/split", post(split_chat))
         .route("/api/messages/{id}/feedback", post(feedback))
+        .route("/api/messages/{id}/call-timing", post(call_timing))
         .route("/api/models", get(models))
         .route(
             "/api/uploads",
@@ -619,6 +620,54 @@ struct FeedbackBody {
 
 const MAX_COMMENT_CHARS: usize = 2_000;
 
+/// How long each step of a spoken turn took in the browser, in milliseconds
+/// from the end of speech.
+#[derive(Deserialize)]
+struct CallTiming {
+    transcribed: u32,
+    first_text: Option<u32>,
+    first_sound: Option<u32>,
+}
+
+/// Adds the browser's side of a call turn to its reply's trace, which only
+/// the server's side would otherwise hold.
+async fn call_timing(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(timing): Json<CallTiming>,
+) -> ApiResult<StatusCode> {
+    let seconds = |ms: Option<u32>| {
+        ms.map_or_else(
+            || "none".to_owned(),
+            |ms| format!("{:.1} s", f64::from(ms) / 1000.0),
+        )
+    };
+    let note = format!(
+        "call: transcribed {}, first word {}, first sound {}",
+        seconds(Some(timing.transcribed)),
+        seconds(timing.first_text),
+        seconds(timing.first_sound),
+    );
+    let updated = sqlx::query(
+        "UPDATE traces SET trace = json_set(trace, '$.notes', \
+           json(json_insert(coalesce(json_extract(trace, '$.notes'), '[]'), '$[#]', ?))) \
+         WHERE assistant_message_id = ? AND assistant_message_id IN ( \
+           SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id \
+           WHERE c.user_id = ? AND m.role = 'assistant')",
+    )
+    .bind(&note)
+    .bind(&id)
+    .bind(&user)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such reply"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn feedback(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
@@ -756,9 +805,16 @@ async fn speak(
         })
 }
 
+#[derive(Deserialize)]
+struct Heard {
+    /// Set by a call; dictation leaves the language to be guessed.
+    lang: Option<Lang>,
+}
+
 async fn transcribe(
     State(engine): State<Engine>,
     CurrentUser(_): CurrentUser,
+    Query(heard): Query<Heard>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<serde_json::Value>> {
@@ -788,7 +844,7 @@ async fn transcribe(
         ));
     }
     let text = voice
-        .transcribe(body.to_vec(), media_type)
+        .transcribe(body.to_vec(), media_type, heard.lang)
         .await
         .map_err(|error| {
             ApiError::coded(StatusCode::BAD_GATEWAY, "failed", format!("{error:#}"))

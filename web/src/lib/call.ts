@@ -16,6 +16,8 @@ export function unlockAudio(): AudioContext {
   return ctx;
 }
 
+export type Voice = "you" | "dancho" | "thinking" | "idle";
+
 export type CallState = "starting" | "listening" | "hearing" | "thinking" | "speaking" | "failed";
 
 const FILLER: Record<Lang, string> = { bg: "Момент, проверявам.", en: "One moment, let me check." };
@@ -62,6 +64,10 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     run: 0,
     timer: 0 as ReturnType<typeof setInterval> | 0,
     wake: null as WakeLockSentinel | null,
+    mic: null as AnalyserNode | null,
+    out: null as AnalyserNode | null,
+    // Milliseconds from the end of the utterance, for the reply's trace.
+    timing: { ended: 0, firstSound: 0 },
   });
   const sendRef = useRef(send);
   const stopRef = useRef(stop);
@@ -122,7 +128,8 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       if (!l.ctx || turn !== l.turn || l.closed) return resolve();
       const source = l.ctx.createBufferSource();
       source.buffer = buffer;
-      source.connect(l.ctx.destination);
+      source.connect(l.out ?? l.ctx.destination);
+      if (!l.timing.firstSound && l.timing.ended) l.timing.firstSound = performance.now() - l.timing.ended;
       source.onended = () => resolve();
       l.source = source;
       if (l.state === "thinking") move("speaking");
@@ -169,30 +176,43 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     move("thinking");
     let text = "";
     try {
-      text = (await api.transcribe(audio)).text.trim();
+      text = (await api.transcribe(audio, lang)).text.trim();
     } catch {
       setProblem("transcribe");
     }
     if (turn !== l.turn || l.closed) return;
     if (!text) return backToListening();
+    const transcribed = performance.now() - l.timing.ended;
     setProblem(null);
     setSaying("");
     setHeard(text);
     const sentences = new Sentences();
     let filled = false;
     let failed = false;
+    let firstText = 0;
+    let reply = "";
     const listen: Listener = {
       restart: () => sentences.restart(),
       event: (ev: StreamEvent) => {
         if (turn !== l.turn) return;
-        if (ev.event === "text") sentences.feed(ev.data.text).forEach((s) => say(s, turn));
-        else if (ev.event === "tool" && !filled && ev.data.name !== QUIET_TOOL) {
-          filled = true;
-          sayFiller(turn);
-        } else if (ev.event === "done") sentences.flush().forEach((s) => say(s, turn));
-        else if (ev.event === "error") {
-          failed = true;
-          setProblem(ev.data.code ?? "reply");
+        switch (ev.event) {
+          case "text":
+            firstText ||= performance.now() - l.timing.ended;
+            sentences.feed(ev.data.text).forEach((s) => say(s, turn));
+            break;
+          case "tool":
+            if (!filled && ev.data.name !== QUIET_TOOL) {
+              filled = true;
+              sayFiller(turn);
+            }
+            break;
+          case "done":
+            reply = ev.data.id;
+            sentences.flush().forEach((s) => say(s, turn));
+            break;
+          case "error":
+            failed = true;
+            setProblem(ev.data.code ?? "reply");
         }
       },
     };
@@ -200,14 +220,20 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     if (turn !== l.turn) return;
     if (!failed) sentences.flush().forEach((s) => say(s, turn));
     await l.chain;
+    if (reply) {
+      const ms = (v: number) => (v ? Math.round(v) : undefined);
+      void api.callTiming(reply, { transcribed: Math.round(transcribed), first_text: ms(firstText), first_sound: ms(l.timing.firstSound) }).catch(() => {});
+    }
     if (turn === l.turn) backToListening();
-  }, [move, say, sayFiller, backToListening]);
+  }, [lang, move, say, sayFiller, backToListening]);
 
   const endUtterance = useCallback(() => {
     const l = live.current;
     const r = l.recorder;
     if (!r) return;
     const chunks = l.chunks;
+    // Speech ended when the quiet began, not when it was judged long enough.
+    l.timing = { ended: performance.now() - SILENCE_MS, firstSound: 0 };
     const type = r.mimeType || recordingType() || "audio/webm";
     r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     r.onstop = () => void answer(new Blob(chunks, { type }));
@@ -314,7 +340,14 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     l.filler = api.speak(FILLER[lang], lang, new AbortController().signal).then(decode, () => null);
     const analyser = audio.createAnalyser();
     analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.75;
     audio.createMediaStreamSource(stream).connect(analyser);
+    l.mic = analyser;
+    const out = audio.createAnalyser();
+    out.fftSize = 1024;
+    out.smoothingTimeConstant = 0.75;
+    out.connect(audio.destination);
+    l.out = out;
     const samples = new Float32Array(analyser.fftSize);
     l.timer = setInterval(() => tick(analyser, samples), TICK_MS);
     segment();
@@ -345,5 +378,16 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     else if (s === "hearing") endUtterance();
   }, [interrupt, endUtterance]);
 
-  return { state, heard, saying, problem, muted, hangUp, toggleMute, tap };
+  // For drawing: whose voice is sounding, and its spectrum written into `bins`.
+  const listen = useCallback((bins: Uint8Array<ArrayBuffer>): Voice => {
+    const l = live.current;
+    const who: Voice =
+      l.state === "speaking" ? "dancho" : l.state === "thinking" ? "thinking" : (l.state === "listening" || l.state === "hearing") && !l.muted ? "you" : "idle";
+    const from = who === "dancho" ? l.out : who === "you" ? l.mic : null;
+    if (from) from.getByteFrequencyData(bins);
+    else bins.fill(0);
+    return who;
+  }, []);
+
+  return { state, heard, saying, problem, muted, hangUp, toggleMute, tap, listen };
 }

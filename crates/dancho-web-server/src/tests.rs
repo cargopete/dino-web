@@ -5529,3 +5529,88 @@ async fn a_typed_message_is_not_in_the_call_register() {
     );
     assert_eq!(factory.for_calls.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn a_call_pins_the_language_it_is_heard_in() {
+    let app = Router::new().route(
+        "/stt",
+        axum::routing::post(|body: axum::body::Bytes| async move {
+            let body = String::from_utf8_lossy(&body);
+            let language = if body.contains("name=\"language_code\"\r\n\r\nbul") {
+                "bul"
+            } else if body.contains("language_code") {
+                "other"
+            } else {
+                "guessed"
+            };
+            axum::Json(json!({ "text": language }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let voice =
+        crate::voice::Transcriber::with_endpoint(format!("http://{addr}/stt"), "eleven-key".into());
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app =
+        api::router(Engine::new(pool, Tools::new(None), scripted(Vec::new())).with_voice(voice));
+    let heard = |uri: &'static str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "audio/webm")
+            .body(Body::from("spoken-bytes"))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+    };
+    assert_eq!(heard("/api/transcribe?lang=bg").await, r#"{"text":"bul"}"#);
+    assert_eq!(heard("/api/transcribe").await, r#"{"text":"guessed"}"#);
+}
+
+#[tokio::test]
+async fn a_call_turn_s_timing_lands_in_its_trace() {
+    let factory = scripted(vec![vec![saying("Шест градуса.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+    let chat = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Колко градуса е?" })),
+    )
+    .await;
+    let reply = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let timing = json!({ "transcribed": 640, "first_text": 2_150, "first_sound": 2_900 });
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/messages/{reply}/call-timing"),
+        Some(timing.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let trace: Value = serde_json::from_str(&trace).unwrap();
+    assert_eq!(
+        trace["notes"],
+        json!(["call: transcribed 0.6 s, first word 2.1 s, first sound 2.9 s"])
+    );
+    let (status, _) = send(&app, "POST", "/api/messages/nope/call-timing", Some(timing)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

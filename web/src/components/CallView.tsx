@@ -3,6 +3,7 @@
 import { useCall, type CallState } from "@/lib/call";
 import { useI18n } from "@/lib/i18n";
 import type { Listener } from "@/lib/useChats";
+import { CallWave } from "./CallWave";
 import { IconClose, IconMic, IconMicOff, IconPhone } from "./Icons";
 
 type Props = {
@@ -15,11 +16,13 @@ type Props = {
 const ORB: Record<CallState, string> = {
   starting: "border-line-hi bg-inset",
   listening: "border-accent bg-inset",
-  hearing: "border-accent bg-wash-blue pulse",
-  thinking: "border-line-hi bg-inset pulse",
-  speaking: "border-rust bg-wash-rust pulse",
+  hearing: "border-accent bg-wash-blue",
+  thinking: "border-line-hi bg-inset",
+  speaking: "border-rust bg-wash-rust",
   failed: "border-line bg-inset opacity-60",
 };
+
+const WAVE = 288;
 
 export function CallView({ ctx, send, stop, onClose }: Props) {
   const { t, lang } = useI18n();
@@ -37,13 +40,16 @@ export function CallView({ ctx, send, stop, onClose }: Props) {
         {call.muted ? t.call.mute : t.call[call.state]}
       </p>
 
-      <div className="flex w-full max-w-md flex-1 flex-col items-center justify-center gap-8">
-        <button
-          type="button"
-          onClick={call.tap}
-          aria-label={t.call[call.state]}
-          className={`size-44 rounded-full border-2 transition-colors duration-300 ${ORB[call.state]}`}
-        />
+      <div className="flex w-full max-w-md flex-1 flex-col items-center justify-center gap-4">
+        <div className="relative grid place-items-center" style={{ width: WAVE, height: WAVE }}>
+          <CallWave listen={call.listen} size={WAVE} />
+          <button
+            type="button"
+            onClick={call.tap}
+            aria-label={t.call[call.state]}
+            className={`size-40 rounded-full border-2 transition-colors duration-300 ${ORB[call.state]}`}
+          />
+        </div>
         <div className="min-h-[7rem] w-full space-y-3 text-center">
           {call.heard && <p className="text-[0.9rem] text-muted">{call.heard}</p>}
           {call.saying && <p className="text-[1.05rem] leading-relaxed">{call.saying}</p>}
