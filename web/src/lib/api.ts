@@ -78,8 +78,11 @@ export const api = {
     if (!res.ok) throw await toError(res);
     return res.arrayBuffer();
   },
-  transcribe: (audio: Blob) =>
-    call<{ text: string }>("/transcribe", { method: "POST", body: audio, headers: { "content-type": audio.type || "audio/webm" } }),
+  // A call names its language; dictation leaves it to be guessed.
+  transcribe: (audio: Blob, lang?: Lang) =>
+    call<{ text: string }>(`/transcribe${lang ? `?lang=${lang}` : ""}`, { method: "POST", body: audio, headers: { "content-type": audio.type || "audio/webm" } }),
+  callTiming: (messageId: string, timing: { transcribed: number; first_text?: number; first_sound?: number }) =>
+    call<void>(`/messages/${messageId}/call-timing`, { method: "POST", body: JSON.stringify(timing) }),
   upload: (jpeg: Blob, ghost = false) =>
     call<Upload>(uploads(ghost), { method: "POST", body: jpeg, headers: { "content-type": "image/jpeg" } }),
   uploadFile: (file: File, ghost = false) =>

@@ -36,8 +36,13 @@ impl Transcriber {
         }
     }
 
-    /// The words in `audio`, in whatever language was spoken.
-    pub async fn transcribe(&self, audio: Vec<u8>, media_type: &str) -> anyhow::Result<String> {
+    /// The words in `audio`, in `language` when it is known, else whatever was spoken.
+    pub async fn transcribe(
+        &self,
+        audio: Vec<u8>,
+        media_type: &str,
+        language: Option<crate::lang::Lang>,
+    ) -> anyhow::Result<String> {
         let extension = match media_type.split(';').next().unwrap_or_default().trim() {
             "audio/mp4" | "audio/aac" | "audio/x-m4a" => "m4a",
             "audio/ogg" => "ogg",
@@ -49,10 +54,20 @@ impl Transcriber {
             .file_name(format!("dictation.{extension}"))
             .mime_str(media_type)
             .context("the recording's type is not understood")?;
-        let form = reqwest::multipart::Form::new()
+        let mut form = reqwest::multipart::Form::new()
             .text("model_id", MODEL)
             .text("tag_audio_events", "false")
             .part("file", file);
+        // Left to guess, Scribe heard short Bulgarian questions as English.
+        if let Some(language) = language {
+            form = form.text(
+                "language_code",
+                match language {
+                    crate::lang::Lang::Bg => "bul",
+                    crate::lang::Lang::En => "eng",
+                },
+            );
+        }
         let response = self
             .client
             .post(&self.endpoint)
