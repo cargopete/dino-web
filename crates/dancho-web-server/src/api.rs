@@ -628,6 +628,12 @@ struct CallTiming {
     transcribed: u32,
     first_text: Option<u32>,
     first_sound: Option<u32>,
+    /// Times the microphone was reopened for silence since the last reply.
+    #[serde(default)]
+    revived: u32,
+    /// Utterances transcribed as nothing since the last reply.
+    #[serde(default)]
+    unheard: u32,
 }
 
 /// Adds the browser's side of a call turn to its reply's trace, which only
@@ -638,18 +644,25 @@ async fn call_timing(
     Path(id): Path<String>,
     Json(timing): Json<CallTiming>,
 ) -> ApiResult<StatusCode> {
+    use std::fmt::Write as _;
     let seconds = |ms: Option<u32>| {
         ms.map_or_else(
             || "none".to_owned(),
             |ms| format!("{:.1} s", f64::from(ms) / 1000.0),
         )
     };
-    let note = format!(
+    let mut note = format!(
         "call: transcribed {}, first word {}, first sound {}",
         seconds(Some(timing.transcribed)),
         seconds(timing.first_text),
         seconds(timing.first_sound),
     );
+    if timing.revived > 0 {
+        let _ = write!(note, ", mic revived {}", timing.revived);
+    }
+    if timing.unheard > 0 {
+        let _ = write!(note, ", heard nothing {}", timing.unheard);
+    }
     let updated = sqlx::query(&format!(
         "UPDATE traces SET trace = {NOTED} \
          WHERE assistant_message_id = ? AND assistant_message_id IN ( \

@@ -39,6 +39,8 @@ def flags(trace, question, earlier):
         found.append("unchecked figures")
     if MISHEARD in (trace.get("notes") or []):
         found.append("misheard")
+    if any(("mic revived" in str(n) or "heard nothing" in str(n)) for n in trace.get("notes") or []):
+        found.append("deaf mic")
     if any(ms > SLOW_START_MS for ms in trace.get("starts_ms") or []):
         found.append("slow to start")
     return found

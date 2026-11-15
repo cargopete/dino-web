@@ -38,6 +38,12 @@ const IDLE_SEGMENT_MS = 60_000;
 // Ignored after the microphone opens, while it clicks and settles.
 const SETTLE_TICKS = 4;
 
+// iOS sometimes hands a reopened microphone over as pure digital silence,
+// which no real room makes; it is reopened, a few times at most per turn.
+const DEAD_LEVEL = 1e-6;
+const DEAD_MS = 1_000;
+const MAX_REVIVALS = 3;
+
 // While a microphone is open, iOS plays everything at call volume and ducks it
 // further under speech. A call is turn-based, so the microphone is closed for
 // each answer and Dancho is heard at media volume.
@@ -108,6 +114,13 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     timing: { ended: 0, firstSound: 0 },
     micSource: null as MediaStreamAudioSourceNode | null,
     settle: 0,
+    deadFor: 0,
+    reviving: false,
+    // Reopenings this turn, which are capped; then reopenings and empty
+    // transcripts since the last reply's timing was sent.
+    revivals: 0,
+    revived: 0,
+    unheard: 0,
   });
   const sendRef = useRef(send);
   const stopRef = useRef(stop);
@@ -220,7 +233,10 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     l.stream = stream;
     l.micSource = l.ctx.createMediaStreamSource(stream);
     if (l.mic) l.micSource.connect(l.mic);
+    // Switching the audio session back to recording can leave the context interrupted.
+    if (l.ctx.state !== "running") void l.ctx.resume().catch(() => {});
     l.settle = SETTLE_TICKS;
+    l.deadFor = 0;
     return true;
   }, []);
 
@@ -236,6 +252,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
   const backToListening = useCallback(async () => {
     if (live.current.closed) return;
     setSaying("");
+    live.current.revivals = 0;
     try {
       if (!(await openMic())) return;
     } catch {
@@ -258,7 +275,11 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       setProblem("transcribe");
     }
     if (turn !== l.turn || l.closed) return;
-    if (!text) return backToListening();
+    if (!text) {
+      l.unheard++;
+      setProblem("transcribe");
+      return backToListening();
+    }
     const spokenIn = scriptLanguage(text);
     if (spokenIn && spokenIn !== lang) {
       setHeard(text);
@@ -322,7 +343,12 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     await l.chain;
     if (reply) {
       const ms = (v: number) => (v ? Math.round(v) : undefined);
-      void api.callTiming(reply, { transcribed: Math.round(transcribed), first_text: ms(firstText), first_sound: ms(l.timing.firstSound) }).catch(() => {});
+      const { revived, unheard } = l;
+      l.revived = 0;
+      l.unheard = 0;
+      void api
+        .callTiming(reply, { transcribed: Math.round(transcribed), first_text: ms(firstText), first_sound: ms(l.timing.firstSound), revived, unheard })
+        .catch(() => {});
     }
     if (turn === l.turn) backToListening();
   }, [lang, move, say, sayFiller, backToListening]);
@@ -353,6 +379,30 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     void backToListening();
   }, [hush, backToListening]);
 
+  const revive = useCallback(() => {
+    const l = live.current;
+    l.deadFor = 0;
+    if (l.reviving) return;
+    if (l.revivals >= MAX_REVIVALS) {
+      setProblem("mic_silent");
+      return;
+    }
+    l.reviving = true;
+    l.revivals++;
+    l.revived++;
+    if (l.recorder) {
+      l.recorder.ondataavailable = null;
+      l.recorder.onstop = null;
+      if (l.recorder.state !== "inactive") l.recorder.stop();
+      l.recorder = null;
+    }
+    closeMic("play-and-record");
+    void openMic()
+      .then((opened) => opened && segment())
+      .catch(() => setProblem("mic_silent"))
+      .finally(() => (l.reviving = false));
+  }, [closeMic, openMic, segment]);
+
   const tick = useCallback((analyser: AnalyserNode, samples: Float32Array<ArrayBuffer>) => {
     const l = live.current;
     if (l.closed || !l.stream) return;
@@ -369,6 +419,12 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     }
     // Turn-based: while Dancho thinks or talks, nothing said is heard.
     if (l.muted || l.state === "thinking" || l.state === "speaking") return;
+    if (heard < DEAD_LEVEL && !l.spoke) {
+      l.deadFor += TICK_MS;
+      if (l.deadFor >= DEAD_MS) revive();
+      return;
+    }
+    l.deadFor = 0;
     const threshold = Math.max(0.015, l.floor * 3);
     if (heard > threshold) {
       l.loudFor += TICK_MS;
@@ -388,7 +444,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     } else if (!l.spoke && Date.now() - l.segmentStart > IDLE_SEGMENT_MS) {
       segment();
     }
-  }, [endUtterance, segment, move]);
+  }, [endUtterance, segment, move, revive]);
 
   const hangUp = useCallback(() => {
     const l = live.current;
@@ -471,6 +527,8 @@ export function useCall({ lang, send, stop, ctx }: Options) {
   const toggleMute = useCallback(() => {
     const l = live.current;
     l.muted = !l.muted;
+    l.revivals = 0;
+    l.deadFor = 0;
     l.stream?.getAudioTracks().forEach((t) => (t.enabled = !l.muted));
     setMuted(l.muted);
   }, []);
