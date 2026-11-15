@@ -5629,6 +5629,24 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
         trace["notes"],
         json!(["call: transcribed 0.6 s, first word 2.1 s, first sound 2.9 s"])
     );
+    let revived = json!({ "transcribed": 640, "revived": 2, "unheard": 1 });
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/messages/{reply}/call-timing"),
+        Some(revived),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let trace: Value = serde_json::from_str(&trace).unwrap();
+    assert_eq!(
+        trace["notes"][1],
+        "call: transcribed 0.6 s, first word none, first sound none, mic revived 2, heard nothing 1"
+    );
     let (status, _) = send(&app, "POST", "/api/messages/nope/call-timing", Some(timing)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

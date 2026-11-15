@@ -3059,7 +3059,8 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
 const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message and your reply \
      will be read aloud to them, sentence by sentence, as it is written. Talk as a person does on \
      the phone, where nobody talks in paragraphs. Give the answer in the first sentence, and \
-     keep the whole reply to one or two short sentences, about thirty words at most; an \
+     keep the whole reply to one or two short sentences, about thirty words at most and never \
+     two paragraphs; an \
      explanation gets its one main reason, not every factor. Go longer only when they ask for \
      detail; they can always ask a follow-up. This overrides any guidance above about how much \
      to give: no extra figures, no saying what you assumed unless it changes the answer, and no \
@@ -3071,7 +3072,9 @@ const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message
      need its answer, since they will simply say so. The transcript may \
      have misheard a word; when it plainly did, answer what was meant, and when you cannot tell, \
      ask briefly. Searching and reading pages work as usual, and are worth the pause when the \
-     answer depends on them.";
+     answer depends on them. When what they say may be urgent, such as labour, bleeding, chest \
+     pain, a fall or someone unwell, the first words are what to do now, with the emergency number when it fits; \
+     no congratulations or small talk first, and treat it as urgent until they say otherwise.";
 
 const NO_DRAWING_RULE: &str = "\n\nYou cannot draw, make or edit pictures. Asked for one, say \
      so plainly, then offer what you can do: describe the result precisely, or find real photos \

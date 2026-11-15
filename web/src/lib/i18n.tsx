@@ -159,6 +159,7 @@ const en = {
     failed: "The call could not start",
     problems: {
       mic: "Microphone access was refused.",
+      mic_silent: "The microphone has gone quiet. Tap mute twice, or hang up and call again.",
       transcribe: "That was not caught. Say it again.",
       speak: "The answer could not be spoken, so here it is in writing.",
       wrong_bg: "That sounded like Bulgarian, but this call is in English. Hang up and switch to БГ to talk in Bulgarian.",
@@ -440,6 +441,7 @@ const bg: Strings = {
     failed: "Разговорът не можа да започне",
     problems: {
       mic: "Достъпът до микрофона е отказан.",
+      mic_silent: "Микрофонът замлъкна. Натисни два пъти заглушаването или затвори и звънни пак.",
       transcribe: "Не те чух добре. Кажи го пак.",
       speak: "Отговорът не можа да се изговори, ето го написан.",
       wrong_en: "Това прозвуча на английски, а разговорът е на български. Затвори и смени на EN, за да говориш на английски.",
