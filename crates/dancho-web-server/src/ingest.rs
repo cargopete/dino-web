@@ -483,11 +483,22 @@ async fn embed(engine: &Engine, job: &Job) {
             ),
         }
     }
-    // Gone mid-embed: the delete trigger already dropped the vectors.
     let _ = sqlx::query(
         "UPDATE project_files SET status = 'ready', progress = 100 \
          WHERE project_id = ? AND file_id = ? AND status = 'indexing'",
     )
+    .bind(&job.project)
+    .bind(&job.file)
+    .execute(&engine.pool)
+    .await;
+    // The delete trigger has already fired for a file removed mid-embed, so
+    // vectors written after it would outlive the file.
+    let _ = sqlx::query(
+        "DELETE FROM project_vectors WHERE project_id = ? AND file_id = ? AND NOT EXISTS \
+         (SELECT 1 FROM project_files WHERE project_id = ? AND file_id = ?)",
+    )
+    .bind(&job.project)
+    .bind(&job.file)
     .bind(&job.project)
     .bind(&job.file)
     .execute(&engine.pool)
