@@ -84,6 +84,22 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   // once the chat's other streams have ended.
   const lost = useRef(new Set<string>());
   const resumeRef = useRef<(chatId: string) => Promise<void>>(async () => {});
+  // Made or deleted here since the list was last fetched, which a fetch already
+  // under way may not reflect.
+  const made = useRef(new Set<string>());
+  const gone = useRef(new Set<string>());
+
+  // Chats are also made in other tabs and on other devices, so the list is
+  // fetched again whenever it is looked at afresh.
+  const refresh = useCallback(async () => {
+    const fresh = await api.listChats();
+    setChats((cs) => {
+      const listed = new Set(fresh.map((c) => c.id));
+      for (const id of listed) made.current.delete(id);
+      const local = cs.filter((c) => made.current.has(c.id));
+      return [...local, ...fresh.filter((c) => !gone.current.has(c.id))];
+    });
+  }, []);
 
   const patchTurn = useCallback((chatId: string, key: string, fn: (t: Turn) => Turn) => {
     setThreads((all) => {
@@ -237,8 +253,9 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       setModeNext("kept");
       setProjectNext(project);
       if (push) setHash(`${PROJECT}${project}`);
+      void refresh().catch(() => {});
     },
-    [open],
+    [open, refresh],
   );
 
   const route = useCallback(
@@ -288,13 +305,18 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   }, [select]);
 
   useEffect(() => {
-    api.listChats().then(setChats, (e: Error) => setListError({ kind: "load", detail: e.message }));
+    refresh().catch((e: Error) => setListError({ kind: "load", detail: e.message }));
     const initial = readHash();
     if (initial) queueMicrotask(() => route(initial));
     const onPop = () => route(readHash());
+    const onShow = () => document.visibilityState === "visible" && void refresh().catch(() => {});
     window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, [route]);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [route, refresh]);
 
   const send = useCallback(
     async (content: string, { model, images = [], files = [], local = [], call, listen }: SendExtras = {}) => {
@@ -308,6 +330,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
           setThreads((all) => ({ ...all, [chat.id]: { turns: [] } }));
           open(chat.id);
           if (modeNext === "kept") {
+            made.current.add(chat.id);
             setChats((cs) => [chat, ...cs]);
             setHash(chat.id);
           }
@@ -481,13 +504,15 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       try {
         const moved = await api.splitChat(chatId, replyId);
         setThreads((all) => without(all, chatId));
-        api.listChats().then(setChats, () => setChats((cs) => [moved, ...cs]));
+        made.current.add(moved.id);
+        setChats((cs) => [moved, ...cs]);
+        void refresh().catch(() => {});
         select(moved.id);
       } catch (e) {
         setListError({ kind: "split", detail: (e as Error).message });
       }
     },
-    [select],
+    [select, refresh],
   );
 
   const remove = useCallback(
@@ -495,6 +520,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       try {
         abortAll(controllers.current, id);
         await api.deleteChat(id);
+        gone.current.add(id);
         setChats((cs) => cs.filter((c) => c.id !== id));
         setThreads((all) => without(all, id));
         if (id === activeId) select(null);
