@@ -6320,3 +6320,155 @@ async fn a_misheard_question_is_marked_in_its_trace() {
     let (status, _) = send(&app, "POST", "/api/messages/nope/misheard", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// A project app whose embedder counts the passages it is given, or fails.
+fn embedding_app(pool: sqlx::SqlitePool, works: bool) -> (Router, Arc<AtomicUsize>) {
+    let embedded = Arc::new(AtomicUsize::new(0));
+    let seen = embedded.clone();
+    let embeddings = crate::retrieve::Embeddings::scripted(4, move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        if works {
+            vec![1.0, 0.5, 1.0, 0.25]
+        } else {
+            vec![1.0]
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), scripted(vec![vec![saying("ok")]]))
+            .with_files(store)
+            .with_extractor(project_extractor())
+            .with_embeddings(Some(embeddings)),
+    );
+    (app, embedded)
+}
+
+async fn project_with_file(app: &Router) -> (String, String) {
+    let (_, _, body) = call(
+        app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, upload) = upload_named(app, "contract.pdf", b"%PDF-1.7 contract").await;
+    let file = upload["id"].as_str().unwrap().to_owned();
+    call(
+        app,
+        "POST",
+        &format!("/api/projects/{project}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    let ready = await_file(app, &project, &file).await;
+    assert_eq!(ready["status"], "ready", "{ready}");
+    (project, file)
+}
+
+async fn vectors_of(pool: &sqlx::SqlitePool, file: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM project_vectors WHERE file_id = ?")
+        .bind(file)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn await_embedded(embedded: &AtomicUsize, at_least: usize) {
+    for _ in 0..100 {
+        if embedded.load(Ordering::SeqCst) >= at_least {
+            // The vector is written just after the embedder returns.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("nothing was embedded");
+}
+
+fn ask(query: &str) -> crate::retrieve::Ask {
+    crate::retrieve::Ask {
+        queries: vec![query.into()],
+        file: None,
+        page: None,
+        page_to: None,
+    }
+}
+
+#[tokio::test]
+async fn a_read_project_file_is_embedded_and_a_reread_embeds_it_again() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (app, embedded) = embedding_app(pool.clone(), true);
+    let (project, file) = project_with_file(&app).await;
+    await_embedded(&embedded, 1).await;
+    assert_eq!(vectors_of(&pool, &file).await, 1);
+
+    // A reread replaces the passages; their vectors must go with them.
+    sqlx::query("UPDATE project_files SET status = 'failed' WHERE file_id = ?")
+        .bind(&file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = embedded.load(Ordering::SeqCst);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/files/{file}/retry"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(await_file(&app, &project, &file).await["status"], "ready");
+    await_embedded(&embedded, before + 1).await;
+    assert_eq!(vectors_of(&pool, &file).await, 1);
+}
+
+#[tokio::test]
+async fn a_file_that_could_not_be_embedded_is_found_by_keyword() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (app, embedded) = embedding_app(pool.clone(), false);
+    let (project, file) = project_with_file(&app).await;
+    await_embedded(&embedded, 1).await;
+    assert_eq!(vectors_of(&pool, &file).await, 0);
+    let broken = crate::retrieve::Embeddings::scripted(4, |_| vec![1.0]);
+    let found = crate::projects::search(&pool, Some(&broken), &project, &ask("наем"))
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].file_id, file);
+}
+
+#[tokio::test]
+async fn project_search_skips_a_file_that_is_not_ready() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (app, embedded) = embedding_app(pool.clone(), true);
+    let (project, file) = project_with_file(&app).await;
+    await_embedded(&embedded, 1).await;
+    let embeddings = crate::retrieve::Embeddings::scripted(4, |_| vec![1.0, 0.5, 1.0, 0.25]);
+    let found = crate::projects::search(&pool, Some(&embeddings), &project, &ask("наем"))
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    sqlx::query("UPDATE project_files SET status = 'indexing' WHERE file_id = ?")
+        .bind(&file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // A query with no keyword hit still meets the file's vector.
+    for query in ["наем", "zzz"] {
+        let found = crate::projects::search(&pool, Some(&embeddings), &project, &ask(query))
+            .await
+            .unwrap();
+        assert!(
+            found.is_empty(),
+            "{query} found a file that is still being read"
+        );
+    }
+}

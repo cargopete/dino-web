@@ -460,14 +460,9 @@ async fn retry_file(
             )
         });
     }
-    sqlx::query("DELETE FROM project_passages WHERE project_id = ? AND file_id = ?")
-        .bind(&id)
-        .bind(&file)
-        .execute(&engine.pool)
-        .await
-        .map_err(anyhow::Error::from)?;
-    crate::ingest::poke();
     let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+    clear_passages(&mut conn, &id, &file).await?;
+    crate::ingest::poke();
     let file = file_in(&mut conn, &engine, &id, &file)
         .await?
         .ok_or_else(not_found)?;
@@ -797,6 +792,27 @@ fn head(text: &str, limit: usize) -> String {
         out.extend(line.chars().take(limit));
     }
     out
+}
+
+/// Drops a file's passages and their vectors while the file row stays. FTS5
+/// can hand a deleted rowid to the next passage, so a kept vector would score
+/// the wrong text.
+pub(crate) async fn clear_passages(
+    conn: &mut sqlx::SqliteConnection,
+    project: &str,
+    file: &str,
+) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM project_vectors WHERE project_id = ? AND file_id = ?")
+        .bind(project)
+        .bind(file)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM project_passages WHERE project_id = ? AND file_id = ?")
+        .bind(project)
+        .bind(file)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 /// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, each

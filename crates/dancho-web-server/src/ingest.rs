@@ -134,11 +134,7 @@ async fn requeue(pool: &SqlitePool) -> anyhow::Result<u64> {
     .fetch_all(&mut *tx)
     .await?;
     for (project, file) in stuck {
-        sqlx::query("DELETE FROM project_passages WHERE project_id = ? AND file_id = ?")
-            .bind(project)
-            .bind(file)
-            .execute(&mut *tx)
-            .await?;
+        projects::clear_passages(&mut tx, &project, &file).await?;
     }
     let done = sqlx::query(
         "UPDATE project_files SET status = 'queued', progress = 0, read_pages = 0, text = '', \
@@ -382,7 +378,7 @@ async fn commit(
             .bind(&job.file)
             .execute(&mut *conn)
             .await?;
-            return Ok(true);
+            return Ok(false);
         }
         if held.saturating_add(chars) > projects::MAX_PROJECT_CHARS {
             sqlx::query(
@@ -403,7 +399,7 @@ async fn commit(
             .bind(&job.file)
             .execute(&mut *conn)
             .await?;
-            return Ok(true);
+            return Ok(false);
         }
         let pages = total.filter(|n| *n > 0);
         sqlx::query(
@@ -420,11 +416,7 @@ async fn commit(
         .bind(&job.file)
         .execute(&mut *conn)
         .await?;
-        sqlx::query("DELETE FROM project_passages WHERE project_id = ? AND file_id = ?")
-            .bind(&job.project)
-            .bind(&job.file)
-            .execute(&mut *conn)
-            .await?;
+        projects::clear_passages(&mut conn, &job.project, &job.file).await?;
         for (passage, page) in projects::passages(text) {
             sqlx::query(
                 "INSERT INTO project_passages (text, project_id, file_id, page) VALUES (?, ?, ?, ?)",
@@ -446,8 +438,12 @@ async fn commit(
     }
     .await;
     match outcome {
-        Ok(_) => {
+        Ok(stored) => {
             sqlx::query("COMMIT").execute(&mut *conn).await?;
+            drop(conn);
+            if stored {
+                embed(engine, job).await;
+            }
             Ok(())
         }
         Err(error) => {
@@ -455,6 +451,38 @@ async fn commit(
             Err(error)
         }
     }
+}
+
+/// After the passages are committed, so a failed embed still leaves the file
+/// on the keyword index.
+async fn embed(engine: &Engine, job: &Job) {
+    let Some(embeddings) = &engine.embeddings else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    match crate::retrieve::index_file(&engine.pool, embeddings, &job.project, &job.file).await {
+        Ok(0) => {}
+        Ok(passages) => {
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            tracing::info!(passages, elapsed_ms, "embedded a project file");
+        }
+        Err(error) => tracing::warn!(
+            project = %job.project,
+            file = %job.file,
+            "a project file was read but not embedded: {error:#}"
+        ),
+    }
+    // The delete trigger has already fired for a file removed mid-embed.
+    let _ = sqlx::query(
+        "DELETE FROM project_vectors WHERE project_id = ? AND file_id = ? AND NOT EXISTS \
+         (SELECT 1 FROM project_files WHERE project_id = ? AND file_id = ?)",
+    )
+    .bind(&job.project)
+    .bind(&job.file)
+    .bind(&job.project)
+    .bind(&job.file)
+    .execute(&engine.pool)
+    .await;
 }
 
 async fn fail(
