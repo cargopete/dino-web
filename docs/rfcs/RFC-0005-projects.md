@@ -20,9 +20,10 @@ project's total size:
   a tool, `search_project { query, queries?, file?, page?, page_to? }`. The
   files are cut into passages of about 1,500 characters. Each passage is in an
   SQLite FTS5 index and, when `QWEN_API_KEY` is set, embedded with
-  `qwen3.7-text-embedding` (1024 dimensions) into `project_vectors` once the
-  background reader has committed the file. A file whose embedding fails stays
-  on the keyword index, and a file not yet ready is not searched. A search
+  `qwen3.7-text-embedding` (1024 dimensions) into `project_vectors` after the
+  background reader has committed the passages and before the file is ready.
+  A file whose embedding fails stays on the keyword index and still becomes
+  ready. Keyword and embedding search both skip a file that is not ready. A search
   takes the best keyword hits (a phrase, then a proximity query, then AND, then
   OR) and the nearest embeddings, fuses them by reciprocal rank, and reranks
   the top of that list, with `qwen3-rerank` when the key is set. English words

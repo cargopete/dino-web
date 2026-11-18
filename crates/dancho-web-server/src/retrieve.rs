@@ -394,7 +394,8 @@ pub async fn index_file(
 pub async fn index_pending(pool: &SqlitePool, embeddings: &Embeddings) -> anyhow::Result<usize> {
     let files: Vec<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT p.project_id, p.file_id FROM project_passages p \
-         WHERE NOT EXISTS ( \
+         JOIN project_files pf ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
+         WHERE pf.status = 'ready' AND NOT EXISTS ( \
            SELECT 1 FROM project_vectors v WHERE v.passage_rowid = p.rowid AND v.model = ?)",
     )
     .bind(embeddings.model())

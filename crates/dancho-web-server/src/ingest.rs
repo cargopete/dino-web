@@ -402,8 +402,10 @@ async fn commit(
             return Ok(false);
         }
         let pages = total.filter(|n| *n > 0);
+        // Stay indexing until the embeddings are stored, so search does not
+        // treat the file as ready with only half of its index.
         sqlx::query(
-            "UPDATE project_files SET text = ?, status = 'ready', progress = 100, pages = ?, \
+            "UPDATE project_files SET text = ?, status = 'indexing', progress = 100, pages = ?, \
              read_pages = ?, empty_pages = ?, ocr_pages = ?, error = NULL, error_code = NULL \
              WHERE project_id = ? AND file_id = ? AND status IN ('reading', 'indexing')",
         )
@@ -416,6 +418,16 @@ async fn commit(
         .bind(&job.file)
         .execute(&mut *conn)
         .await?;
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM project_files WHERE project_id = ? AND file_id = ? AND status = 'indexing'",
+        )
+        .bind(&job.project)
+        .bind(&job.file)
+        .fetch_one(&mut *conn)
+        .await?;
+        if kept == 0 {
+            return Ok(false);
+        }
         projects::clear_passages(&mut conn, &job.project, &job.file).await?;
         for (passage, page) in projects::passages(text) {
             sqlx::query(
@@ -453,32 +465,29 @@ async fn commit(
     }
 }
 
-/// After the passages are committed, so a failed embed still leaves the file
-/// on the keyword index.
+/// Embeddings run after the passages are committed and before the file is
+/// ready. A failure still marks it ready, so it stays on the keyword index.
 async fn embed(engine: &Engine, job: &Job) {
-    let Some(embeddings) = &engine.embeddings else {
-        return;
-    };
-    let started = std::time::Instant::now();
-    match crate::retrieve::index_file(&engine.pool, embeddings, &job.project, &job.file).await {
-        Ok(0) => {}
-        Ok(passages) => {
-            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            tracing::info!(passages, elapsed_ms, "embedded a project file");
+    if let Some(embeddings) = &engine.embeddings {
+        let started = std::time::Instant::now();
+        match crate::retrieve::index_file(&engine.pool, embeddings, &job.project, &job.file).await {
+            Ok(0) => {}
+            Ok(passages) => {
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                tracing::info!(passages, elapsed_ms, "embedded a project file");
+            }
+            Err(error) => tracing::warn!(
+                project = %job.project,
+                file = %job.file,
+                "a project file was read but not embedded: {error:#}"
+            ),
         }
-        Err(error) => tracing::warn!(
-            project = %job.project,
-            file = %job.file,
-            "a project file was read but not embedded: {error:#}"
-        ),
     }
-    // The delete trigger has already fired for a file removed mid-embed.
+    // Gone mid-embed: the delete trigger already dropped the vectors.
     let _ = sqlx::query(
-        "DELETE FROM project_vectors WHERE project_id = ? AND file_id = ? AND NOT EXISTS \
-         (SELECT 1 FROM project_files WHERE project_id = ? AND file_id = ?)",
+        "UPDATE project_files SET status = 'ready', progress = 100 \
+         WHERE project_id = ? AND file_id = ? AND status = 'indexing'",
     )
-    .bind(&job.project)
-    .bind(&job.file)
     .bind(&job.project)
     .bind(&job.file)
     .execute(&engine.pool)
