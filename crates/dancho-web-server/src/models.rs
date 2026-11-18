@@ -140,6 +140,24 @@ pub fn is_offered(key: &str, normal: &str, offer: Offer) -> bool {
     available(key, offer) && levels(normal).iter().any(|&(offered, _)| offered == key)
 }
 
+/// A small model for reading sections of a long file. Haiku when Claude is
+/// offered, otherwise the flat-rate default.
+pub fn cheap(offer: Offer) -> &'static str {
+    if offer.claude { LIGHT } else { DEFAULT }
+}
+
+/// Output tokens to request for a project chat, where a report can run long.
+///
+/// Claude's catalogue publishes a cap larger than the adapter's chat default.
+/// Other models publish none here; a reply that still stops for length is
+/// continued, rather than this process guessing a cap the provider would reject.
+pub fn long_output_tokens(key: &str) -> Option<u32> {
+    const CEILING: u32 = 64_000;
+    profile(key)?
+        .max_output_tokens
+        .map(|tokens| tokens.min(CEILING))
+}
+
 /// The model that takes over when `key` fails, if any. Sonnet backs up
 /// Normal; Qwen only when there is no Anthropic key.
 pub fn backup(key: &str, offer: Offer) -> Option<&'static str> {
@@ -182,6 +200,10 @@ mod tests {
         assert!(!is_offered("qwen3.8-max", DEFAULT, offer(true, true)));
         assert_eq!(backup(DEFAULT, offer(false, true)), None);
         assert_eq!(backup(DEFAULT, offer(true, true)), Some(BACKUP));
+        assert_eq!(long_output_tokens(CLAUDE), Some(64_000));
+        assert_eq!(long_output_tokens(DEFAULT), None);
+        assert_eq!(cheap(offer(true, true)), LIGHT);
+        assert_eq!(cheap(offer(false, true)), DEFAULT);
         assert_eq!(backup(CLAUDE, offer(true, true)), None);
         let list = offered(DEFAULT, offer(true, true));
         let levels: Vec<Level> = list.iter().map(|c| c.level).collect();
