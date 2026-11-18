@@ -2,10 +2,14 @@
 """Prints the text of a PDF, Word, PowerPoint, Excel, OpenDocument or CSV file, for dancho to read.
 
 argv[1] is the file, argv[2] its media type. Text goes to stdout; nothing is
-written anywhere else.
+written anywhere else. argv[3] is `ocr` when a project is reading the file in
+the background: pages are printed as they are read, a page with no real text
+layer is OCR'd (Bulgarian and English), and a page that still cannot be read
+is marked `[page N: no text]` instead of being dropped.
 """
 
 import re
+import subprocess
 import sys
 
 PDF = "application/pdf"
@@ -18,9 +22,110 @@ ODS = "application/vnd.oasis.opendocument.spreadsheet"
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 # The server keeps far less than this; a huge sheet only needs to stop early.
 MAX_CHARS = 2_000_000
+# One OCR'd page. The server also stops the whole read if nothing arrives.
+PAGE_SECONDS = 90
+# A short heading under a figure is not a text layer worth trusting.
+MIN_LETTERS = 30
+# Icons and logos are not pages of text. A slide's pictures are few.
+MAX_IMAGES = 4
+_LANGS = None
 
 
-def pdf(path):
+def letters(text):
+    return sum(ch.isalpha() for ch in text)
+
+
+def sparse(text):
+    """Too little real text to trust: a scan, a figure, or encoding garbage."""
+    count = letters(text)
+    if count < MIN_LETTERS:
+        return True
+    compact = "".join(text.split())
+    return not compact or count / len(compact) < 0.2
+
+
+def ocr_langs():
+    global _LANGS
+    if _LANGS is not None:
+        return _LANGS
+    try:
+        listed = subprocess.run(
+            ["tesseract", "--list-langs"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        _LANGS = ""
+        return _LANGS
+    have = set(listed.stdout.split()) | set(listed.stderr.split())
+    _LANGS = "+".join(lang for lang in ("bul", "eng") if lang in have)
+    return _LANGS
+
+
+def ocr_bytes(blob):
+    """Text in a page image, or empty when OCR is missing, slow or useless."""
+    langs = ocr_langs()
+    if not langs or not blob:
+        return ""
+    try:
+        proc = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", langs, "--psm", "6"],
+            input=blob,
+            capture_output=True,
+            timeout=PAGE_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.decode("utf-8", "replace").strip()
+
+
+def from_images(text, blobs):
+    """OCR when the text layer is thin. Keep the text layer if OCR finds less."""
+    found = "\n".join(part for part in (ocr_bytes(blob) for blob in blobs[:MAX_IMAGES]) if part).strip()
+    # A short heading is still text. Noise of a few marks is not.
+    if letters(found) >= max(8, letters(text)) and letters(found) >= letters(text):
+        body = text.strip()
+        return "ocr", f"{body}\n{found}".strip() if body else found
+    if letters(text) > 0:
+        return "text", text.strip()
+    return "empty", ""
+
+
+def emit(label, number, kind, body):
+    if kind == "ocr":
+        head = f"[{label} {number}: ocr]"
+    elif kind == "empty":
+        head = f"[{label} {number}: no text]"
+    else:
+        head = f"[{label} {number}]"
+    sys.stdout.write(head + "\n")
+    body = (body or "").strip()
+    if body:
+        sys.stdout.write(body + "\n")
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+
+
+def render_png(page):
+    """A page as PNG, capped so a poster does not become a giant pixmap."""
+    import fitz
+
+    zoom = 200 / 72
+    if page.rect.width * zoom > 2500:
+        zoom = 2500 / max(page.rect.width, 1)
+    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+    return pix.tobytes("png")
+
+
+def pdf(path, ocr=False):
+    if ocr:
+        pdf_pages(path)
+        return ""
     from pypdf import PdfReader
 
     reader = PdfReader(path)
@@ -32,7 +137,52 @@ def pdf(path):
     return "\n\n".join(pages)
 
 
-def docx(path):
+def pdf_pages(path):
+    """Every page, as it is read. Empty and scanned pages are not skipped."""
+    try:
+        import fitz
+    except ImportError:
+        pdf_pages_pypdf(path)
+        return
+    doc = fitz.open(path)
+    try:
+        sys.stdout.write(f"[file pages={doc.page_count}]\n")
+        sys.stdout.flush()
+        for index in range(doc.page_count):
+            page = doc[index]
+            text = (page.get_text("text") or "").strip()
+            if sparse(text):
+                kind, body = from_images(text, [render_png(page)])
+            else:
+                kind, body = "text", text
+            emit("page", index + 1, kind, body)
+    finally:
+        doc.close()
+
+
+def pdf_pages_pypdf(path):
+    """Without PyMuPDF a scan cannot be OCR'd, but its pages are still named."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(path)
+    sys.stdout.write(f"[file pages={len(reader.pages)}]\n")
+    sys.stdout.flush()
+    for number, page in enumerate(reader.pages, start=1):
+        text = (page.extract_text() or "").strip()
+        emit("page", number, "empty" if sparse(text) else "text", "" if sparse(text) else text)
+
+
+def docx(path, ocr=False):
+    text = docx_text(path)
+    if not (ocr and sparse(text)):
+        return text
+    kind, body = from_images(text, docx_images(path))
+    sys.stdout.write("[file pages=1]\n")
+    emit("page", 1, kind, body)
+    return ""
+
+
+def docx_text(path):
     from docx import Document
 
     doc = Document(path)
@@ -56,18 +206,48 @@ def docx(path):
     return "\n".join(lines)
 
 
-def pptx(path):
-    from pptx import Presentation
+def docx_images(path):
+    from docx import Document
 
+    blobs = []
+    for rel in Document(path).part.rels.values():
+        if "image" in rel.reltype and len(blobs) < MAX_IMAGES:
+            blobs.append(rel.target_part.blob)
+    return blobs
+
+
+def pptx(path, ocr=False):
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    prs = Presentation(path)
+    if ocr:
+        sys.stdout.write(f"[file pages={len(prs.slides)}]\n")
+        sys.stdout.flush()
     slides = []
-    for number, slide in enumerate(Presentation(path).slides, start=1):
-        lines = [f"[slide {number}]"]
+    for number, slide in enumerate(prs.slides, start=1):
+        lines = []
         for shape in slide.shapes:
             if shape.has_text_frame and shape.text_frame.text.strip():
                 lines.append(shape.text_frame.text.strip())
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame.text.strip():
             lines.append("Notes: " + slide.notes_slide.notes_text_frame.text.strip())
-        slides.append("\n".join(lines))
+        text = "\n".join(lines).strip()
+        if ocr and sparse(text):
+            blobs = [
+                shape.image.blob
+                for shape in slide.shapes
+                if shape.shape_type == MSO_SHAPE_TYPE.PICTURE
+            ]
+            kind, body = from_images(text, blobs)
+            emit("slide", number, kind, body)
+            continue
+        block = f"[slide {number}]" + (f"\n{text}" if text else "")
+        slides.append(block)
+        if ocr:
+            emit("slide", number, "text" if text else "empty", text)
+    if ocr:
+        return ""
     return "\n\n".join(slides)
 
 
@@ -347,12 +527,15 @@ def excel_formula(formula):
 
 def main():
     path, media_type = sys.argv[1], sys.argv[2]
+    # `ocr` is the project ingest. A file sent in a chat is read without it,
+    # so a scan there still comes back empty instead of blocking the reply.
+    ocr = len(sys.argv) > 3 and sys.argv[3] == "ocr"
     if media_type == PDF:
-        text = pdf(path)
+        text = pdf(path, ocr=ocr)
     elif media_type == DOCX:
-        text = docx(path)
+        text = docx(path, ocr=ocr)
     elif media_type == PPTX:
-        text = pptx(path)
+        text = pptx(path, ocr=ocr)
     elif media_type == XLSX:
         text = xlsx(path)
     elif media_type == CSV:

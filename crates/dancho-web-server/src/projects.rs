@@ -26,8 +26,10 @@ pub const READ: &str = "read_project_file";
 pub const PART_CHARS: usize = 12_000;
 /// Up to this much text in all, the files go into the system prompt whole.
 pub const WHOLE_CHARS: i64 = 80_000;
-const MAX_FILES: i64 = 30;
-const MAX_PROJECT_CHARS: usize = 2_000_000;
+/// Enough files for a course.
+pub const MAX_FILES: i64 = 200;
+/// About five textbooks. A 900-page book is under 2M characters.
+pub const MAX_PROJECT_CHARS: i64 = 10_000_000;
 const MAX_INSTRUCTIONS_CHARS: usize = 4_000;
 const MAX_NAME_CHARS: usize = 80;
 const PASSAGE_CHARS: usize = 1_500;
@@ -41,6 +43,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/projects/{id}", get(show).patch(update).delete(remove))
         .route("/api/projects/{id}/files", post(add_file))
         .route("/api/projects/{id}/files/{file}", delete(remove_file))
+        .route("/api/projects/{id}/files/{file}/retry", post(retry_file))
 }
 
 #[derive(Serialize, FromRow)]
@@ -58,6 +61,20 @@ struct Project {
     instructions: String,
     files: Vec<ProjectFile>,
     mode: &'static str,
+    limits: Limits,
+    used: Used,
+}
+
+#[derive(Serialize)]
+struct Limits {
+    files: i64,
+    chars: i64,
+}
+
+#[derive(Serialize)]
+struct Used {
+    files: i64,
+    chars: i64,
 }
 
 #[derive(Serialize)]
@@ -67,6 +84,22 @@ struct ProjectFile {
     name: String,
     media_type: String,
     chars: i64,
+    status: String,
+    progress: i64,
+    /// Pages, slides or sheets, once the reader knows how many there are.
+    pages: Option<i64>,
+    read_pages: i64,
+    empty_pages: i64,
+    ocr_pages: i64,
+    error: Option<String>,
+    error_code: Option<String>,
+}
+
+fn limits() -> Limits {
+    Limits {
+        files: MAX_FILES,
+        chars: MAX_PROJECT_CHARS,
+    }
 }
 
 fn not_found() -> ApiError {
@@ -147,22 +180,40 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     let Some((name, instructions, updated_at)) = row else {
         return Ok(None);
     };
-    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) FROM project_files pf \
-         JOIN files f ON f.id = pf.file_id WHERE pf.project_id = ? ORDER BY pf.added_at, pf.name",
+    let rows: Vec<FileRow> = sqlx::query_as(
+        "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, pf.progress, \
+         pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code \
+         FROM project_files pf JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? ORDER BY pf.added_at, pf.name",
     )
     .bind(id)
     .fetch_all(&engine.pool)
     .await?;
-    let total: i64 = rows.iter().map(|r| r.3).sum();
+    let ready: i64 = rows
+        .iter()
+        .filter(|row| row.status == "ready")
+        .map(|row| row.chars)
+        .sum();
+    let usage = Used {
+        files: i64::try_from(rows.len()).unwrap_or(i64::MAX),
+        chars: ready,
+    };
     let files = rows
         .into_iter()
-        .map(|(file, name, media_type, chars)| ProjectFile {
-            url: format!("{}/api/files/{file}", engine.files_base()),
-            id: file,
-            name,
-            media_type,
-            chars,
+        .map(|row| ProjectFile {
+            url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
+            id: row.file_id,
+            name: row.name,
+            media_type: row.media_type,
+            chars: row.chars,
+            status: row.status,
+            progress: row.progress,
+            pages: row.pages,
+            read_pages: row.read_pages,
+            empty_pages: row.empty_pages,
+            ocr_pages: row.ocr_pages,
+            error: row.error,
+            error_code: row.error_code,
         })
         .collect();
     Ok(Some(Project {
@@ -171,12 +222,30 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
         updated_at,
         instructions,
         files,
-        mode: if total > WHOLE_CHARS {
+        mode: if ready > WHOLE_CHARS {
             "search"
         } else {
             "whole"
         },
+        limits: limits(),
+        used: usage,
     }))
+}
+
+#[derive(FromRow)]
+struct FileRow {
+    file_id: String,
+    name: String,
+    media_type: String,
+    chars: i64,
+    status: String,
+    progress: i64,
+    pages: Option<i64>,
+    read_pages: i64,
+    empty_pages: i64,
+    ocr_pages: i64,
+    error: Option<String>,
+    error_code: Option<String>,
 }
 
 async fn show(
@@ -261,128 +330,183 @@ async fn add_file(
     if !owns(&engine.pool, &user, &id).await? {
         return Err(not_found());
     }
-    let (Some(files), Some(extractor)) = (&engine.files, &engine.extractor) else {
+    let Some(files) = &engine.files else {
         return Err(ApiError::coded(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "not_supported",
             "documents are not available",
         ));
     };
+    if engine.extractor.is_none() {
+        return Err(ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_supported",
+            "documents are not available",
+        ));
+    }
     let stored = files
-        .load(&body.file)
+        .meta(&body.file)
         .await?
         .filter(|f| f.user_id == user && f.kind == "upload" && !f.media_type.starts_with("image/"))
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file"))?;
-    let left = {
-        let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
-        room(&mut conn, &id).await?
-    };
-    // Raw text may be mostly padding, so it is read long and measured once tidied.
-    let (raw, cut) = extractor
-        .text_up_to(
-            &files.path(&body.file),
-            &stored.media_type,
-            left.saturating_mul(4),
-        )
-        .await
-        .map_err(|error| {
-            ApiError::coded(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "unreadable",
-                error.to_string(),
-            )
-        })?;
-    let text = tidy(&raw);
-    if cut || text.chars().count() > left {
-        return Err(full());
-    }
-    if text.trim().is_empty() {
+    if stored.bytes > i64::try_from(crate::images::MAX_PROJECT_FILE_BYTES).unwrap_or(i64::MAX) {
         return Err(ApiError::coded(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "no_text",
-            "the file has no text to read; it is probably a scan",
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "a project file is at most 512 MB",
         ));
     }
     let name = crate::docs::filename(
         stored.prompt.as_deref().unwrap_or_default(),
         &stored.media_type,
     );
-    let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
-    // Again: another file may have been added while this one was read.
-    if text.chars().count() > room(&mut tx, &id).await? {
-        return Err(full());
+    let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let queued = async {
+        if let Some(existing) = file_in(&mut conn, &engine, &id, &body.file).await? {
+            return Ok(existing);
+        }
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM project_files WHERE project_id = ?")
+                .bind(&id)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(anyhow::Error::from)?;
+        if count >= MAX_FILES {
+            return Err(ApiError::coded(
+                StatusCode::BAD_REQUEST,
+                "too_many",
+                format!("a project holds at most {MAX_FILES} files"),
+            ));
+        }
+        // The same upload added twice is one file. Reading happens after this returns.
+        sqlx::query(
+            "INSERT INTO project_files (project_id, file_id, name, text, status, progress) \
+             VALUES (?, ?, ?, '', 'queued', 0)",
+        )
+        .bind(&id)
+        .bind(&body.file)
+        .bind(&name)
+        .execute(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        touch(&mut conn, &id).await?;
+        file_in(&mut conn, &engine, &id, &body.file)
+            .await?
+            .ok_or_else(not_found)
     }
-    store(&mut tx, &id, &body.file, &name, &text).await?;
-    tx.commit().await.map_err(anyhow::Error::from)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(ProjectFile {
-            url: files.url(&body.file),
-            id: body.file,
-            name,
-            media_type: stored.media_type,
-            chars: i64::try_from(text.chars().count()).unwrap_or(i64::MAX),
-        }),
-    ))
+    .await;
+    let queued = match queued {
+        Ok(file) => {
+            sqlx::query("COMMIT")
+                .execute(&mut *conn)
+                .await
+                .map_err(anyhow::Error::from)?;
+            file
+        }
+        Err(error) => {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            return Err(error);
+        }
+    };
+    let status = if queued.status == "queued" {
+        crate::ingest::poke();
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(queued)))
 }
 
-/// The characters a project has left, or why it takes no more files.
-async fn room(conn: &mut sqlx::SqliteConnection, project: &str) -> ApiResult<usize> {
-    let (count, held): (i64, i64) = sqlx::query_as(
-        "SELECT count(*), coalesce(sum(length(text)), 0) FROM project_files WHERE project_id = ?",
+async fn retry_file(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, file)): Path<(String, String)>,
+) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    let done = sqlx::query(
+        "UPDATE project_files SET status = 'queued', progress = 0, read_pages = 0, pages = NULL, \
+         empty_pages = 0, ocr_pages = 0, text = '', error = NULL, error_code = NULL \
+         WHERE project_id = ? AND file_id = ? AND status = 'failed'",
     )
-    .bind(project)
-    .fetch_one(conn)
+    .bind(&id)
+    .bind(&file)
+    .execute(&engine.pool)
     .await
     .map_err(anyhow::Error::from)?;
-    if count >= MAX_FILES {
-        return Err(ApiError::coded(
-            StatusCode::BAD_REQUEST,
-            "too_many",
-            format!("a project holds at most {MAX_FILES} files"),
-        ));
+    if done.rows_affected() == 0 {
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM project_files WHERE project_id = ? AND file_id = ?")
+                .bind(&id)
+                .bind(&file)
+                .fetch_optional(&engine.pool)
+                .await
+                .map_err(anyhow::Error::from)?;
+        return Err(if exists.is_some() {
+            ApiError::coded(
+                StatusCode::CONFLICT,
+                "not_failed",
+                "only a file that failed can be read again",
+            )
+        } else {
+            ApiError::coded(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "no such file in the project",
+            )
+        });
     }
-    Ok(MAX_PROJECT_CHARS.saturating_sub(usize::try_from(held).unwrap_or(usize::MAX)))
+    sqlx::query("DELETE FROM project_passages WHERE project_id = ? AND file_id = ?")
+        .bind(&id)
+        .bind(&file)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    crate::ingest::poke();
+    let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+    let file = file_in(&mut conn, &engine, &id, &file)
+        .await?
+        .ok_or_else(not_found)?;
+    Ok((StatusCode::ACCEPTED, Json(file)))
 }
 
-fn full() -> ApiError {
-    too_long(format!(
-        "a project's files hold at most {MAX_PROJECT_CHARS} characters together"
-    ))
-}
-
-/// The file's text and its passages, unless it is in the project already.
-async fn store(
+async fn file_in(
     conn: &mut sqlx::SqliteConnection,
+    engine: &Engine,
     project: &str,
     file: &str,
-    name: &str,
-    text: &str,
-) -> anyhow::Result<()> {
-    let added = sqlx::query(
-        "INSERT OR IGNORE INTO project_files (project_id, file_id, name, text) VALUES (?, ?, ?, ?)",
+) -> ApiResult<Option<ProjectFile>> {
+    let row: Option<FileRow> = sqlx::query_as(
+        "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, pf.progress, \
+         pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code \
+         FROM project_files pf JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? AND pf.file_id = ?",
     )
     .bind(project)
     .bind(file)
-    .bind(name)
-    .bind(text)
-    .execute(&mut *conn)
-    .await?;
-    if added.rows_affected() == 0 {
-        return Ok(());
-    }
-    for (passage, page) in passages(text) {
-        sqlx::query(
-            "INSERT INTO project_passages (text, project_id, file_id, page) VALUES (?, ?, ?, ?)",
-        )
-        .bind(passage)
-        .bind(project)
-        .bind(file)
-        .bind(page)
-        .execute(&mut *conn)
-        .await?;
-    }
-    touch(conn, project).await
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(row.map(|row| ProjectFile {
+        url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
+        id: row.file_id,
+        name: row.name,
+        media_type: row.media_type,
+        chars: row.chars,
+        status: row.status,
+        progress: row.progress,
+        pages: row.pages,
+        read_pages: row.read_pages,
+        empty_pages: row.empty_pages,
+        ocr_pages: row.ocr_pages,
+        error: row.error,
+        error_code: row.error_code,
+    }))
 }
 
 async fn touch(conn: &mut sqlx::SqliteConnection, project: &str) -> anyhow::Result<()> {
@@ -425,10 +549,14 @@ async fn remove_file(
 pub struct Context {
     pub name: String,
     pub instructions: String,
-    /// Each file's name and length in characters.
+    /// Each ready file's name and length in characters.
     pub files: Vec<(String, i64)>,
-    /// Each file's name and text, when they are small enough to give whole.
+    /// Each ready file's name and text, when they are small enough to give whole.
     pub whole: Option<Vec<(String, String)>>,
+    /// Files still being read, or that failed, as `(name, status, error)`.
+    pub pending: Vec<(String, String, Option<String>)>,
+    /// Ready files that were partly OCR'd or had pages with nothing to read.
+    pub gaps: Vec<String>,
 }
 
 impl Context {
@@ -447,7 +575,27 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
         return Ok(None);
     };
     let files: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT name, length(text) FROM project_files WHERE project_id = ? ORDER BY added_at, name",
+        "SELECT name, length(text) FROM project_files \
+         WHERE project_id = ? AND status = 'ready' ORDER BY added_at, name",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    let gaps: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT name, ocr_pages, empty_pages FROM project_files \
+         WHERE project_id = ? AND status = 'ready' AND (ocr_pages > 0 OR empty_pages > 0) \
+         ORDER BY added_at, name",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    let gaps = gaps
+        .into_iter()
+        .map(|(name, ocr, empty)| format!("{name}: {ocr} read by OCR, {empty} with no text"))
+        .collect();
+    let pending: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT name, status, error FROM project_files \
+         WHERE project_id = ? AND status != 'ready' ORDER BY added_at, name",
     )
     .bind(project)
     .fetch_all(pool)
@@ -458,7 +606,8 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
     } else {
         Some(
             sqlx::query_as(
-                "SELECT name, text FROM project_files WHERE project_id = ? ORDER BY added_at, name",
+                "SELECT name, text FROM project_files \
+                 WHERE project_id = ? AND status = 'ready' ORDER BY added_at, name",
             )
             .bind(project)
             .fetch_all(pool)
@@ -470,6 +619,8 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
         instructions,
         files,
         whole,
+        pending,
+        gaps,
     }))
 }
 
@@ -482,7 +633,8 @@ pub async fn read(
     page: Option<i64>,
 ) -> Result<(String, String), String> {
     let files: Vec<(String, String)> = sqlx::query_as(
-        "SELECT name, text FROM project_files WHERE project_id = ? ORDER BY added_at, name",
+        "SELECT name, text FROM project_files \
+         WHERE project_id = ? AND status = 'ready' ORDER BY added_at, name",
     )
     .bind(project)
     .fetch_all(pool)
@@ -557,6 +709,8 @@ pub struct Found {
     pub page: Option<i64>,
     /// Which passage of the project it is, for a file with no pages to cite.
     pub number: i64,
+    /// The page was read by OCR, so a citation can say so.
+    pub ocr: bool,
     /// The passage, and the start of the next one in its file.
     pub text: String,
 }
@@ -583,7 +737,8 @@ pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Re
     .fetch_all(pool)
     .await?;
     let mut found = Vec::with_capacity(rows.len());
-    for (number, file_id, name, page, mut text) in rows {
+    for (number, file_id, name, page, text) in rows {
+        let (ocr, mut text) = strip_ocr(text);
         // Passages are written in order, so the next one has the next rowid.
         let next: Option<(String, Option<i64>)> = sqlx::query_as(
             "SELECT text, page FROM project_passages WHERE rowid = ? AND project_id = ? AND file_id = ?",
@@ -594,6 +749,7 @@ pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Re
         .fetch_optional(pool)
         .await?;
         if let Some((next, next_page)) = next {
+            let (_ocr, next) = strip_ocr(next);
             text.push_str("\n[continues]\n");
             if next_page != page
                 && let Some(n) = next_page
@@ -607,10 +763,18 @@ pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Re
             name,
             page,
             number,
+            ocr,
             text,
         });
     }
     Ok(found)
+}
+
+fn strip_ocr(text: String) -> (bool, String) {
+    match text.strip_prefix("(OCR)\n") {
+        Some(rest) => (true, rest.to_owned()),
+        None => (false, text),
+    }
 }
 
 /// The first lines of `text`, up to about `limit` characters.
@@ -702,21 +866,24 @@ fn match_query(query: &str) -> Option<String> {
 
 /// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, each
 /// within one page, slide or sheet where the text marks them, as `extract.py` does.
-fn passages(text: &str) -> Vec<(String, Option<i64>)> {
+pub(crate) fn passages(text: &str) -> Vec<(String, Option<i64>)> {
     let mut out = Vec::new();
     let mut page = None;
+    let mut ocr = false;
     let mut current = String::new();
     let mut flush = |current: &mut String, page: Option<i64>| {
         let passage = current.trim();
-        if !passage.is_empty() {
+        // A page marker alone, or the OCR tag with nothing under it, is not a passage.
+        if !passage.is_empty() && passage != "(OCR)" {
             out.push((passage.to_owned(), page));
         }
         current.clear();
     };
     for line in text.lines() {
-        if let Some(number) = marker(line) {
+        if let Some(mark) = page_mark(line) {
             flush(&mut current, page);
-            page = Some(number);
+            page = Some(mark.number);
+            ocr = mark.ocr;
             continue;
         }
         for piece in pieces(line) {
@@ -724,6 +891,9 @@ fn passages(text: &str) -> Vec<(String, Option<i64>)> {
                 && current.chars().count() + piece.chars().count() + 1 > PASSAGE_CHARS
             {
                 flush(&mut current, page);
+            }
+            if current.is_empty() && ocr {
+                current.push_str("(OCR)");
             }
             if !current.is_empty() {
                 current.push('\n');
@@ -737,7 +907,7 @@ fn passages(text: &str) -> Vec<(String, Option<i64>)> {
 
 /// Runs of spaces made one and blank lines at most one, as PDF text is often
 /// padded to its columns, which would count against every limit here.
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut blank = false;
     for line in text.lines() {
@@ -758,14 +928,33 @@ fn tidy(text: &str) -> String {
 }
 
 fn marker(line: &str) -> Option<i64> {
+    page_mark(line).map(|mark| mark.number)
+}
+
+struct PageMark {
+    number: i64,
+    ocr: bool,
+}
+
+/// `[page 4]`, `[page 4: ocr]`, `[page 4: no text]`, and the same for slides
+/// and sheets. The note after the colon does not change the number.
+fn page_mark(line: &str) -> Option<PageMark> {
     let inner = line.trim().strip_prefix('[')?.strip_suffix(']')?;
     if let Some(sheet) = inner.strip_prefix("sheet ") {
-        return sheet.split_once(':')?.0.parse().ok();
+        let number = sheet.split_once(':')?.0.trim().parse().ok()?;
+        return Some(PageMark { number, ocr: false });
     }
-    let number = inner
+    let rest = inner
         .strip_prefix("page ")
         .or_else(|| inner.strip_prefix("slide "))?;
-    number.parse().ok()
+    let (number, note) = match rest.split_once(':') {
+        Some((number, note)) => (number.trim(), note.trim()),
+        None => (rest.trim(), ""),
+    };
+    Some(PageMark {
+        number: number.parse().ok()?,
+        ocr: note == "ocr",
+    })
 }
 
 /// A line no longer than a passage, cut at spaces where it is.
@@ -837,6 +1026,14 @@ mod tests {
             [("1 | a".to_owned(), Some(1)), ("1 | b".to_owned(), Some(2))]
         );
         assert_eq!(marker("[sheet x]"), None);
+        assert_eq!(marker("[page 4: ocr]"), Some(4));
+        assert_eq!(marker("[page 5: no text]"), Some(5));
+        let ocr = "[page 2: ocr]\nСканиран договор.";
+        assert_eq!(
+            passages(ocr),
+            [("(OCR)\nСканиран договор.".to_owned(), Some(2))]
+        );
+        assert!(passages("[page 3: no text]").is_empty());
     }
 
     #[test]

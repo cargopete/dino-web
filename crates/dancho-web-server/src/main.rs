@@ -10,6 +10,7 @@ mod diary;
 mod docs;
 mod figures;
 mod images;
+mod ingest;
 mod lang;
 mod live;
 mod models;
@@ -145,6 +146,7 @@ impl Sessions {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -182,8 +184,9 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!(marked, "questions left unanswered by an earlier stop");
     }
     let swept = files.sweep(std::time::Duration::ZERO).await?;
-    if swept > 0 {
-        tracing::info!(swept, "removed image files whose account was deleted");
+    let dropped = files.sweep_incomplete().await?;
+    if swept > 0 || dropped > 0 {
+        tracing::info!(swept, dropped, "removed files that were no longer kept");
     }
     let (ghosts, ghost_files) = ghosts(&config).await?;
     let cors = match &config.auth {
@@ -346,7 +349,18 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
         .allow_headers([
             header::CONTENT_TYPE,
             header::ACCEPT,
+            header::RANGE,
             header::HeaderName::from_static("x-filename"),
+            header::HeaderName::from_static("x-for"),
+            header::HeaderName::from_static("x-upload-total"),
+            header::HeaderName::from_static("x-upload-offset"),
+            header::HeaderName::from_static("x-upload-id"),
+        ])
+        .expose_headers([
+            header::CONTENT_DISPOSITION,
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+            header::HeaderName::from_static("x-upload-offset"),
         ]))
 }
 

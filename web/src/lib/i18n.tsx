@@ -4,6 +4,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 
 export type Lang = "en" | "bg";
 
+function amount(n: number): string {
+  if (n >= 1_000_000) {
+    const millions = n / 1_000_000;
+    const text = millions >= 10 || Number.isInteger(millions) ? String(Math.round(millions)) : millions.toFixed(1);
+    return `${text}M`;
+  }
+  return n.toLocaleString("en");
+}
+
 const en = {
   newChat: "New chat",
   chats: "Chats",
@@ -262,13 +271,29 @@ const en = {
   projectWhole: "Short enough to be read in full in every chat.",
   projectSearch: "Too long to read in full, so dancho searches them for each question.",
   fileNotAdded: "Not added",
+  projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
+    `${files} of ${maxFiles} files, ${amount(chars)} of ${amount(maxChars)} characters`,
+  projectWhileReading: "Chats can start while a file is still being read.",
+  dropFiles: "Drop files to add them",
+  fileUploading: (n: number) => `Uploading ${n}%`,
+  fileQueued: "Waiting to be read",
+  fileReading: (done: number, total: number | null) => (total && total > 0 ? `Reading ${done} of ${total}` : "Reading"),
+  fileIndexing: "Indexing",
+  fileRetry: "Retry",
+  filePages: (n: number) => (n === 1 ? "1 page" : `${n} pages`),
+  fileSlides: (n: number) => (n === 1 ? "1 slide" : `${n} slides`),
+  fileSheets: (n: number) => (n === 1 ? "1 sheet" : `${n} sheets`),
+  fileOcr: (n: number) => (n === 1 ? "1 page read by OCR" : `${n} pages read by OCR`),
+  fileEmpty: (n: number) => (n === 1 ? "1 page had no text" : `${n} pages had no text`),
+  fileChars: (n: number) => `${n.toLocaleString("en")} characters`,
   projectFileErrors: {
-    too_large: "Larger than 10 MB.",
+    too_large: "Larger than 512 MB.",
     not_supported: "Only PDF, Word, PowerPoint, Excel and CSV files.",
     no_text: "No text to read; it is probably a scan.",
-    too_long: "Together the files would be too long.",
-    too_many: "A project holds at most 30 files.",
+    too_long: "Together the files would be over 10 million characters.",
+    too_many: "A project holds at most 200 files.",
     unreadable: "The file could not be read.",
+    quota: "Not enough space left in the account (4 GB).",
   } as Record<string, string>,
   projectChats: "Chats in this project",
   projectNoChats: "None yet. Ask below to start one.",
@@ -544,13 +569,29 @@ const bg: Strings = {
   projectWhole: "Достатъчно кратки, за да се четат изцяло във всеки чат.",
   projectSearch: "Твърде дълги, за да се четат изцяло, затова dancho търси в тях при всеки въпрос.",
   fileNotAdded: "Не е добавен",
+  projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
+    `${files} от ${maxFiles} файла, ${amount(chars)} от ${amount(maxChars)} знака`,
+  projectWhileReading: "Чатовете могат да започнат, докато файлът още се чете.",
+  dropFiles: "Пусни файлове, за да ги добавиш",
+  fileUploading: (n: number) => `Качване ${n}%`,
+  fileQueued: "Чака да бъде прочетен",
+  fileReading: (done: number, total: number | null) => (total && total > 0 ? `Чета ${done} от ${total}` : "Чета"),
+  fileIndexing: "Подреждам",
+  fileRetry: "Опитай пак",
+  filePages: (n: number) => (n === 1 ? "1 страница" : `${n} страници`),
+  fileSlides: (n: number) => (n === 1 ? "1 слайд" : `${n} слайда`),
+  fileSheets: (n: number) => (n === 1 ? "1 лист" : `${n} листа`),
+  fileOcr: (n: number) => (n === 1 ? "1 страница прочетена с OCR" : `${n} страници прочетени с OCR`),
+  fileEmpty: (n: number) => (n === 1 ? "1 страница без текст" : `${n} страници без текст`),
+  fileChars: (n: number) => `${n.toLocaleString("bg")} знака`,
   projectFileErrors: {
-    too_large: "По-голям от 10 MB.",
+    too_large: "По-голям от 512 MB.",
     not_supported: "Само PDF, Word, PowerPoint, Excel и CSV файлове.",
     no_text: "Няма текст за четене; вероятно е сканиран.",
-    too_long: "Заедно файловете биха станали твърде дълги.",
-    too_many: "Проектът побира най-много 30 файла.",
+    too_long: "Заедно файловете биха надхвърлили 10 милиона знака.",
+    too_many: "Проектът побира най-много 200 файла.",
     unreadable: "Файлът не можа да се прочете.",
+    quota: "Няма достатъчно място в акаунта (4 GB).",
   },
   projectChats: "Чатове в този проект",
   projectNoChats: "Все още няма. Попитай отдолу, за да започнеш.",

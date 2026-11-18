@@ -35,9 +35,42 @@ enough. The index has room to add them beside it.
 
 ## Limits
 
-At most 30 files and 2,000,000 characters per project; instructions at most
-4,000 characters; a name 1 to 80. PDF and Word, as for files in a message. A
-file with no text (a scan) is refused.
+At most 200 files and 10,000,000 characters per project; instructions at most
+4,000 characters; a name 1 to 80. A project file is at most 512 MB (a chat
+attachment stays at 10 MB, a photo at 5 MB). One account holds 4 GB of files
+on disk. The project page shows both counts ("3 of 200 files, 4.1M of 10M
+characters").
+
+A file is uploaded in 8 MB pieces, so a phone can continue after a dropped
+connection, and the bytes are written to disk as they arrive. Reading happens
+afterwards, not inside the request that added the file.
+
+## Reading a file
+
+`POST /api/projects/{id}/files` answers **202** with the row as soon as the
+file is queued. A reader on the server, two files at a time, runs
+`extract.py` and updates the row as pages arrive. Status is `queued`,
+`reading`, `indexing`, `ready` or `failed`. `progress` is 0–100, `read_pages`
+how many are done, `pages` the total once known. `ocr_pages` counts pages
+read from an image, `empty_pages` counts pages that still had nothing to
+read; both are shown on the file. A failed file keeps its row, an `error`,
+an `error_code`, and can be read again with `POST .../files/{file}/retry`.
+
+Closing the page does not stop the read. After a restart, a file left in
+`reading` or `indexing` is queued again from the first page. Deleting the
+file while it is read drops it, including any passages already written.
+
+Chats in the project can start while a file is still being read. The model
+is told which files are not ready, and not to treat them as empty. Only
+`ready` files are searched or put into the prompt.
+
+Pages with no real text layer are OCR'd locally (Tesseract, Bulgarian and
+English). A page that still cannot be read is kept as `[page N: no text]`
+instead of being dropped. An OCR'd passage is cited with "(OCR)". A scan is
+not refused.
+
+The file download streams from disk and honours `Range`, so a large PDF is
+not held in memory.
 
 ## API
 
@@ -48,21 +81,30 @@ file with no text (a scan) is refused.
 | GET | `/api/projects/{id}` | | `Project` |
 | PATCH | `/api/projects/{id}` | `{ name?, instructions? }` | `Project` |
 | DELETE | `/api/projects/{id}` | | 204; its chats go with it |
-| POST | `/api/projects/{id}/files` | `{ file }`, an upload id | 201 `ProjectFile` |
+| POST | `/api/projects/{id}/files` | `{ file }`, an upload id | 202 `ProjectFile` (queued). 200 if it was already in the project |
+| POST | `/api/projects/{id}/files/{file}/retry` | | 202 `ProjectFile`, only when `status` is `failed` |
 | DELETE | `/api/projects/{id}/files/{file}` | | 204 |
 
 ```
 ProjectSummary = { id, name, updated_at }
-Project        = ProjectSummary & { instructions, files: [ProjectFile], mode: "whole" | "search" }
-ProjectFile    = { id, url, name, media_type, chars }
+Project        = ProjectSummary & { instructions, files: [ProjectFile], mode: "whole" | "search",
+                     limits: { files, chars }, used: { files, chars } }
+ProjectFile    = { id, url, name, media_type, chars, status, progress, pages, read_pages,
+                     empty_pages, ocr_pages, error, error_code }
 ```
 
 `POST /api/chats?project={id}` starts a chat in the project. `ChatSummary`
 gains `project_id: string | null`. A chat does not move between projects.
 
-Error codes: `not_found` (404), `too_long` (400), `too_many` (400),
-`no_text` (422, a scan), `unreadable` (422), `not_supported` (415, documents are off),
-`not_in_ghost` (400, a project with `ghost=true`).
+Error codes: `not_found` (404), `too_long` (400, or `error_code` on a failed file),
+`too_many` (400), `unreadable` (`error_code` on a failed file), `quota` (413, the
+account's 4 GB), `too_large` (413), `not_supported` (415, documents are off),
+`not_in_ghost` (400, a project with `ghost=true`), `not_failed` (409, retry of a
+file that did not fail), `offset` (409, a chunk resumed at the wrong byte).
+
+A large upload is `POST /api/uploads` with `x-for: project`, `x-upload-total`,
+`x-upload-offset` and, after the first piece, `x-upload-id`. The last piece
+answers 201; an earlier piece answers 200 `{ id, offset, complete: false }`.
 
 The `tool` event for `search_project` has `input: { query }`; its sources
 are `{ title: "name, p. 4", url: "/api/files/{id}#page=4", snippet }`, or

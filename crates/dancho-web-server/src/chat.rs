@@ -129,6 +129,8 @@ pub struct Engine {
     busy: Arc<Mutex<HashSet<String>>>,
     pub live: Arc<crate::live::Live>,
     pub queue: Arc<crate::queue::Queue>,
+    /// One background reader for project files, shared by clones of this engine.
+    pub ingest_started: Arc<AtomicBool>,
     draining: Arc<AtomicBool>,
     alerter: Option<Arc<crate::alert::Alerter>>,
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
@@ -422,6 +424,7 @@ impl Engine {
             busy: Arc::default(),
             live: Arc::default(),
             queue: Arc::default(),
+            ingest_started: Arc::default(),
             draining: Arc::default(),
             alerter: None,
             moonshot: None,
@@ -1627,7 +1630,11 @@ impl Engine {
                         );
                         tools::Passage {
                             source: Source {
-                                title: lang.page(&f.name, f.page),
+                                title: if f.ocr {
+                                    format!("{} (OCR)", lang.page(&f.name, f.page))
+                                } else {
+                                    lang.page(&f.name, f.page)
+                                },
                                 url: format!("{}/api/files/{}{at}", self.files_base(), f.file_id),
                                 snippet: f.text.chars().take(200).collect(),
                                 ..Source::default()
@@ -2841,10 +2848,14 @@ fn project_rule(project: &crate::projects::Context) -> String {
         );
     }
     match &project.whole {
-        _ if project.files.is_empty() => rule.push_str(
+        _ if project.files.is_empty() && project.pending.is_empty() => rule.push_str(
             "\n\nThe project has no files yet. If asked about its files or documents, say \
              that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files can be added on the \
              project's page, which opens from its name.",
+        ),
+        _ if project.files.is_empty() => rule.push_str(
+            "\n\nThe project's files are not ready to read yet. If asked about them, say they \
+             are still being read, and do not treat them as empty.",
         ),
         Some(files) => {
             rule.push_str(
@@ -2887,6 +2898,30 @@ fn project_rule(project: &crate::projects::Context) -> String {
                 listed.join(", ")
             );
         }
+    }
+    if !project.gaps.is_empty() {
+        let _ = write!(
+            rule,
+            "\n\nSome pages were not in the text layer. Say so if an answer depends on them: {}.",
+            project.gaps.join("; ")
+        );
+    }
+    if !project.pending.is_empty() {
+        let listed: Vec<String> = project
+            .pending
+            .iter()
+            .map(|(name, status, error)| match (status.as_str(), error) {
+                ("failed", Some(error)) => format!("{name} (could not be read: {error})"),
+                ("failed", None) => format!("{name} (could not be read)"),
+                _ => format!("{name} (still being read)"),
+            })
+            .collect();
+        let _ = write!(
+            rule,
+            "\n\nThese files are not ready, so do not say they are empty or answer as if you had \
+             read them: {}.",
+            listed.join(", ")
+        );
     }
     rule
 }
@@ -3233,6 +3268,8 @@ pub(crate) mod tests {
             instructions: String::new(),
             files: Vec::new(),
             whole: Some(Vec::new()),
+            pending: Vec::new(),
+            gaps: Vec::new(),
         };
         assert!(project_rule(&empty).contains("no files yet"));
     }
