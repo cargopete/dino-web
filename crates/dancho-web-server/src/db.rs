@@ -155,6 +155,15 @@ pub struct Message {
     pub images: Vec<crate::images::ImageRef>,
     pub files: Vec<crate::images::FileRef>,
     pub suggestions: Vec<String>,
+    /// The model stopped because it hit its output limit. The text is kept,
+    /// and it is not a finished reply.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(FromRow)]
@@ -168,6 +177,7 @@ struct MessageRow {
     comment: Option<String>,
     model: Option<String>,
     suggestions: String,
+    truncated: i64,
 }
 
 impl From<MessageRow> for Message {
@@ -186,12 +196,13 @@ impl From<MessageRow> for Message {
             images: Vec::new(),
             files: Vec::new(),
             suggestions: serde_json::from_str(&row.suggestions).unwrap_or_default(),
+            truncated: row.truncated != 0,
         }
     }
 }
 
 const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at, \
-     f.rating, f.comment, m.model, m.suggestions";
+     f.rating, f.comment, m.model, m.suggestions, m.truncated";
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
@@ -384,7 +395,7 @@ pub async fn add_message(
 ) -> Result<Message> {
     let row: MessageRow = sqlx::query_as(
         "INSERT INTO messages (id, chat_id, role, content, sources, model) VALUES (?, ?, ?, ?, ?, ?) \
-         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model, suggestions",
+         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model, suggestions, truncated",
     )
     .bind(new_id())
     .bind(chat)
@@ -505,6 +516,73 @@ pub async fn set_memory(pool: &SqlitePool, user: &str, memory: &str) -> Result<(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+pub async fn set_truncated(pool: &SqlitePool, message: &str, truncated: bool) -> Result<()> {
+    sqlx::query("UPDATE messages SET truncated = ? WHERE id = ?")
+        .bind(i64::from(truncated))
+        .bind(message)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Replaces a stored reply's text, for a continuation of one that was cut off.
+pub async fn set_reply(
+    pool: &SqlitePool,
+    message: &str,
+    content: &str,
+    sources: &[Source],
+    suggestions: &[String],
+    truncated: bool,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE messages SET content = ?, sources = ?, suggestions = ?, truncated = ? WHERE id = ?",
+    )
+    .bind(content)
+    .bind(serde_json::to_string(sources)?)
+    .bind(serde_json::to_string(suggestions)?)
+    .bind(i64::from(truncated))
+    .bind(message)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE chats SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = (SELECT chat_id FROM messages WHERE id = ?)",
+    )
+    .bind(message)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn trace_for_reply(pool: &SqlitePool, assistant: &str) -> Result<Option<(i64, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT id, trace FROM traces WHERE assistant_message_id = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(assistant)
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub async fn update_trace(pool: &SqlitePool, id: i64, trace: &crate::trace::Trace) -> Result<()> {
+    sqlx::query("UPDATE traces SET trace = ? WHERE id = ?")
+        .bind(serde_json::to_string(trace)?)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The latest thing a person asked in this chat, for a continuation.
+pub async fn last_user_text(pool: &SqlitePool, chat: &str) -> Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT content FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(chat)
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or_default())
 }
 
 pub async fn set_suggestions(

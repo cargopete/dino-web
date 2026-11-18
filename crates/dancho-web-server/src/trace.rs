@@ -16,6 +16,8 @@ pub enum Ending {
     Finished,
     Stopped,
     Failed,
+    /// The model hit its output limit and the text is incomplete.
+    Truncated,
 }
 
 // The names are the wire contract's, which follow the providers'.

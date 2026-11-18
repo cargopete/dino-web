@@ -41,6 +41,7 @@ pub fn router(engine: Engine) -> Router {
             get(get_chat).patch(rename_chat).delete(delete_chat),
         )
         .route("/api/chats/{id}/messages", post(send_message))
+        .route("/api/chats/{id}/continue", post(continue_reply))
         .route("/api/chats/{id}/live", get(follow_reply))
         .route("/api/chats/{id}/stop", post(stop_reply))
         .route("/api/chats/{id}/split", post(split_chat))
@@ -474,6 +475,101 @@ async fn send_message(
     let (ticket, folded) = engine.queue.push(&ask.chat.id, ask.content.clone(), plain);
     let (out, rx) = mpsc::unbounded_channel();
     tokio::spawn(take_turn(engine, ask, ticket, folded, out));
+    Ok(Sse::new(UnboundedReceiverStream::new(rx).map(Ok)).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+struct ContinueBody {
+    #[serde(default)]
+    lang: Lang,
+}
+
+/// Appends to the chat's last reply when that reply was cut off at the output limit.
+async fn continue_reply(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<ContinueBody>,
+) -> ApiResult<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>> {
+    let accounts = engine;
+    let engine = place(&accounts, &id)?;
+    if engine.is_draining() {
+        return Err(restarting());
+    }
+    if !auth::consented(&accounts, &user).await? {
+        return Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "consent_required",
+            "accept the privacy notice first",
+        ));
+    }
+    if auth::must_change_password(&accounts, &user).await? {
+        return Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "password_change_required",
+            "choose a new password first",
+        ));
+    }
+    if engine.is_answering(&id) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "answering",
+            "a reply is still being written",
+        ));
+    }
+    let chat = db::get_chat(&engine.pool, &user, &id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let last = db::messages(&engine.pool, &id, engine.files_base())
+        .await?
+        .pop();
+    let Some(message) = last else {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "nothing_to_continue",
+            "the last reply is not cut off",
+        ));
+    };
+    if message.role != "assistant" || !message.truncated {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "nothing_to_continue",
+            "the last reply is not cut off",
+        ));
+    }
+    let model = message
+        .model
+        .clone()
+        .filter(|model| crate::models::is_offered(model, &engine.default_model, engine.offer))
+        .unwrap_or_else(|| engine.default_model.clone());
+    let job = crate::chat::Resume {
+        user,
+        chat,
+        message,
+        lang: body.lang,
+        model,
+    };
+    let (out, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let Some(busy) = engine.claim(&job.chat.id) else {
+            let _ = out.send(to_sse(&crate::chat::Event::Error {
+                message: "a reply is still being written".into(),
+                code: Some("answering".into()),
+            }));
+            return;
+        };
+        let tx = engine.live.start(&job.chat.id);
+        let mut events = engine
+            .live
+            .follow(&job.chat.id)
+            .expect("the continuation was just started");
+        tokio::spawn(engine.resume(job, tx, busy));
+        while let Some(event) = events.recv().await {
+            if out.send(to_sse(&event)).is_err() {
+                break;
+            }
+        }
+    });
     Ok(Sse::new(UnboundedReceiverStream::new(rx).map(Ok)).keep_alive(KeepAlive::default()))
 }
 
