@@ -38,6 +38,12 @@ jobs:
         run: cargo install yatr --version ${{ env.YATR_VERSION }} --locked --force
         env:
           RUSTFLAGS: ""
+      - name: OCR tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-bul fonts-dejavu-core
+          python3 -m pip install --user --break-system-packages -r deploy/requirements.txt || python3 -m pip install --user -r deploy/requirements.txt
+      - run: python3 deploy/test_extract.py
       - run: yatr fmt-check
       - run: yatr lint
       - run: yatr test

@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::Context;
 use anyhow::bail;
 use serde_json::Value;
+use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncWriteExt;
 
 pub const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -127,6 +128,216 @@ impl Extractor {
         let cut = text.chars().count() > limit;
         Ok((text.chars().take(limit).collect(), cut))
     }
+
+    /// Reads the file page by page. `on_page` sees each page as it is printed;
+    /// returning `false` stops the read. There is no limit on the whole file:
+    /// `idle` is how long one page may go without producing a line.
+    pub async fn read_pages<F, Fut>(
+        &self,
+        path: &std::path::Path,
+        media_type: &str,
+        idle: Duration,
+        mut on_page: F,
+    ) -> anyhow::Result<()>
+    where
+        F: FnMut(PageUpdate) -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<bool>>,
+    {
+        let mut child = tokio::process::Command::new(&self.program)
+            .args(&self.args)
+            .arg(path)
+            .arg(media_type)
+            .arg("ocr")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("the file reader could not be started")?;
+        let stdout = child
+            .stdout
+            .take()
+            .context("no stdout from the file reader")?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .context("no stderr from the file reader")?;
+        let errors = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut buf).await;
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let mut parser = PageParser::default();
+        let mut stopped = false;
+        loop {
+            let line = match tokio::time::timeout(idle, lines.next_line()).await {
+                Err(_elapsed) => {
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                    let _ = errors.await;
+                    bail!("reading a page took too long");
+                }
+                Ok(read) => read.context("the file reader stopped")?,
+            };
+            let Some(line) = line else { break };
+            if let Some(update) = parser.push_line(&line)
+                && !on_page(update).await?
+            {
+                stopped = true;
+                break;
+            }
+        }
+        if !stopped && let Some(update) = parser.finish() {
+            let _ = on_page(update).await?;
+        }
+        if stopped {
+            let _ = child.start_kill();
+        }
+        let status = child.wait().await.context("the file reader stopped")?;
+        let said = errors.await.unwrap_or_default();
+        if stopped {
+            return Ok(());
+        }
+        if !status.success() {
+            bail!(
+                "{}",
+                said.lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("the file could not be read")
+            );
+        }
+        Ok(())
+    }
+}
+
+/// One page, slide or sheet as the reader prints it, or the whole file when it
+/// has no such marks. An empty `block` is only the page count, before page one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageUpdate {
+    pub total: Option<i64>,
+    pub done: i64,
+    pub kind: &'static str,
+    pub block: String,
+}
+
+#[derive(Default)]
+struct PageParser {
+    total: Option<i64>,
+    done: i64,
+    open: Option<OpenPage>,
+    lead: String,
+    marked: bool,
+}
+
+struct OpenPage {
+    kind: &'static str,
+    marker: String,
+    body: String,
+}
+
+impl PageParser {
+    fn push_line(&mut self, line: &str) -> Option<PageUpdate> {
+        if let Some(total) = file_pages(line) {
+            self.total = Some(total);
+            return Some(self.note());
+        }
+        if let Some((kind, marker)) = page_marker(line) {
+            self.marked = true;
+            let update = self.take_open();
+            self.open = Some(OpenPage {
+                kind,
+                marker,
+                body: String::new(),
+            });
+            return update;
+        }
+        if let Some(open) = &mut self.open {
+            if !open.body.is_empty() {
+                open.body.push('\n');
+            }
+            open.body.push_str(line);
+        } else if !self.marked {
+            if !self.lead.is_empty() {
+                self.lead.push('\n');
+            }
+            self.lead.push_str(line);
+        }
+        None
+    }
+
+    fn finish(mut self) -> Option<PageUpdate> {
+        if self.open.is_some() {
+            return self.take_open();
+        }
+        if self.marked {
+            return None;
+        }
+        let lead = self.lead.trim();
+        if lead.is_empty() {
+            return None;
+        }
+        self.done = 1;
+        Some(PageUpdate {
+            total: self.total,
+            done: 1,
+            kind: "text",
+            block: format!("{lead}\n"),
+        })
+    }
+
+    fn take_open(&mut self) -> Option<PageUpdate> {
+        let open = self.open.take()?;
+        self.done += 1;
+        let body = open.body.trim_matches('\n');
+        let block = if body.is_empty() {
+            format!("{}\n", open.marker)
+        } else {
+            format!("{}\n{body}\n", open.marker)
+        };
+        Some(PageUpdate {
+            total: self.total,
+            done: self.done,
+            kind: open.kind,
+            block,
+        })
+    }
+
+    fn note(&self) -> PageUpdate {
+        PageUpdate {
+            total: self.total,
+            done: self.done,
+            kind: "text",
+            block: String::new(),
+        }
+    }
+}
+
+fn file_pages(line: &str) -> Option<i64> {
+    let inner = line.trim().strip_prefix('[')?.strip_suffix(']')?;
+    inner.strip_prefix("file pages=")?.trim().parse().ok()
+}
+
+/// The marker line and whether the page was OCR'd, empty, or ordinary text.
+fn page_marker(line: &str) -> Option<(&'static str, String)> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?;
+    let rest = inner
+        .strip_prefix("page ")
+        .or_else(|| inner.strip_prefix("slide "))
+        .or_else(|| inner.strip_prefix("sheet "))?;
+    let (number, note) = match rest.split_once(':') {
+        Some((number, note)) => (number.trim(), note.trim()),
+        None => (rest.trim(), ""),
+    };
+    let _number = number.parse::<i64>().ok()?;
+    let kind = match note {
+        "ocr" => "ocr",
+        "no text" => "empty",
+        _ => "text",
+    };
+    Some((kind, trimmed.to_owned()))
 }
 
 /// What a download is called: the title, made safe for a filename.
@@ -171,6 +382,37 @@ pub fn extension(media_type: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_are_split_as_they_arrive() {
+        let mut parser = PageParser::default();
+        let head = parser.push_line("[file pages=3]").unwrap();
+        assert_eq!(head.total, Some(3));
+        assert!(head.block.is_empty());
+        assert!(parser.push_line("[page 1]").is_none());
+        assert!(parser.push_line("First.").is_none());
+        let second = parser.push_line("[page 2: ocr]").unwrap();
+        assert_eq!(second.kind, "text");
+        assert_eq!(second.block, "[page 1]\nFirst.\n");
+        assert!(parser.push_line("Сканирано.").is_none());
+        let third = parser.push_line("[page 3: no text]").unwrap();
+        assert_eq!(third.kind, "ocr");
+        assert_eq!(third.block, "[page 2: ocr]\nСканирано.\n");
+        let last = parser.finish().unwrap();
+        assert_eq!(last.kind, "empty");
+        assert_eq!(last.done, 3);
+        assert_eq!(last.block, "[page 3: no text]\n");
+    }
+
+    #[test]
+    fn a_file_without_page_marks_is_one_block() {
+        let mut parser = PageParser::default();
+        assert!(parser.push_line("Договор за наем.").is_none());
+        let done = parser.finish().unwrap();
+        assert_eq!(done.kind, "text");
+        assert_eq!(done.block, "Договор за наем.\n");
+        assert_eq!(done.total, None);
+    }
 
     #[test]
     fn filenames_keep_cyrillic_and_drop_the_rest() {

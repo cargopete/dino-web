@@ -32,6 +32,7 @@ const MAX_MESSAGE_CHARS: usize = 32_000;
 const MAX_TITLE_CHARS: usize = 120;
 
 pub fn router(engine: Engine) -> Router {
+    crate::ingest::start(&engine);
     Router::new()
         .route("/api/health", get(health))
         .route("/api/chats", get(list_chats).post(create_chat))
@@ -52,9 +53,10 @@ pub fn router(engine: Engine) -> Router {
         .route(
             "/api/uploads",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(
-                crate::images::MAX_DOCUMENT_BYTES + 1024,
+                crate::images::MAX_PROJECT_FILE_BYTES,
             )),
         )
+        .route("/api/uploads/{id}", get(upload_status))
         .route("/api/files/{id}", get(file))
         .route("/api/voice", get(voice))
         .route("/api/speak", post(speak))
@@ -876,13 +878,27 @@ async fn attachments(engine: &Engine, user: &str, ids: &[String]) -> ApiResult<V
     };
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        let file = files
-            .load(id)
+        let meta = files
+            .meta(id)
             .await?
-            .filter(|file| file.user_id == user && file.kind == "upload")
+            .filter(|file| {
+                file.user_id == user
+                    && file.kind == "upload"
+                    && file.media_type.starts_with("image/")
+            })
             .ok_or_else(|| {
                 ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such photo")
             })?;
+        if meta.bytes > i64::try_from(crate::images::MAX_UPLOAD_BYTES).unwrap_or(i64::MAX) {
+            return Err(ApiError::coded(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "a photo is at most 5 MB",
+            ));
+        }
+        let file = files.load(id).await?.ok_or_else(|| {
+            ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such photo")
+        })?;
         out.push(Attachment {
             image: crate::images::ImageRef {
                 id: id.clone(),
@@ -1007,74 +1023,265 @@ async fn upload(
     CurrentUser(user): CurrentUser,
     Query(query): Query<Ghostly>,
     headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
-) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    body: axum::body::Body,
+) -> Result<Response, ApiError> {
     let engine = engine.place(query.ghost).ok_or_else(no_ghosts)?;
     let Some(files) = &engine.files else {
         return Err(ApiError::bad_request("photos are not available"));
     };
+    let for_project = header_is(&headers, "x-for", "project");
+    if for_project && query.ghost {
+        return Err(ApiError::bad_request("a ghost chat has no project"));
+    }
     let sent_name = headers
         .get("x-filename")
         .and_then(|v| v.to_str().ok())
         .map(unpercent)
         .filter(|n| !n.trim().is_empty());
-    if let Some(media_type) =
-        crate::images::sniff_document(&body, sent_name.as_deref().unwrap_or_default())
+    if header_u64(&headers, "x-upload-total").is_some()
+        || headers.get("x-upload-id").is_some()
+        || header_u64(&headers, "x-upload-offset").is_some()
     {
-        if engine.extractor.is_none() {
-            return Err(ApiError::coded(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "not_supported",
-                "documents are not available",
+        return chunked(&engine, &user, for_project, sent_name, &headers, body).await;
+    }
+    // The whole file, streamed to disk. Chat documents stay at 10 MB; a project
+    // file may be a textbook. The type is sniffed from the file afterwards.
+    let cap = if for_project {
+        crate::images::MAX_PROJECT_FILE_BYTES as u64
+    } else {
+        crate::images::MAX_DOCUMENT_BYTES as u64
+    };
+    let room = account_room(files, &user).await?;
+    let id = db::new_id();
+    let temp = files.path(&format!(".part-{id}"));
+    let written = match write_body(body, &temp, cap.min(room), false).await {
+        Ok(n) => n,
+        Err(WriteError::TooLarge) => {
+            let _ = tokio::fs::remove_file(&temp).await;
+            let limit = if for_project { "512 MB" } else { "10 MB" };
+            return Err(if room < cap {
+                quota_error()
+            } else {
+                ApiError::coded(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "too_large",
+                    format!("a file is at most {limit}"),
+                )
+            });
+        }
+        Err(WriteError::Io(error)) => return Err(error.into()),
+    };
+    let saved = classify_and_store(
+        files,
+        &engine,
+        &user,
+        &id,
+        &temp,
+        written,
+        sent_name,
+        for_project,
+    )
+    .await;
+    if saved.is_err() {
+        let _ = tokio::fs::remove_file(&temp).await;
+    }
+    Ok(saved?.into_response())
+}
+
+#[allow(clippy::too_many_lines)]
+async fn chunked(
+    engine: &Engine,
+    user: &str,
+    for_project: bool,
+    sent_name: Option<String>,
+    headers: &axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Result<Response, ApiError> {
+    if !for_project {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "too_large",
+            "a large upload is for a project file",
+        ));
+    }
+    let Some(files) = &engine.files else {
+        return Err(ApiError::bad_request("photos are not available"));
+    };
+    let total = header_u64(headers, "x-upload-total")
+        .ok_or_else(|| ApiError::bad_request("say how large the file is"))?;
+    let offset = header_u64(headers, "x-upload-offset").unwrap_or(0);
+    if total == 0 || total > crate::images::MAX_PROJECT_FILE_BYTES as u64 {
+        return Err(ApiError::coded(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "a project file is at most 512 MB",
+        ));
+    }
+    let existing = match headers.get("x-upload-id").and_then(|v| v.to_str().ok()) {
+        Some(id) if plain_id(id) => Some(id.to_owned()),
+        Some(_) => return Err(ApiError::bad_request("no such upload")),
+        None => None,
+    };
+    let (id, path) = if let Some(id) = existing {
+        let meta = files
+            .meta_any(&id)
+            .await?
+            .filter(|f| f.user_id == user && !f.complete)
+            .ok_or_else(|| ApiError::bad_request("no such upload"))?;
+        if offset != u64::try_from(meta.bytes).unwrap_or(u64::MAX) {
+            return Ok(offset_conflict(meta.bytes));
+        }
+        let path = files.path(&id);
+        (id, path)
+    } else {
+        if offset != 0 {
+            return Err(ApiError::bad_request(
+                "a new upload starts at the beginning",
             ));
         }
-        if body.len() > crate::images::MAX_DOCUMENT_BYTES {
-            return Err(ApiError::coded(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "too_large",
-                "a document is at most 10 MB",
-            ));
+        let id = db::new_id();
+        let room = account_room(files, user).await?;
+        if total > room {
+            return Err(quota_error());
         }
-        let name =
-            sent_name.unwrap_or_else(|| format!("document.{}", crate::docs::extension(media_type)));
-        // The stored title is the name without its extension; downloads add it back.
+        let name = sent_name.clone().unwrap_or_else(|| "document".to_owned());
         let title = name
             .rsplit_once('.')
             .map_or(name.as_str(), |(stem, _)| stem)
             .to_owned();
-        let saved = files
-            .save(&user, "upload", media_type, &body, Some(&title))
+        files
+            .insert(
+                &id,
+                user,
+                "upload",
+                "application/octet-stream",
+                0,
+                Some(&title),
+                false,
+            )
             .await?;
-        return Ok((
-            StatusCode::CREATED,
-            Json(json!({
-                "id": saved.id,
-                "url": saved.url,
-                "media_type": media_type,
-                "name": crate::docs::filename(&title, media_type),
-            })),
+        let path = files.path(&id);
+        (id, path)
+    };
+    // `id` is a UUID from this server, or one we just checked in the database.
+    let file_id = id.clone();
+    let written = match write_body(body, &path, total.saturating_sub(offset), offset > 0).await {
+        Ok(n) => n,
+        Err(WriteError::TooLarge) => {
+            return Err(ApiError::coded(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "a project file is at most 512 MB",
+            ));
+        }
+        Err(WriteError::Io(error)) => return Err(error.into()),
+    };
+    let size = offset + written;
+    if size > total {
+        return Err(ApiError::bad_request(
+            "the upload grew past the size that was announced",
         ));
     }
-    if body.len() > crate::images::MAX_UPLOAD_BYTES {
+    files
+        .set_progress(&file_id, i64::try_from(size).unwrap_or(i64::MAX))
+        .await?;
+    if size < total {
+        return Ok(Json(json!({
+            "id": file_id,
+            "offset": size,
+            "complete": false,
+        }))
+        .into_response());
+    }
+    let title = files
+        .meta_any(&file_id)
+        .await?
+        .and_then(|m| m.prompt)
+        .unwrap_or_default();
+    let name = if title.is_empty() {
+        sent_name.unwrap_or_else(|| "document".to_owned())
+    } else if let Some(sent) = &sent_name {
+        sent.clone()
+    } else {
+        title.clone()
+    };
+    let Some(media) = crate::images::sniff_file(&path, &name).await? else {
+        let _ = files.remove(&file_id).await;
+        let _ = sqlx::query("DELETE FROM files WHERE id = ?")
+            .bind(&file_id)
+            .execute(&engine.pool)
+            .await;
+        return Err(unsupported());
+    };
+    if media.starts_with("image/") {
+        let _ = files.remove(&file_id).await;
+        let _ = sqlx::query("DELETE FROM files WHERE id = ?")
+            .bind(&file_id)
+            .execute(&engine.pool)
+            .await;
         return Err(ApiError::coded(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "too_large",
-            "a photo is at most 5 MB",
-        ));
-    }
-    // The bytes decide the type; the header is the client's opinion.
-    let media_type = crate::images::sniff(&body).ok_or_else(|| {
-        ApiError::coded(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "not_supported",
-            "send a photo (JPEG, PNG, WebP), a PDF, a Word, PowerPoint or Excel file, or a CSV",
+            "a project file is a PDF, Word, PowerPoint, Excel or CSV file",
+        ));
+    }
+    if engine.extractor.is_none() {
+        let _ = files.remove(&file_id).await;
+        let _ = sqlx::query("DELETE FROM files WHERE id = ?")
+            .bind(&file_id)
+            .execute(&engine.pool)
+            .await;
+        return Err(ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_supported",
+            "documents are not available",
+        ));
+    }
+    let stem = name
+        .rsplit_once('.')
+        .map_or(name.as_str(), |(stem, _)| stem)
+        .to_owned();
+    files
+        .finish(
+            &file_id,
+            media,
+            i64::try_from(size).unwrap_or(i64::MAX),
+            Some(&stem),
         )
-    })?;
-    let image = files.save(&user, "upload", media_type, &body, None).await?;
+        .await?;
+    let saved = files.url(&file_id);
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "id": image.id, "url": image.url, "media_type": media_type })),
-    ))
+        Json(json!({
+            "id": file_id,
+            "url": saved,
+            "offset": size,
+            "complete": true,
+            "media_type": media,
+            "name": crate::docs::filename(&stem, media),
+        })),
+    )
+        .into_response())
+}
+
+async fn upload_status(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let Some(files) = &engine.files else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such upload"));
+    };
+    let meta = files
+        .meta_any(&id)
+        .await?
+        .filter(|f| f.user_id == user)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such upload"))?;
+    Ok(Json(json!({
+        "id": id,
+        "offset": meta.bytes,
+        "complete": meta.complete,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1088,27 +1295,54 @@ async fn file(
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
     Query(query): Query<FileQuery>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Response> {
     let Some(files) = &engine.files else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
     };
-    let mut file = files.load(&id).await?;
+    let mut located = files.meta(&id).await?.map(|meta| (meta, files.clone()));
     let mut ghost = false;
-    if file.is_none()
+    if located.is_none()
         && let Some(files) = engine.place(true).and_then(|g| g.files)
     {
-        file = files.load(&id).await?;
+        located = files.meta(&id).await?.map(|meta| (meta, files));
         ghost = true;
     }
-    let allowed = match &file {
-        Some(file) if file.user_id == user => true,
+    let allowed = match &located {
+        Some((file, _)) if file.user_id == user => true,
         // The operator sees saved chats' files, never a ghost chat's.
         Some(_) if !ghost => crate::admin::is_admin(&engine, &user).await?,
         _ => false,
     };
-    let Some(file) = file.filter(|_| allowed) else {
+    let Some((file, store)) = located.filter(|_| allowed) else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
     };
+    let mut disk = tokio::fs::File::open(store.path(&id))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "no such file"))?;
+    let len = disk.metadata().await.map_err(anyhow::Error::from)?.len();
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|value| parse_range(value, len));
+    let (status, start, end) = match range {
+        None if len == 0 => (StatusCode::OK, 0, 0),
+        None => (StatusCode::OK, 0, len - 1),
+        Some(Ok((start, end))) => (StatusCode::PARTIAL_CONTENT, start, end),
+        Some(Err(())) => {
+            return Ok(Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(axum::http::header::CONTENT_RANGE, format!("bytes */{len}"))
+                .body(axum::body::Body::empty())
+                .map_err(anyhow::Error::from)?);
+        }
+    };
+    if len > 0 {
+        use tokio::io::AsyncSeekExt;
+        disk.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
     // A `download` attribute is ignored across origins, so the server says it.
     // Documents always download; images only when asked.
     let document = !file.media_type.starts_with("image/");
@@ -1133,18 +1367,26 @@ async fn file(
     } else {
         "inline".to_owned()
     };
-    Ok((
-        [
-            (axum::http::header::CONTENT_TYPE, file.media_type),
-            (axum::http::header::CONTENT_DISPOSITION, disposition),
-            (
-                axum::http::header::CACHE_CONTROL,
-                "private, max-age=31536000, immutable".to_owned(),
-            ),
-        ],
-        file.bytes,
-    )
-        .into_response())
+    let slice = if len == 0 { 0 } else { end - start + 1 };
+    let mut response = Response::builder()
+        .status(status)
+        .header(axum::http::header::CONTENT_TYPE, file.media_type)
+        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(axum::http::header::CONTENT_LENGTH, slice)
+        .header(
+            axum::http::header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        );
+    if status == StatusCode::PARTIAL_CONTENT {
+        response = response.header(
+            axum::http::header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{len}"),
+        );
+    }
+    Ok(response
+        .body(slice_body(disk, start, end, len))
+        .map_err(anyhow::Error::from)?)
 }
 
 fn percent(text: &str) -> String {
@@ -1174,7 +1416,7 @@ async fn documents(
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let file = files
-            .load(id)
+            .meta(id)
             .await?
             .filter(|f| {
                 f.user_id == user && f.kind == "upload" && !f.media_type.starts_with("image/")
@@ -1182,6 +1424,13 @@ async fn documents(
             .ok_or_else(|| {
                 ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file")
             })?;
+        if file.bytes > i64::try_from(crate::images::MAX_DOCUMENT_BYTES).unwrap_or(i64::MAX) {
+            return Err(ApiError::coded(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "a document in a message is at most 10 MB",
+            ));
+        }
         let title = file.prompt.clone().unwrap_or_default();
         let read = extractor.text(&files.path(id), &file.media_type).await;
         let (text, cut) = match read {
@@ -1220,6 +1469,249 @@ fn unpercent(raw: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+enum WriteError {
+    TooLarge,
+    Io(anyhow::Error),
+}
+
+impl From<std::io::Error> for WriteError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+impl From<axum::Error> for WriteError {
+    fn from(error: axum::Error) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+/// Copies the body onto disk in small pieces, stopping once `limit` bytes are in.
+async fn write_body(
+    body: axum::body::Body,
+    path: &std::path::Path,
+    limit: u64,
+    append: bool,
+) -> Result<u64, WriteError> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(path)
+        .await?;
+    let mut stream = body.into_data_stream();
+    let mut written = 0_u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        written += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        if written > limit {
+            return Err(WriteError::TooLarge);
+        }
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    Ok(written)
+}
+
+async fn account_room(files: &crate::images::Store, user: &str) -> Result<u64, ApiError> {
+    let held = files.used_bytes(user).await?;
+    Ok(u64::try_from(crate::images::MAX_ACCOUNT_BYTES.saturating_sub(held)).unwrap_or(0))
+}
+
+fn quota_error() -> ApiError {
+    ApiError::coded(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "quota",
+        "the account has room for 4 GB of files",
+    )
+}
+
+fn unsupported() -> ApiError {
+    ApiError::coded(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "not_supported",
+        "send a photo (JPEG, PNG, WebP), a PDF, a Word, PowerPoint or Excel file, or a CSV",
+    )
+}
+
+fn offset_conflict(bytes: i64) -> Response {
+    let offset = u64::try_from(bytes).unwrap_or(0);
+    (
+        StatusCode::CONFLICT,
+        [(
+            axum::http::header::HeaderName::from_static("x-upload-offset"),
+            axum::http::HeaderValue::from_str(&offset.to_string())
+                .unwrap_or(axum::http::HeaderValue::from_static("0")),
+        )],
+        Json(json!({
+            "error": "the upload continues from a different offset",
+            "code": "offset",
+            "offset": offset,
+        })),
+    )
+        .into_response()
+}
+
+fn header_is(headers: &axum::http::HeaderMap, name: &'static str, value: &str) -> bool {
+    headers.get(name).and_then(|v| v.to_str().ok()) == Some(value)
+}
+
+fn header_u64(headers: &axum::http::HeaderMap, name: &'static str) -> Option<u64> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn classify_and_store(
+    files: &crate::images::Store,
+    engine: &Engine,
+    user: &str,
+    id: &str,
+    temp: &std::path::Path,
+    written: u64,
+    sent_name: Option<String>,
+    for_project: bool,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let name = sent_name.unwrap_or_default();
+    let media = crate::images::sniff_file(temp, &name)
+        .await?
+        .ok_or_else(unsupported)?;
+    let bytes = i64::try_from(written).unwrap_or(i64::MAX);
+    if media.starts_with("image/") {
+        if for_project {
+            return Err(ApiError::coded(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "not_supported",
+                "a project file is a PDF, Word, PowerPoint, Excel or CSV file",
+            ));
+        }
+        if written > crate::images::MAX_UPLOAD_BYTES as u64 {
+            return Err(ApiError::coded(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "a photo is at most 5 MB",
+            ));
+        }
+        let saved = files
+            .adopt(id, user, "upload", media, temp, bytes, None)
+            .await?;
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({ "id": saved.id, "url": saved.url, "media_type": media })),
+        ));
+    }
+    if engine.extractor.is_none() {
+        return Err(ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_supported",
+            "documents are not available",
+        ));
+    }
+    let cap = if for_project {
+        crate::images::MAX_PROJECT_FILE_BYTES
+    } else {
+        crate::images::MAX_DOCUMENT_BYTES
+    };
+    if written > cap as u64 {
+        let limit = if for_project { "512 MB" } else { "10 MB" };
+        return Err(ApiError::coded(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            format!("a file is at most {limit}"),
+        ));
+    }
+    let name = if name.is_empty() {
+        format!("document.{}", crate::docs::extension(media))
+    } else {
+        name
+    };
+    let title = name
+        .rsplit_once('.')
+        .map_or(name.as_str(), |(stem, _)| stem)
+        .to_owned();
+    let saved = files
+        .adopt(id, user, "upload", media, temp, bytes, Some(&title))
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": saved.id,
+            "url": saved.url,
+            "media_type": media,
+            "name": crate::docs::filename(&title, media),
+        })),
+    ))
+}
+
+/// `start` and `end` are inclusive. `len == 0` yields an empty body.
+fn slice_body(file: tokio::fs::File, start: u64, end: u64, len: u64) -> axum::body::Body {
+    let stream = futures_util::stream::unfold(
+        (file, start, false),
+        move |(mut file, pos, failed)| async move {
+            if failed || len == 0 || pos > end {
+                return None;
+            }
+            let want = usize::try_from((end - pos + 1).min(64 * 1024)).unwrap_or(64 * 1024);
+            let mut buf = vec![0_u8; want];
+            match tokio::io::AsyncReadExt::read(&mut file, &mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    let next = pos + u64::try_from(n).unwrap_or(0);
+                    Some((
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)),
+                        (file, next, false),
+                    ))
+                }
+                Err(error) => Some((Err(error), (file, pos, true))),
+            }
+        },
+    );
+    axum::body::Body::from_stream(stream)
+}
+
+/// `bytes=start-end`, `bytes=start-` or `bytes=-suffix`. One range; the end is inclusive.
+fn parse_range(header: &str, len: u64) -> Result<(u64, u64), ()> {
+    if len == 0 {
+        return Err(());
+    }
+    let spec = header
+        .trim()
+        .strip_prefix("bytes=")
+        .ok_or(())?
+        .split(',')
+        .next()
+        .ok_or(())?
+        .trim();
+    if let Some(suffix) = spec.strip_prefix('-') {
+        let n: u64 = suffix.parse().map_err(|_| ())?;
+        if n == 0 {
+            return Err(());
+        }
+        let n = n.min(len);
+        return Ok((len - n, len - 1));
+    }
+    let (start, end) = spec.split_once('-').ok_or(())?;
+    let start: u64 = start.parse().map_err(|_| ())?;
+    if start >= len {
+        return Err(());
+    }
+    let end = if end.is_empty() {
+        len - 1
+    } else {
+        end.parse::<u64>().map_err(|_| ())?.min(len - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok((start, end))
 }
 
 #[derive(Deserialize, serde::Serialize)]

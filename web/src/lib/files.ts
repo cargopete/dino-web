@@ -1,4 +1,6 @@
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+/** A project file, matching the server. Chat attachments stay at `MAX_FILE_BYTES`. */
+export const MAX_PROJECT_FILE_BYTES = 512 * 1024 * 1024;
 
 export type FileKind = "PDF" | "DOCX" | "PPTX" | "XLSX" | "XLS" | "ODS" | "CSV";
 
