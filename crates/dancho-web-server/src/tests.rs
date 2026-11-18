@@ -5829,6 +5829,47 @@ fn textbook() -> String {
     text
 }
 
+/// A chat in a project holding the textbook as its one file.
+async fn textbook_chat(app: &Router, pool: &sqlx::SqlitePool, text: &str) -> String {
+    let (_, body) = send(
+        app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Учебник" })),
+    )
+    .await;
+    let project: Value = serde_json::from_str(&body).unwrap();
+    let project_id = project["id"].as_str().unwrap();
+    let file_id = db::new_id();
+    sqlx::query(
+        "INSERT INTO files (id, user_id, kind, media_type, bytes, prompt) VALUES (?, ?, 'upload', 'application/pdf', 10, 'Учебник')",
+    )
+    .bind(&file_id)
+    .bind(db::LOCAL_USER)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_files (project_id, file_id, name, text) VALUES (?, ?, 'Учебник.pdf', ?)",
+    )
+    .bind(project_id)
+    .bind(&file_id)
+    .bind(text)
+    .execute(pool)
+    .await
+    .unwrap();
+    let (_, body) = send(
+        app,
+        "POST",
+        &format!("/api/chats?project={project_id}"),
+        Some(json!({})),
+    )
+    .await;
+    let chat: Value = serde_json::from_str(&body).unwrap();
+    let chat = chat["id"].as_str().unwrap();
+    chat.to_owned()
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn summarising_a_book_reads_every_chapter_not_the_first_parts() {
@@ -5858,42 +5899,7 @@ async fn summarising_a_book_reads_every_chapter_not_the_first_parts() {
     let factory = scripted(scripts);
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
-    let (_, body) = send(
-        &app,
-        "POST",
-        "/api/projects",
-        Some(json!({ "name": "Учебник" })),
-    )
-    .await;
-    let project: Value = serde_json::from_str(&body).unwrap();
-    let project_id = project["id"].as_str().unwrap();
-    let file_id = db::new_id();
-    sqlx::query(
-        "INSERT INTO files (id, user_id, kind, media_type, bytes, prompt) VALUES (?, ?, 'upload', 'application/pdf', 10, 'Учебник')",
-    )
-    .bind(&file_id)
-    .bind(db::LOCAL_USER)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO project_files (project_id, file_id, name, text) VALUES (?, ?, 'Учебник.pdf', ?)",
-    )
-    .bind(project_id)
-    .bind(&file_id)
-    .bind(&text)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (_, body) = send(
-        &app,
-        "POST",
-        &format!("/api/chats?project={project_id}"),
-        Some(json!({})),
-    )
-    .await;
-    let chat: Value = serde_json::from_str(&body).unwrap();
-    let chat = chat["id"].as_str().unwrap();
+    let chat = textbook_chat(&app, &pool, &text).await;
     let (_, body) = send(
         &app,
         "POST",
@@ -5952,5 +5958,74 @@ async fn summarising_a_book_reads_every_chapter_not_the_first_parts() {
             .unwrap()
             .contains("pages 1–80"),
         "{trace}"
+    );
+}
+
+#[tokio::test]
+async fn the_model_can_cover_a_file_itself_but_only_once_a_reply() {
+    let text = textbook();
+    let sections = crate::cover::sections(&text).len();
+    let mut scripts = vec![vec![
+        calling(
+            "c1",
+            "cover_project_file",
+            json!({ "name": "Учебник", "task": "exam notes" }),
+        ),
+        calling("c2", "cover_project_file", json!({ "name": "Учебник" })),
+        saying("Notes for the exam."),
+    ]];
+    for index in 1..=sections {
+        scripts.push(vec![saying(&format!("Section note {index}."))]);
+    }
+    let factory = scripted(scripts);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Make me exam notes from Учебник.pdf" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+    assert_eq!(done["content"], "Notes for the exam.");
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let result = |id: &str| {
+        inputs
+            .iter()
+            .find_map(|input| match input {
+                TurnInput::ToolResults { results, .. } => results
+                    .iter()
+                    .find(|r| r.call_id == id)
+                    .map(|r| r.output.content.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let first = result("c1");
+    assert!(first.contains("pages 1–80"), "{first}");
+    for index in 1..=sections {
+        assert!(first.contains(&format!("Section note {index}.")), "{first}");
+    }
+    let second = result("c2");
+    assert!(
+        second.contains("already covered the whole file"),
+        "{second}"
+    );
+    let asked: Vec<String> = inputs
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::User { content } if content.starts_with("Task: exam notes") => {
+                Some(content.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked.len(),
+        sections,
+        "one note per section, on the task given"
     );
 }
