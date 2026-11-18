@@ -471,8 +471,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       }
     } catch (e) {
       if (ctl.signal.aborted) return;
-      patchTurn(chatId, replyKey, (t) => ({
-        ...settle(t),
+      patchTurn(chatId, replyKey, (turn) => ({
+        ...settle(turn),
         truncated: true,
         error: e instanceof ApiError ? e.message : (e as Error).message || t.networkError,
       }));
