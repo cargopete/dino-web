@@ -132,6 +132,8 @@ pub struct Engine {
     draining: Arc<AtomicBool>,
     alerter: Option<Arc<crate::alert::Alerter>>,
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
+    /// Embeds project passages. Absent, project search is keyword-only.
+    pub embeddings: Option<Arc<crate::retrieve::Embeddings>>,
 }
 
 #[derive(Clone)]
@@ -425,6 +427,7 @@ impl Engine {
             draining: Arc::default(),
             alerter: None,
             moonshot: None,
+            embeddings: None,
         }
     }
 
@@ -514,6 +517,12 @@ impl Engine {
         self
     }
 
+    #[must_use]
+    pub fn with_embeddings(mut self, embeddings: Option<crate::retrieve::Embeddings>) -> Self {
+        self.embeddings = embeddings.map(Arc::new);
+        self
+    }
+
     /// Without this, ghost chats cannot be made.
     #[must_use]
     pub fn with_ghosts(mut self, pool: SqlitePool, files: Option<Store>) -> Self {
@@ -592,12 +601,24 @@ impl Engine {
         if project_search {
             tools.push(ToolDefinition {
                 name: crate::projects::SEARCH.into(),
-                description: "Search the files in this chat's project for passages about the \
-                              question. Passages are numbered for citation."
+                description: "Search the files in this chat's project. Finds a passage even when \
+                              the question paraphrases it or is in another language. Passages are \
+                              numbered for citation and end with a relevance score."
                     .into(),
                 input_schema: json!({
                     "type": "object",
-                    "properties": { "query": { "type": "string", "description": "Words the passage would contain." } },
+                    "properties": {
+                        "query": { "type": "string", "description": "The question, in any language." },
+                        "queries": {
+                            "type": "array",
+                            "maxItems": 3,
+                            "items": { "type": "string" },
+                            "description": "Up to two further wordings, such as the question in the file's language. Each is searched; the best passages are kept."
+                        },
+                        "file": { "type": "string", "description": "Only this file, by its name." },
+                        "page": { "type": "integer", "minimum": 1 },
+                        "page_to": { "type": "integer", "minimum": 1, "description": "With page, the last page to search." }
+                    },
                     "required": ["query"]
                 }),
             });
@@ -1615,8 +1636,21 @@ impl Engine {
         let Some(project) = project.filter(|_| !self.ghost) else {
             return tools::Raw::Failed("this chat is not in a project".into());
         };
-        let query = call.arguments["query"].as_str().unwrap_or_default();
-        match crate::projects::search(&self.pool, project, query).await {
+        let number = |key: &str| call.arguments[key].as_i64().filter(|n| *n > 0);
+        let ask = crate::retrieve::Ask {
+            queries: crate::retrieve::queries_from(&call.arguments),
+            file: call.arguments["file"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+            page: number("page"),
+            page_to: number("page_to"),
+        };
+        if ask.queries.is_empty() {
+            return tools::Raw::Failed("say what to look for".into());
+        }
+        match crate::projects::search(&self.pool, self.embeddings.as_deref(), project, &ask).await {
             Ok(found) => tools::Raw::Passages(
                 found
                     .into_iter()
@@ -1633,6 +1667,7 @@ impl Engine {
                                 ..Source::default()
                             },
                             text: f.text,
+                            score: f.score,
                         }
                     })
                     .collect(),
@@ -2877,9 +2912,11 @@ fn project_rule(project: &crate::projects::Context) -> String {
                 rule,
                 "\n\nThe project holds these files, too long to show here: {}. Before answering \
                  anything they might cover, call search_project, even when you think you know \
-                 the answer, and before any web search or page read; use the words the file \
-                 itself would likely use, and search again with other words if nothing fits. \
-                 If they do not cover the question, say so first, then answer from the web or \
+                 the answer, and before any web search or page read. Pass the question as query. \
+                 When a file may be in another language, also pass queries with the question in \
+                 that language, up to three wordings in all. You may limit the search with file, \
+                 or with page and page_to. If nothing fits, search once more with different words. \
+                 If the files do not cover the question, say so first, then answer from the web or \
                  what you know. Cite passages by their numbers, as you would web results. To \
                  make something from a file as a whole, such as a summary, an essay or a \
                  presentation, read it with read_project_file, part by part or the parts that \

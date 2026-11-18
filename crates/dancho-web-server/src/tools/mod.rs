@@ -48,6 +48,8 @@ pub enum Raw {
 pub struct Passage {
     pub source: Source,
     pub text: String,
+    /// From 0 to 1, after keyword and embedding fusion and the rerank.
+    pub score: f32,
 }
 
 /// A finished call: what the model reads, and what the browser is told.
@@ -343,31 +345,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                 new_sources,
             }
         }
-        Raw::Passages(passages) if passages.is_empty() => Done {
-            output: ToolOutput::success(
-                "Nothing in the project's files matched. Try other words, such as the ones the \
-                 file itself would use.",
-            ),
-            summary: lang.passages(0),
-            new_sources: Vec::new(),
-        },
-        Raw::Passages(passages) => {
-            let mut new_sources = Vec::new();
-            let mut output = Vec::with_capacity(passages.len());
-            let count = passages.len();
-            for Passage { source, text } in passages {
-                let number = cite(&source, sources, &mut new_sources);
-                output.push(format!(
-                    "[{number}] {}\n{}\n{text}",
-                    source.title, source.url
-                ));
-            }
-            Done {
-                output: ToolOutput::success(output.join("\n\n")),
-                summary: lang.passages(count),
-                new_sources,
-            }
-        }
+        Raw::Passages(passages) => passages_done(passages, sources, lang),
         Raw::Fares(found) => {
             let mut new_sources = Vec::new();
             let numbers: Vec<usize> = found
@@ -392,6 +370,39 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
             output: ToolOutput::error(message),
             new_sources: Vec::new(),
         },
+    }
+}
+
+fn passages_done(passages: Vec<Passage>, sources: &mut Vec<Source>, lang: Lang) -> Done {
+    if passages.is_empty() {
+        return Done {
+            output: ToolOutput::success(
+                "Nothing in the project's files matched. Try other words, or the question in the \
+                 language of the file.",
+            ),
+            summary: lang.passages(0),
+            new_sources: Vec::new(),
+        };
+    }
+    let mut new_sources = Vec::new();
+    let mut output = Vec::with_capacity(passages.len());
+    let count = passages.len();
+    for Passage {
+        source,
+        text,
+        score,
+    } in passages
+    {
+        let number = cite(&source, sources, &mut new_sources);
+        output.push(format!(
+            "[{number}] {}\n{}\n{text}\n[relevance {score:.2}]",
+            source.title, source.url
+        ));
+    }
+    Done {
+        output: ToolOutput::success(output.join("\n\n")),
+        summary: lang.passages(count),
+        new_sources,
     }
 }
 
