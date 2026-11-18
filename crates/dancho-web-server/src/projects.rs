@@ -33,7 +33,6 @@ pub const MAX_PROJECT_CHARS: i64 = 10_000_000;
 const MAX_INSTRUCTIONS_CHARS: usize = 4_000;
 const MAX_NAME_CHARS: usize = 80;
 const PASSAGE_CHARS: usize = 1_500;
-const MAX_PASSAGES: i64 = 6;
 
 type ApiResult<T> = Result<T, ApiError>;
 
@@ -713,32 +712,39 @@ pub struct Found {
     pub ocr: bool,
     /// The passage, and the start of the next one in its file.
     pub text: String,
+    /// From 0 to 1, after keyword and embedding fusion and the rerank.
+    pub score: f32,
 }
 
 /// How much of the following passage comes with a hit, as an article often
 /// runs on past the cut.
 const CONTINUATION_CHARS: usize = 600;
 
-pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Result<Vec<Found>> {
-    let Some(matching) = match_query(query) else {
-        return Ok(Vec::new());
-    };
-    let rows: Vec<(i64, String, String, Option<i64>, String)> = sqlx::query_as(
-        "SELECT project_passages.rowid, project_passages.file_id, pf.name, project_passages.page, \
-         project_passages.text \
-         FROM project_passages JOIN project_files pf \
-           ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
-         WHERE project_passages MATCH ? AND project_passages.project_id = ? \
-         ORDER BY rank LIMIT ?",
-    )
-    .bind(matching)
-    .bind(project)
-    .bind(MAX_PASSAGES)
-    .fetch_all(pool)
-    .await?;
-    let mut found = Vec::with_capacity(rows.len());
-    for (number, file_id, name, page, text) in rows {
+pub async fn search(
+    pool: &SqlitePool,
+    embeddings: Option<&crate::retrieve::Embeddings>,
+    project: &str,
+    ask: &crate::retrieve::Ask,
+) -> anyhow::Result<Vec<Found>> {
+    let hits = crate::retrieve::rank(pool, embeddings, project, ask).await?;
+    let mut found = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let row: Option<(String, String, Option<i64>, String)> = sqlx::query_as(
+            "SELECT project_passages.file_id, pf.name, project_passages.page, project_passages.text \
+             FROM project_passages JOIN project_files pf \
+               ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
+             WHERE project_passages.rowid = ? AND project_passages.project_id = ? \
+               AND pf.status = 'ready'",
+        )
+        .bind(hit.rowid)
+        .bind(project)
+        .fetch_optional(pool)
+        .await?;
+        let Some((file_id, name, page, text)) = row else {
+            continue;
+        };
         let (ocr, mut text) = strip_ocr(text);
+        let number = hit.rowid;
         // Passages are written in order, so the next one has the next rowid.
         let next: Option<(String, Option<i64>)> = sqlx::query_as(
             "SELECT text, page FROM project_passages WHERE rowid = ? AND project_id = ? AND file_id = ?",
@@ -765,6 +771,7 @@ pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Re
             number,
             ocr,
             text,
+            score: hit.score,
         });
     }
     Ok(found)
@@ -790,78 +797,6 @@ fn head(text: &str, limit: usize) -> String {
         out.extend(line.chars().take(limit));
     }
     out
-}
-
-const STOPWORDS: &[&str] = &[
-    "the",
-    "and",
-    "for",
-    "with",
-    "from",
-    "that",
-    "this",
-    "what",
-    "which",
-    "when",
-    "where",
-    "who",
-    "how",
-    "are",
-    "was",
-    "does",
-    "какво",
-    "какви",
-    "какъв",
-    "каква",
-    "кога",
-    "къде",
-    "кой",
-    "коя",
-    "кое",
-    "кои",
-    "това",
-    "тази",
-    "този",
-    "тези",
-    "как",
-    "защо",
-    "има",
-    "след",
-    "при",
-    "със",
-    "във",
-    "които",
-    "който",
-    "която",
-    "което",
-];
-
-/// An FTS5 query any one of whose words may match. Longer words are matched
-/// by their stem, so Bulgarian endings (-а, -ът, -ите) do not hide a passage.
-fn match_query(query: &str) -> Option<String> {
-    let mut terms: Vec<String> = Vec::new();
-    for word in query.split(|c: char| !c.is_alphanumeric()) {
-        let word = word.to_lowercase();
-        let len = word.chars().count();
-        let number = word.chars().all(|c| c.is_ascii_digit());
-        if (len < 3 && !(number && len > 0)) || STOPWORDS.contains(&word.as_str()) {
-            continue;
-        }
-        let term = if len >= 5 && !number {
-            let stem: String = word.chars().take((len - 2).max(4)).collect();
-            format!("\"{stem}\"*")
-        } else if len == 4 || (number && len > 1) {
-            // "наем" for "наемът", "2025" for "2025г".
-            format!("\"{word}\"*")
-        } else {
-            format!("\"{word}\"")
-        };
-        if !terms.contains(&term) {
-            terms.push(term);
-        }
-    }
-    terms.truncate(16);
-    (!terms.is_empty()).then(|| terms.join(" OR "))
 }
 
 /// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, each
@@ -979,23 +914,6 @@ fn pieces(line: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn queries_match_bulgarian_words_by_their_stem() {
-        assert_eq!(
-            match_query("Какво пише в договора за наема?").as_deref(),
-            Some("\"пише\"* OR \"догово\"* OR \"наем\"*")
-        );
-        assert_eq!(
-            match_query("rent in 2025, the 5 rooms").as_deref(),
-            Some("\"rent\"* OR \"2025\"* OR \"5\" OR \"room\"*")
-        );
-        assert_eq!(
-            match_query("\"; DROP TABLE x --"),
-            Some("\"drop\"* OR \"tabl\"*".into())
-        );
-        assert_eq!(match_query("а и в"), None);
-    }
 
     #[test]
     fn parts_cut_at_line_ends() {

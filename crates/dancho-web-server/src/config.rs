@@ -19,7 +19,12 @@ pub struct Config {
     pub model: String,
     pub api_base: String,
     /// Absent means Qwen is not available, so Normal needs Kimi.
+    /// Also embeds and reranks project passages; without it that search is keyword-only.
     pub qwen_api_key: Option<String>,
+    /// Embedding model for project passages.
+    pub embed_model: String,
+    /// Dimensions of `embed_model`.
+    pub embed_dims: usize,
     /// Absent means Claude is not offered.
     pub anthropic_api_key: Option<String>,
     /// Absent means Normal is Qwen instead of Kimi.
@@ -141,6 +146,19 @@ impl Config {
             non_empty("DANCHO_WEB_COST_REPORT_AT").unwrap_or_else(|| DEFAULT_REPORT_AT.into());
         let report_zone =
             non_empty("DANCHO_WEB_COST_REPORT_TZ").unwrap_or_else(|| DEFAULT_REPORT_TZ.into());
+        let embed_model = non_empty("DANCHO_WEB_EMBED_MODEL")
+            .unwrap_or_else(|| crate::retrieve::DEFAULT_MODEL.into());
+        let embed_dims = match non_empty("DANCHO_WEB_EMBED_DIMS") {
+            Some(raw) => raw
+                .parse()
+                .with_context(|| format!("DANCHO_WEB_EMBED_DIMS={raw} is not a count"))?,
+            None => crate::retrieve::DEFAULT_DIMS,
+        };
+        if !crate::retrieve::ALLOWED_DIMS.contains(&embed_dims) {
+            bail!(
+                "DANCHO_WEB_EMBED_DIMS={embed_dims} is not a dimension this embedding model can return"
+            );
+        }
         Ok(Self {
             report_at: report_at.parse().with_context(|| {
                 format!("DANCHO_WEB_COST_REPORT_AT={report_at} is not a time of day")
@@ -155,6 +173,8 @@ impl Config {
             model,
             api_base: non_empty("DANCHO_WEB_API_BASE").unwrap_or_else(|| DEFAULT_API_BASE.into()),
             qwen_api_key,
+            embed_model,
+            embed_dims,
             anthropic_api_key: non_empty("ANTHROPIC_API_KEY"),
             moonshot_api_key,
             alert_webhook: non_empty("DANCHO_WEB_ALERT_WEBHOOK"),

@@ -17,21 +17,25 @@ project's total size:
   system prompt. Both adapters cache the system prompt, so a follow-up pays
   little for it, and nothing is missed for want of the right search words.
 - **Search.** Above that, the system prompt lists the files and the model gets
-  a tool, `search_project { query }`. It searches an SQLite FTS5 index of the
-  files cut into passages of about 1,500 characters, ranked by BM25. Words of
-  five letters or more are matched by their stem, cut two letters short (at
-  least four letters), so "договора" finds "договор" and "договорът"; words of
-  four letters and numbers match as prefixes, so "наем" finds "наемът". Each
-  hit comes with the first 600 characters of the passage after it, as an
-  article often runs on past the cut. Passages are numbered with the reply's
-  web sources and cited the same way, each with its link; a PDF passage
-  carries its page. A second tool, `read_project_file { name, part?, page? }`,
-  reads a file in order, about 12,000 characters at a time, for work over the
-  file as a whole: a summary, an essay, a presentation. A reply may search 6
-  times and read 8 parts.
-
-Embeddings are left out until Bulgarian questions show that stems are not
-enough. The index has room to add them beside it.
+  a tool, `search_project { query, queries?, file?, page?, page_to? }`. The
+  files are cut into passages of about 1,500 characters. Each passage is in an
+  SQLite FTS5 index and, when `QWEN_API_KEY` is set, embedded with
+  `qwen3.7-text-embedding` (1024 dimensions) into `project_vectors`. A search
+  takes the best keyword hits (a phrase, then a proximity query, then AND, then
+  OR) and the nearest embeddings, fuses them by reciprocal rank, and reranks
+  the top of that list, with `qwen3-rerank` when the key is set. English words
+  use a Snowball stem when that stem is still a prefix of the word, so
+  "contract" does not match "contrary"; Bulgarian keeps the short stem, so
+  "договора" finds "договор". The tool may send up to three wordings, so a
+  Bulgarian question can travel with an English one, and it may limit the
+  search to a file or a page range. Each hit comes with the first 600
+  characters of the passage after it, as an article often runs on past the
+  cut, and with a relevance score. Up to 8 passages come back. Passages are
+  numbered with the reply's web sources and cited the same way, each with its
+  link; a PDF passage carries its page. A second tool,
+  `read_project_file { name, part?, page? }`, reads a file in order, about
+  12,000 characters at a time, for work over the file as a whole: a summary,
+  an essay, a presentation. A reply may search 6 times and read 8 parts.
 
 ## Limits
 
@@ -106,7 +110,7 @@ A large upload is `POST /api/uploads` with `x-for: project`, `x-upload-total`,
 `x-upload-offset` and, after the first piece, `x-upload-id`. The last piece
 answers 201; an earlier piece answers 200 `{ id, offset, complete: false }`.
 
-The `tool` event for `search_project` has `input: { query }`; its sources
+The `tool` event for `search_project` has `input: { query, queries?, file?, page?, page_to? }`; its sources
 are `{ title: "name, p. 4", url: "/api/files/{id}#page=4", snippet }`, or
 `#passage={n}` for a file without pages. For `read_project_file` it has
 `input: { name, part?, page? }`, and adds no sources.
