@@ -158,6 +158,18 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamE
   }
 }
 
+export async function* continueReply(id: string, lang: Lang, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  const res = await fetch(`${BASE}/api/chats/${id}/continue`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "text/event-stream" },
+    body: JSON.stringify({ lang }),
+    credentials: "include",
+    signal,
+  });
+  if (!res.ok || !res.body) throw await toError(res);
+  yield* events(res.body);
+}
+
 export async function* sendMessage(
   id: string,
   { content, model, images, files, sensitive, texts, call }: Outgoing,
