@@ -134,6 +134,8 @@ pub struct Engine {
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
     /// Embeds project passages. Absent, project search is keyword-only.
     pub embeddings: Option<Arc<crate::retrieve::Embeddings>>,
+    /// Wakes the background reader of project files, once `router` has started it.
+    pub ingest: Option<Arc<crate::ingest::Handle>>,
 }
 
 #[derive(Clone)]
@@ -428,6 +430,7 @@ impl Engine {
             alerter: None,
             moonshot: None,
             embeddings: None,
+            ingest: None,
         }
     }
 
@@ -483,6 +486,23 @@ impl Engine {
     pub fn with_extractor(mut self, extractor: crate::docs::Extractor) -> Self {
         self.extractor = Some(Arc::new(extractor));
         self
+    }
+
+    /// Starts the project-file reader when documents can be read. Called once,
+    /// from the router, so tests and the server share it.
+    pub fn ensure_ingest(&mut self) {
+        if self.ingest.is_some() {
+            return;
+        }
+        let (Some(files), Some(extractor)) = (self.files.clone(), self.extractor.clone()) else {
+            return;
+        };
+        self.ingest = Some(crate::ingest::start(
+            self.pool.clone(),
+            files,
+            extractor,
+            self.embeddings.clone(),
+        ));
     }
 
     #[must_use]
@@ -2875,23 +2895,29 @@ fn project_rule(project: &crate::projects::Context) -> String {
             " Their instructions for every chat in it, which you follow:\n<instructions>\n{instructions}\n</instructions>"
         );
     }
+    let no_files = project.files.is_empty()
+        && project.pending.is_empty()
+        && project.failed.is_empty()
+        && project.empty.is_empty();
     match &project.whole {
-        _ if project.files.is_empty() => rule.push_str(
+        _ if no_files => rule.push_str(
             "\n\nThe project has no files yet. If asked about its files or documents, say \
              that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files can be added on the \
              project's page, which opens from its name.",
         ),
         Some(files) => {
-            rule.push_str(
-                "\n\nThe project's files follow. When a question may be answered from them, \
-                 answer from them rather than the web, and say in plain words, not as a link, \
-                 which file, and which page or point where the text marks one, you took it from. \
-                 If they do not cover the question, say so first, then answer from the web or \
-                 what you know. Asked to make something from them, such as an essay, a summary, \
-                 a letter or a presentation, build it on what the files say.",
-            );
-            for (name, text) in files {
-                let _ = write!(rule, "\n<file name=\"{name}\">\n{text}\n</file>");
+            if !files.is_empty() {
+                rule.push_str(
+                    "\n\nThe project's files follow. When a question may be answered from them, \
+                     answer from them rather than the web, and say in plain words, not as a link, \
+                     which file, and which page or point where the text marks one, you took it from. \
+                     If they do not cover the question, say so first, then answer from the web or \
+                     what you know. Asked to make something from them, such as an essay, a summary, \
+                     a letter or a presentation, build it on what the files say.",
+                );
+                for (name, text) in files {
+                    let _ = write!(rule, "\n<file name=\"{name}\">\n{text}\n</file>");
+                }
             }
         }
         None => {
@@ -2924,6 +2950,28 @@ fn project_rule(project: &crate::projects::Context) -> String {
                 listed.join(", ")
             );
         }
+    }
+    if !project.pending.is_empty() {
+        let _ = write!(
+            rule,
+            "\n\nThese files are still being read, so they are not available yet and are not \
+             empty: {}. Do not say they have no text.",
+            project.pending.join(", ")
+        );
+    }
+    if !project.failed.is_empty() {
+        let _ = write!(
+            rule,
+            "\n\nThese files could not be read: {}. Do not treat them as empty documents.",
+            project.failed.join(", ")
+        );
+    }
+    if !project.empty.is_empty() {
+        let _ = write!(
+            rule,
+            "\n\nThese files were read and contain no text: {}.",
+            project.empty.join(", ")
+        );
     }
     rule
 }
@@ -3270,8 +3318,24 @@ pub(crate) mod tests {
             instructions: String::new(),
             files: Vec::new(),
             whole: Some(Vec::new()),
+            pending: Vec::new(),
+            failed: Vec::new(),
+            empty: Vec::new(),
         };
         assert!(project_rule(&empty).contains("no files yet"));
+        let pending = crate::projects::Context {
+            name: "Test".into(),
+            instructions: String::new(),
+            files: Vec::new(),
+            whole: Some(Vec::new()),
+            pending: vec!["book.pdf".into()],
+            failed: Vec::new(),
+            empty: Vec::new(),
+        };
+        let rule = project_rule(&pending);
+        assert!(rule.contains("still being read"), "{rule}");
+        assert!(rule.contains("book.pdf"), "{rule}");
+        assert!(!rule.contains("no files yet"), "{rule}");
     }
 
     #[test]

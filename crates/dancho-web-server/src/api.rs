@@ -17,6 +17,9 @@ use futures_util::Stream;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncSeekExt;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
@@ -31,7 +34,8 @@ use crate::lang::Lang;
 const MAX_MESSAGE_CHARS: usize = 32_000;
 const MAX_TITLE_CHARS: usize = 120;
 
-pub fn router(engine: Engine) -> Router {
+pub fn router(mut engine: Engine) -> Router {
+    engine.ensure_ingest();
     Router::new()
         .route("/api/health", get(health))
         .route("/api/chats", get(list_chats).post(create_chat))
@@ -51,7 +55,7 @@ pub fn router(engine: Engine) -> Router {
         .route(
             "/api/uploads",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(
-                crate::images::MAX_DOCUMENT_BYTES + 1024,
+                crate::images::MAX_PROJECT_FILE_BYTES + 1024,
             )),
         )
         .route("/api/files/{id}", get(file))
@@ -167,6 +171,9 @@ async fn search_chats(
 struct Ghostly {
     #[serde(default)]
     ghost: bool,
+    /// A project file may be up to 300 MB. A message attachment stays at 10 MB.
+    #[serde(default)]
+    project: bool,
 }
 
 #[derive(Deserialize)]
@@ -911,7 +918,7 @@ async fn upload(
     CurrentUser(user): CurrentUser,
     Query(query): Query<Ghostly>,
     headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     let engine = engine.place(query.ghost).ok_or_else(no_ghosts)?;
     let Some(files) = &engine.files else {
@@ -922,63 +929,203 @@ async fn upload(
         .and_then(|v| v.to_str().ok())
         .map(unpercent)
         .filter(|n| !n.trim().is_empty());
-    if let Some(media_type) =
-        crate::images::sniff_document(&body, sent_name.as_deref().unwrap_or_default())
-    {
-        if engine.extractor.is_none() {
-            return Err(ApiError::coded(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "not_supported",
-                "documents are not available",
-            ));
-        }
-        if body.len() > crate::images::MAX_DOCUMENT_BYTES {
-            return Err(ApiError::coded(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "too_large",
-                "a document is at most 10 MB",
-            ));
-        }
+    // Ghost chats have no projects. The larger limit is only for a project file.
+    let project = query.project && !engine.ghost;
+    let incoming = receive_upload(
+        files,
+        body,
+        sent_name.as_deref().unwrap_or_default(),
+        project,
+    )
+    .await?;
+    let media_type = incoming.media_type;
+    let image = media_type.starts_with("image/");
+    if !image && engine.extractor.is_none() {
+        return Err(ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_supported",
+            "documents are not available",
+        ));
+    }
+    let size = i64::try_from(incoming.written).unwrap_or(i64::MAX);
+    let held = files.used_bytes(&user).await?;
+    if held.saturating_add(size) > crate::images::MAX_ACCOUNT_BYTES {
+        return Err(ApiError::coded(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "quota",
+            "an account holds at most 2 GB of files",
+        ));
+    }
+    let prompt = if image {
+        None
+    } else {
         let name =
             sent_name.unwrap_or_else(|| format!("document.{}", crate::docs::extension(media_type)));
         // The stored title is the name without its extension; downloads add it back.
-        let title = name
-            .rsplit_once('.')
-            .map_or(name.as_str(), |(stem, _)| stem)
-            .to_owned();
-        let saved = files
-            .save(&user, "upload", media_type, &body, Some(&title))
-            .await?;
+        Some(
+            name.rsplit_once('.')
+                .map_or(name.as_str(), |(stem, _)| stem)
+                .to_owned(),
+        )
+    };
+    let saved = files
+        .adopt(
+            &user,
+            "upload",
+            media_type,
+            size,
+            prompt.as_deref(),
+            &incoming.path,
+        )
+        .await?;
+    if image {
         return Ok((
             StatusCode::CREATED,
-            Json(json!({
-                "id": saved.id,
-                "url": saved.url,
-                "media_type": media_type,
-                "name": crate::docs::filename(&title, media_type),
-            })),
+            Json(json!({ "id": saved.id, "url": saved.url, "media_type": media_type })),
         ));
     }
-    if body.len() > crate::images::MAX_UPLOAD_BYTES {
-        return Err(ApiError::coded(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "too_large",
-            "a photo is at most 5 MB",
-        ));
-    }
-    // The bytes decide the type; the header is the client's opinion.
-    let media_type = crate::images::sniff(&body).ok_or_else(|| {
-        ApiError::coded(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "not_supported",
-            "send a photo (JPEG, PNG, WebP), a PDF, a Word, PowerPoint or Excel file, or a CSV",
-        )
-    })?;
-    let image = files.save(&user, "upload", media_type, &body, None).await?;
+    let title = prompt.unwrap_or_default();
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "id": image.id, "url": image.url, "media_type": media_type })),
+        Json(json!({
+            "id": saved.id,
+            "url": saved.url,
+            "media_type": media_type,
+            "name": crate::docs::filename(&title, media_type),
+        })),
     ))
+}
+
+/// How much of the start of a file is enough to tell a PDF, a photo or an
+/// Office document apart. The Office names sit in the first zip entries.
+const SNIFF_LIMIT: usize = 2 * 1024 * 1024;
+
+struct Incoming {
+    path: std::path::PathBuf,
+    written: u64,
+    media_type: &'static str,
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        // `adopt` has renamed it away, or the upload was refused and this removes it.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Streams the body to disk. Only the first [`SNIFF_LIMIT`] bytes are kept in
+/// memory, and reading stops once the file is larger than its kind allows.
+async fn receive_upload(
+    files: &crate::images::Store,
+    body: axum::body::Body,
+    name: &str,
+    project: bool,
+) -> ApiResult<Incoming> {
+    let path = files.path(&format!(".incoming-{}", crate::db::new_id()));
+    let mut out = tokio::fs::File::create(&path)
+        .await
+        .map_err(anyhow::Error::from)?;
+    // Dropped on every error path, which deletes a refused upload.
+    let mut incoming = Incoming {
+        path,
+        written: 0,
+        media_type: "",
+    };
+    let mut head = Vec::new();
+    let mut saw_nul = false;
+    let mut cap = crate::images::MAX_PROJECT_FILE_BYTES as u64;
+    let mut known: Option<&'static str> = None;
+    let mut stream = body.into_data_stream();
+    while let Some(next) = stream.next().await {
+        let chunk = match next {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                let too_big = incoming.written >= cap
+                    || error.to_string().to_lowercase().contains("length limit");
+                if too_big {
+                    return Err(too_large(known, project));
+                }
+                return Err(ApiError::bad_request("the upload was interrupted"));
+            }
+        };
+        if chunk.contains(&0) {
+            saw_nul = true;
+        }
+        if known.is_none() {
+            let room = SNIFF_LIMIT.saturating_sub(head.len());
+            if room > 0 {
+                head.extend(chunk.iter().take(room).copied());
+            }
+            if let Some(media) = classify(&head, name, saw_nul) {
+                known = Some(media);
+                cap = byte_limit(media, project);
+            } else if head.len() >= SNIFF_LIMIT {
+                return Err(unsupported_upload());
+            }
+        }
+        let next_len = incoming
+            .written
+            .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if next_len > cap {
+            return Err(too_large(known, project));
+        }
+        out.write_all(&chunk).await.map_err(anyhow::Error::from)?;
+        incoming.written = next_len;
+    }
+    drop(out);
+    if incoming.written == 0 {
+        return Err(ApiError::bad_request("the file is empty"));
+    }
+    let Some(media_type) = known.or_else(|| classify(&head, name, saw_nul)) else {
+        return Err(unsupported_upload());
+    };
+    if incoming.written > byte_limit(media_type, project) {
+        return Err(too_large(Some(media_type), project));
+    }
+    incoming.media_type = media_type;
+    Ok(incoming)
+}
+
+fn classify(head: &[u8], name: &str, saw_nul: bool) -> Option<&'static str> {
+    if let Some(media) = crate::images::sniff(head) {
+        return Some(media);
+    }
+    let media = crate::images::sniff_document(head, name)?;
+    let text = media == crate::docs::CSV
+        || (media == crate::docs::XLS && !head.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"));
+    if text && saw_nul {
+        return None;
+    }
+    Some(media)
+}
+
+fn byte_limit(media: &str, project: bool) -> u64 {
+    if media.starts_with("image/") {
+        crate::images::MAX_UPLOAD_BYTES as u64
+    } else if project {
+        crate::images::MAX_PROJECT_FILE_BYTES as u64
+    } else {
+        crate::images::MAX_DOCUMENT_BYTES as u64
+    }
+}
+
+fn too_large(media: Option<&str>, project: bool) -> ApiError {
+    let message = if media.is_some_and(|m| m.starts_with("image/")) {
+        "a photo is at most 5 MB"
+    } else if project {
+        "a project file is at most 300 MB"
+    } else {
+        "a document is at most 10 MB"
+    };
+    ApiError::coded(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
+}
+
+fn unsupported_upload() -> ApiError {
+    ApiError::coded(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "not_supported",
+        "send a photo (JPEG, PNG, WebP), a PDF, a Word, PowerPoint or Excel file, or a CSV",
+    )
 }
 
 #[derive(Deserialize)]
@@ -992,33 +1139,41 @@ async fn file(
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
     Query(query): Query<FileQuery>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Response> {
-    let Some(files) = &engine.files else {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
-    };
-    let mut file = files.load(&id).await?;
-    let mut ghost = false;
-    if file.is_none()
-        && let Some(files) = engine.place(true).and_then(|g| g.files)
+    let mut located = None;
+    if let Some(store) = &engine.files
+        && let Some(meta) = store.meta(&id).await?
     {
-        file = files.load(&id).await?;
-        ghost = true;
+        located = Some((meta, store.path(&id), false));
     }
-    let allowed = match &file {
-        Some(file) if file.user_id == user => true,
-        // The operator sees saved chats' files, never a ghost chat's.
-        Some(_) if !ghost => crate::admin::is_admin(&engine, &user).await?,
-        _ => false,
-    };
-    let Some(file) = file.filter(|_| allowed) else {
+    if located.is_none()
+        && let Some(ghost_files) = engine.place(true).and_then(|engine| engine.files)
+        && let Some(meta) = ghost_files.meta(&id).await?
+    {
+        located = Some((meta, ghost_files.path(&id), true));
+    }
+    let Some((meta, path, ghost)) = located else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
+    };
+    let allowed =
+        meta.user_id == user || (!ghost && crate::admin::is_admin(&engine, &user).await?);
+    if !allowed {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
+    }
+    let total = match tokio::fs::metadata(&path).await {
+        Ok(info) => info.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "no such file"));
+        }
+        Err(error) => return Err(anyhow::Error::from(error).into()),
     };
     // A `download` attribute is ignored across origins, so the server says it.
     // Documents always download; images only when asked.
-    let document = !file.media_type.starts_with("image/");
+    let document = !meta.media_type.starts_with("image/");
     let disposition = if query.download.is_some() || document {
         let name =
-            crate::docs::filename(file.prompt.as_deref().unwrap_or("dancho"), &file.media_type);
+            crate::docs::filename(meta.prompt.as_deref().unwrap_or("dancho"), &meta.media_type);
         let ascii: String = name
             .chars()
             .map(|c| {
@@ -1037,20 +1192,110 @@ async fn file(
     } else {
         "inline".to_owned()
     };
-    Ok((
-        [
-            (axum::http::header::CONTENT_TYPE, file.media_type),
-            (axum::http::header::CONTENT_DISPOSITION, disposition),
-            (
-                axum::http::header::CACHE_CONTROL,
-                "private, max-age=31536000, immutable".to_owned(),
-            ),
-        ],
-        file.bytes,
-    )
-        .into_response())
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    let (status, start, end) = if let Some(range) = range {
+        match parse_range(range, total) {
+            Ok((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end),
+            Err(()) => {
+                return Ok(Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(
+                        axum::http::header::CONTENT_RANGE,
+                        format!("bytes */{total}"),
+                    )
+                    .body(axum::body::Body::empty())
+                    .unwrap());
+            }
+        }
+    } else if total == 0 {
+        (StatusCode::OK, 0, 0)
+    } else {
+        (StatusCode::OK, 0, total - 1)
+    };
+    let length = if total == 0 { 0 } else { end - start + 1 };
+    let mut opened = tokio::fs::File::open(&path)
+        .await
+        .map_err(anyhow::Error::from)?;
+    if start > 0 {
+        opened
+            .seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
+    let mut response = Response::builder()
+        .status(status)
+        .header(axum::http::header::CONTENT_TYPE, meta.media_type)
+        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header(axum::http::header::CONTENT_LENGTH, length)
+        .header(axum::http::header::ACCEPT_RANGES, "bytes")
+        .header(
+            axum::http::header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        );
+    if status == StatusCode::PARTIAL_CONTENT {
+        response = response.header(
+            axum::http::header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total}"),
+        );
+    }
+    Ok(response.body(byte_stream(opened, length)).unwrap())
 }
 
+/// `bytes=start-end`, `bytes=start-` or `bytes=-suffix`, as inclusive bounds.
+fn parse_range(header: &str, total: u64) -> Result<(u64, u64), ()> {
+    if total == 0 {
+        return Err(());
+    }
+    let spec = header.trim().strip_prefix("bytes=").ok_or(())?;
+    let spec = spec.split(',').next().unwrap_or(spec).trim();
+    if let Some(suffix) = spec.strip_prefix('-') {
+        let n: u64 = suffix.parse().map_err(|_| ())?;
+        if n == 0 {
+            return Err(());
+        }
+        let n = n.min(total);
+        return Ok((total - n, total - 1));
+    }
+    let (start, end) = spec.split_once('-').ok_or(())?;
+    let start: u64 = start.parse().map_err(|_| ())?;
+    if start >= total {
+        return Err(());
+    }
+    let end = if end.is_empty() {
+        total - 1
+    } else {
+        end.parse::<u64>().map_err(|_| ())?.min(total - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok((start, end))
+}
+
+fn byte_stream(file: tokio::fs::File, left: u64) -> axum::body::Body {
+    let stream = futures_util::stream::unfold((file, left), |(mut file, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let take = usize::try_from(left.min(64 * 1024)).unwrap_or(64 * 1024);
+        let mut buf = vec![0_u8; take];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                let n = u64::try_from(n).unwrap_or(0);
+                Some((
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)),
+                    (file, left.saturating_sub(n)),
+                ))
+            }
+            Err(error) => Some((Err(error), (file, 0))),
+        }
+    });
+    axum::body::Body::from_stream(stream)
+}
 fn percent(text: &str) -> String {
     use std::fmt::Write as _;
     text.bytes().fold(String::new(), |mut out, b| {
@@ -1078,7 +1323,7 @@ async fn documents(
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let file = files
-            .load(id)
+            .meta(id)
             .await?
             .filter(|f| {
                 f.user_id == user && f.kind == "upload" && !f.media_type.starts_with("image/")
@@ -1086,6 +1331,13 @@ async fn documents(
             .ok_or_else(|| {
                 ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file")
             })?;
+        if file.bytes > i64::try_from(crate::images::MAX_DOCUMENT_BYTES).unwrap_or(i64::MAX) {
+            return Err(ApiError::coded(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "a document in a message is at most 10 MB; add a larger file to a project",
+            ));
+        }
         let title = file.prompt.clone().unwrap_or_default();
         let read = extractor.text(&files.path(id), &file.media_type).await;
         let (text, cut) = match read {

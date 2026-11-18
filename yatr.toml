@@ -33,7 +33,7 @@ watch = ["crates/dancho-web-server/**/*.rs"]
 
 [tasks.py-compile]
 desc = "Byte-compile the deploy and replay scripts (CI: server)"
-run = ["python3 -m py_compile deploy/*.py scripts/replay/*.py"]
+run = ["python3 -m py_compile deploy/*.py scripts/replay/*.py && python3 deploy/test_extract.py"]
 shell = true
 sources = ["deploy/*.py", "scripts/replay/*.py"]
 

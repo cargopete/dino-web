@@ -26,8 +26,10 @@ pub const READ: &str = "read_project_file";
 pub const PART_CHARS: usize = 12_000;
 /// Up to this much text in all, the files go into the system prompt whole.
 pub const WHOLE_CHARS: i64 = 80_000;
-const MAX_FILES: i64 = 30;
-const MAX_PROJECT_CHARS: usize = 2_000_000;
+/// A project holds a shelf of books, not one. Three 900-page textbooks fit,
+/// with room for the decks beside them.
+pub const MAX_FILES: i64 = 200;
+pub const MAX_PROJECT_CHARS: usize = 10_000_000;
 const MAX_INSTRUCTIONS_CHARS: usize = 4_000;
 const MAX_NAME_CHARS: usize = 80;
 const PASSAGE_CHARS: usize = 1_500;
@@ -39,6 +41,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/projects", get(list).post(create))
         .route("/api/projects/{id}", get(show).patch(update).delete(remove))
         .route("/api/projects/{id}/files", post(add_file))
+        .route("/api/projects/{id}/files/{file}/retry", post(retry_file))
         .route("/api/projects/{id}/files/{file}", delete(remove_file))
 }
 
@@ -57,6 +60,12 @@ struct Project {
     instructions: String,
     files: Vec<ProjectFile>,
     mode: &'static str,
+    /// Characters of text already read, and the caps, so the page can say
+    /// "3 of 200 files, 4.1M of 10M characters".
+    chars: i64,
+    chars_limit: i64,
+    files_limit: i64,
+    file_bytes_limit: i64,
 }
 
 #[derive(Serialize)]
@@ -66,6 +75,18 @@ struct ProjectFile {
     name: String,
     media_type: String,
     chars: i64,
+    /// `queued`, `reading`, `indexing`, `ready` or `failed`.
+    status: String,
+    /// 0 to 100. Ready files are 100.
+    progress: i64,
+    pages: Option<i64>,
+    read_pages: i64,
+    empty_pages: i64,
+    ocr_pages: i64,
+    tables: i64,
+    slides: i64,
+    error: Option<String>,
+    error_code: Option<String>,
 }
 
 fn not_found() -> ApiError {
@@ -146,22 +167,41 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     let Some((name, instructions, updated_at)) = row else {
         return Ok(None);
     };
-    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) FROM project_files pf \
-         JOIN files f ON f.id = pf.file_id WHERE pf.project_id = ? ORDER BY pf.added_at, pf.name",
+    let rows: Vec<FileRow> = sqlx::query_as(
+        "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
+         pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.tables, \
+         pf.slides, pf.error, pf.error_code \
+         FROM project_files pf JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? ORDER BY pf.added_at, pf.name",
     )
     .bind(id)
     .fetch_all(&engine.pool)
     .await?;
-    let total: i64 = rows.iter().map(|r| r.3).sum();
+    // Only text that is finished counts. A file still being read is not in the
+    // prompt yet, and must not flip the project into search mode on its own.
+    let total: i64 = rows
+        .iter()
+        .filter(|row| row.status == "ready")
+        .map(|row| row.chars)
+        .sum();
     let files = rows
         .into_iter()
-        .map(|(file, name, media_type, chars)| ProjectFile {
-            url: format!("{}/api/files/{file}", engine.files_base()),
-            id: file,
-            name,
-            media_type,
-            chars,
+        .map(|row| ProjectFile {
+            url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
+            id: row.file_id,
+            name: row.name,
+            media_type: row.media_type,
+            chars: row.chars,
+            status: row.status,
+            progress: row.progress,
+            pages: row.pages,
+            read_pages: row.read_pages,
+            empty_pages: row.empty_pages,
+            ocr_pages: row.ocr_pages,
+            tables: row.tables,
+            slides: row.slides,
+            error: row.error,
+            error_code: row.error_code,
         })
         .collect();
     Ok(Some(Project {
@@ -175,7 +215,29 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
         } else {
             "whole"
         },
+        chars: total,
+        chars_limit: i64::try_from(MAX_PROJECT_CHARS).unwrap_or(i64::MAX),
+        files_limit: MAX_FILES,
+        file_bytes_limit: i64::try_from(crate::images::MAX_PROJECT_FILE_BYTES).unwrap_or(i64::MAX),
     }))
+}
+
+#[derive(FromRow)]
+struct FileRow {
+    file_id: String,
+    name: String,
+    media_type: String,
+    chars: i64,
+    status: String,
+    progress: i64,
+    pages: Option<i64>,
+    read_pages: i64,
+    empty_pages: i64,
+    ocr_pages: i64,
+    tables: i64,
+    slides: i64,
+    error: Option<String>,
+    error_code: Option<String>,
 }
 
 async fn show(
@@ -260,82 +322,142 @@ async fn add_file(
     if !owns(&engine.pool, &user, &id).await? {
         return Err(not_found());
     }
-    let (Some(files), Some(extractor)) = (&engine.files, &engine.extractor) else {
-        return Err(ApiError::coded(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "not_supported",
-            "documents are not available",
-        ));
+    let Some(files) = &engine.files else {
+        return Err(documents_off());
     };
+    if engine.extractor.is_none() {
+        return Err(documents_off());
+    }
     let stored = files
-        .load(&body.file)
+        .meta(&body.file)
         .await?
         .filter(|f| f.user_id == user && f.kind == "upload" && !f.media_type.starts_with("image/"))
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file"))?;
+    if stored.bytes > i64::try_from(crate::images::MAX_PROJECT_FILE_BYTES).unwrap_or(i64::MAX) {
+        return Err(ApiError::coded(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            format!(
+                "a project file is at most {} MB",
+                crate::images::MAX_PROJECT_FILE_BYTES / 1024 / 1024
+            ),
+        ));
+    }
     let left = {
         let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
         room(&mut conn, &id).await?
     };
-    // Raw text may be mostly padding, so it is read long and measured once tidied.
-    let (raw, cut) = extractor
-        .text_up_to(
-            &files.path(&body.file),
-            &stored.media_type,
-            left.saturating_mul(4),
-        )
-        .await
-        .map_err(|error| {
-            ApiError::coded(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "unreadable",
-                error.to_string(),
-            )
-        })?;
-    let text = tidy(&raw);
-    if cut || text.chars().count() > left {
+    // The text is not known yet. A project already at the cap is refused now;
+    // one that overflows once the text is measured fails that file afterwards.
+    if left == 0 {
         return Err(full());
-    }
-    if text.trim().is_empty() {
-        return Err(ApiError::coded(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "no_text",
-            "the file has no text to read; it is probably a scan",
-        ));
     }
     let name = crate::docs::filename(
         stored.prompt.as_deref().unwrap_or_default(),
         &stored.media_type,
     );
-    let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
-    // Again: another file may have been added while this one was read.
-    if text.chars().count() > room(&mut tx, &id).await? {
-        return Err(full());
-    }
-    store(&mut tx, &id, &body.file, &name, &text).await?;
-    tx.commit().await.map_err(anyhow::Error::from)?;
-    // Embed after the text is committed, so a failed request still leaves the
-    // file searchable by keyword. A background ingest should keep this call.
-    if let Some(embeddings) = &engine.embeddings {
-        let started = std::time::Instant::now();
-        match crate::retrieve::index_file(&engine.pool, embeddings, &id, &body.file).await {
-            Ok(0) => {}
-            Ok(passages) => {
-                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                tracing::info!(passages, elapsed_ms, "embedded a project file");
-            }
-            Err(error) => tracing::warn!(%error, "a project file was saved but not embedded"),
+    let added = sqlx::query(
+        "INSERT OR IGNORE INTO project_files \
+         (project_id, file_id, name, text, status, progress) VALUES (?, ?, ?, '', 'queued', 0)",
+    )
+    .bind(&id)
+    .bind(&body.file)
+    .bind(&name)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if added.rows_affected() == 0 {
+        // Adding a file that failed asks to read it again.
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM project_files WHERE project_id = ? AND file_id = ?",
+        )
+        .bind(&id)
+        .bind(&body.file)
+        .fetch_optional(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+        if status.as_deref() == Some("failed") {
+            crate::ingest::retry(&engine.pool, &id, &body.file).await?;
         }
     }
-    Ok((
-        StatusCode::CREATED,
-        Json(ProjectFile {
-            url: files.url(&body.file),
-            id: body.file,
-            name,
-            media_type: stored.media_type,
-            chars: i64::try_from(text.chars().count()).unwrap_or(i64::MAX),
-        }),
+    if let Some(ingest) = &engine.ingest {
+        ingest.wake();
+    }
+    let file = file_row(&engine, &id, &body.file)
+        .await?
+        .ok_or_else(not_found)?;
+    let status = if added.rows_affected() == 0 {
+        StatusCode::OK
+    } else {
+        StatusCode::ACCEPTED
+    };
+    Ok((status, Json(file)))
+}
+
+fn documents_off() -> ApiError {
+    ApiError::coded(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "not_supported",
+        "documents are not available",
+    )
+}
+
+async fn retry_file(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, file)): Path<(String, String)>,
+) -> ApiResult<Json<ProjectFile>> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    if !crate::ingest::retry(&engine.pool, &id, &file).await? {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "not_failed",
+            "only a file that failed to be read can be retried",
+        ));
+    }
+    if let Some(ingest) = &engine.ingest {
+        ingest.wake();
+    }
+    Ok(Json(
+        file_row(&engine, &id, &file).await?.ok_or_else(not_found)?,
     ))
+}
+
+async fn file_row(
+    engine: &Engine,
+    project: &str,
+    file: &str,
+) -> anyhow::Result<Option<ProjectFile>> {
+    let row: Option<FileRow> = sqlx::query_as(
+        "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
+         pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.tables, \
+         pf.slides, pf.error, pf.error_code \
+         FROM project_files pf JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? AND pf.file_id = ?",
+    )
+    .bind(project)
+    .bind(file)
+    .fetch_optional(&engine.pool)
+    .await?;
+    Ok(row.map(|row| ProjectFile {
+        url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
+        id: row.file_id,
+        name: row.name,
+        media_type: row.media_type,
+        chars: row.chars,
+        status: row.status,
+        progress: row.progress,
+        pages: row.pages,
+        read_pages: row.read_pages,
+        empty_pages: row.empty_pages,
+        ocr_pages: row.ocr_pages,
+        tables: row.tables,
+        slides: row.slides,
+        error: row.error,
+        error_code: row.error_code,
+    }))
 }
 
 /// The characters a project has left, or why it takes no more files.
@@ -361,40 +483,6 @@ fn full() -> ApiError {
     too_long(format!(
         "a project's files hold at most {MAX_PROJECT_CHARS} characters together"
     ))
-}
-
-/// The file's text and its passages, unless it is in the project already.
-async fn store(
-    conn: &mut sqlx::SqliteConnection,
-    project: &str,
-    file: &str,
-    name: &str,
-    text: &str,
-) -> anyhow::Result<()> {
-    let added = sqlx::query(
-        "INSERT OR IGNORE INTO project_files (project_id, file_id, name, text) VALUES (?, ?, ?, ?)",
-    )
-    .bind(project)
-    .bind(file)
-    .bind(name)
-    .bind(text)
-    .execute(&mut *conn)
-    .await?;
-    if added.rows_affected() == 0 {
-        return Ok(());
-    }
-    for (passage, page) in passages(text) {
-        sqlx::query(
-            "INSERT INTO project_passages (text, project_id, file_id, page) VALUES (?, ?, ?, ?)",
-        )
-        .bind(passage)
-        .bind(project)
-        .bind(file)
-        .bind(page)
-        .execute(&mut *conn)
-        .await?;
-    }
-    touch(conn, project).await
 }
 
 async fn touch(conn: &mut sqlx::SqliteConnection, project: &str) -> anyhow::Result<()> {
@@ -437,10 +525,16 @@ async fn remove_file(
 pub struct Context {
     pub name: String,
     pub instructions: String,
-    /// Each file's name and length in characters.
+    /// Each ready file's name and length in characters, skipping ones with no text.
     pub files: Vec<(String, i64)>,
-    /// Each file's name and text, when they are small enough to give whole.
+    /// Each ready file's name and text, when they are small enough to give whole.
     pub whole: Option<Vec<(String, String)>>,
+    /// Files whose text is not ready yet. The model must not call them empty.
+    pub pending: Vec<String>,
+    /// Files that failed to be read.
+    pub failed: Vec<String>,
+    /// Ready files that contained nothing readable, including pages marked as such.
+    pub empty: Vec<String>,
 }
 
 impl Context {
@@ -458,30 +552,47 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
     let Some((name, instructions)) = row else {
         return Ok(None);
     };
-    let files: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT name, length(text) FROM project_files WHERE project_id = ? ORDER BY added_at, name",
+    let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+        "SELECT name, text, length(text), status FROM project_files \
+         WHERE project_id = ? ORDER BY added_at, name",
     )
     .bind(project)
     .fetch_all(pool)
     .await?;
-    let total: i64 = files.iter().map(|f| f.1).sum();
+    let mut files = Vec::new();
+    let mut whole_files = Vec::new();
+    let mut pending = Vec::new();
+    let mut failed = Vec::new();
+    let mut empty = Vec::new();
+    let mut total = 0_i64;
+    for (name, text, chars, status) in rows {
+        match status.as_str() {
+            "ready" => {
+                total += chars;
+                if meaningful(&text) {
+                    files.push((name.clone(), chars));
+                    whole_files.push((name, text));
+                } else {
+                    empty.push(name);
+                }
+            }
+            "failed" => failed.push(name),
+            _ => pending.push(name),
+        }
+    }
     let whole = if total > WHOLE_CHARS {
         None
     } else {
-        Some(
-            sqlx::query_as(
-                "SELECT name, text FROM project_files WHERE project_id = ? ORDER BY added_at, name",
-            )
-            .bind(project)
-            .fetch_all(pool)
-            .await?,
-        )
+        Some(whole_files)
     };
     Ok(Some(Context {
         name,
         instructions,
         files,
         whole,
+        pending,
+        failed,
+        empty,
     }))
 }
 
@@ -493,8 +604,8 @@ pub async fn read(
     part: Option<usize>,
     page: Option<i64>,
 ) -> Result<(String, String), String> {
-    let files: Vec<(String, String)> = sqlx::query_as(
-        "SELECT name, text FROM project_files WHERE project_id = ? ORDER BY added_at, name",
+    let files: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT name, text, status FROM project_files WHERE project_id = ? ORDER BY added_at, name",
     )
     .bind(project)
     .fetch_all(pool)
@@ -503,20 +614,28 @@ pub async fn read(
     let wanted = name.trim().to_lowercase();
     let found = files
         .iter()
-        .find(|(n, _)| n.to_lowercase() == wanted)
+        .find(|(n, _, _)| n.to_lowercase() == wanted)
         .or_else(|| {
             files
                 .iter()
-                .find(|(n, _)| n.to_lowercase().contains(&wanted) && !wanted.is_empty())
+                .find(|(n, _, _)| n.to_lowercase().contains(&wanted) && !wanted.is_empty())
         })
         .or_else(|| (files.len() == 1).then(|| &files[0]));
-    let Some((name, text)) = found else {
-        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+    let Some((name, text, status)) = found else {
+        let names: Vec<&str> = files.iter().map(|(n, _, _)| n.as_str()).collect();
         return Err(format!(
             "there is no file \"{name}\"; the project holds: {}",
             names.join(", ")
         ));
     };
+    if status != "ready" {
+        let why = if status == "failed" {
+            "could not be read"
+        } else {
+            "is still being read and is not empty"
+        };
+        return Err(format!("{name} {why}"));
+    }
     let parts = parts(text);
     let index = match (page, part) {
         (Some(page), _) => parts
@@ -592,7 +711,8 @@ pub async fn search(
             "SELECT project_passages.file_id, pf.name, project_passages.page, project_passages.text \
              FROM project_passages JOIN project_files pf \
                ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
-             WHERE project_passages.rowid = ? AND project_passages.project_id = ?",
+             WHERE project_passages.rowid = ? AND project_passages.project_id = ? \
+               AND pf.status = 'ready'",
         )
         .bind(hit.rowid)
         .bind(project)
@@ -649,7 +769,7 @@ fn head(text: &str, limit: usize) -> String {
 
 /// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, each
 /// within one page, slide or sheet where the text marks them, as `extract.py` does.
-fn passages(text: &str) -> Vec<(String, Option<i64>)> {
+pub(crate) fn passages(text: &str) -> Vec<(String, Option<i64>)> {
     let mut out = Vec::new();
     let mut page = None;
     let mut current = String::new();
@@ -684,7 +804,7 @@ fn passages(text: &str) -> Vec<(String, Option<i64>)> {
 
 /// Runs of spaces made one and blank lines at most one, as PDF text is often
 /// padded to its columns, which would count against every limit here.
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut blank = false;
     for line in text.lines() {
@@ -707,12 +827,56 @@ fn tidy(text: &str) -> String {
 fn marker(line: &str) -> Option<i64> {
     let inner = line.trim().strip_prefix('[')?.strip_suffix(']')?;
     if let Some(sheet) = inner.strip_prefix("sheet ") {
-        return sheet.split_once(':')?.0.parse().ok();
+        return sheet.split(':').next()?.trim().parse().ok();
     }
-    let number = inner
+    // `[page 4]`, `[page 4: ocr]` and `[page 4: no text]` are the same page.
+    let head = inner.split(':').next()?.trim();
+    let number = head
         .strip_prefix("page ")
-        .or_else(|| inner.strip_prefix("slide "))?;
-    number.parse().ok()
+        .or_else(|| head.strip_prefix("slide "))?;
+    number.trim().parse().ok()
+}
+
+/// True when the file has something to give the model besides page markers.
+/// A scan whose every page is `[page N: no text]` is not.
+pub(crate) fn meaningful(text: &str) -> bool {
+    text.lines()
+        .any(|line| marker(line).is_none() && !line.trim().is_empty())
+}
+
+/// Pages, empty pages, OCR pages, slides and tables, counted from the markers
+/// `extract.py` prints. Used when the reader did not stream a summary.
+pub(crate) fn count_marks(text: &str) -> (i64, i64, i64, i64, i64) {
+    let mut pages = 0;
+    let mut empty = 0;
+    let mut ocr = 0;
+    let mut slides = 0;
+    let mut tables = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("[page ") {
+            pages += 1;
+            if rest.contains("no text") {
+                empty += 1;
+            }
+            if rest.contains("ocr") {
+                ocr += 1;
+            }
+        } else if let Some(rest) = line.strip_prefix("[slide ") {
+            slides += 1;
+            if rest.contains("no text") {
+                empty += 1;
+            }
+            if rest.contains("ocr") {
+                ocr += 1;
+            }
+        } else if line.starts_with("[table ") {
+            tables += 1;
+        } else if line.starts_with("[image ") && line.contains("ocr") {
+            ocr += 1;
+        }
+    }
+    (pages, empty, ocr, slides, tables)
 }
 
 /// A line no longer than a passage, cut at spaces where it is.
@@ -767,6 +931,14 @@ mod tests {
             [("1 | a".to_owned(), Some(1)), ("1 | b".to_owned(), Some(2))]
         );
         assert_eq!(marker("[sheet x]"), None);
+        assert_eq!(marker("[page 4: ocr]"), Some(4));
+        assert_eq!(marker("[page 7: no text]"), Some(7));
+        assert_eq!(
+            passages("[page 4: ocr]\nСканиран текст.\n\n[page 7: no text]"),
+            [("Сканиран текст.".to_owned(), Some(4))]
+        );
+        assert!(!meaningful("[page 7: no text]"));
+        assert!(meaningful("[page 4: ocr]\nСканиран текст."));
     }
 
     #[test]

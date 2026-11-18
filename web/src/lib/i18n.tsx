@@ -4,6 +4,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 
 export type Lang = "en" | "bg";
 
+function compact(n: number): string {
+  if (n >= 1_000_000) {
+    const millions = n / 1_000_000;
+    return `${millions >= 10 ? Math.round(millions) : millions.toFixed(1)}M`;
+  }
+  if (n >= 1_000) return `${Math.round(n / 1000)}k`;
+  return String(n);
+}
+
 const en = {
   newChat: "New chat",
   chats: "Chats",
@@ -256,18 +265,33 @@ const en = {
   instructionsCount: (n: number) => `${n.toLocaleString("en")} / 4,000`,
   instructionsTooLong: "Instructions can be at most 4,000 characters.",
   projectFiles: "Files",
-  projectFilesLead: "PDF, Word, PowerPoint, Excel and CSV files, which every chat in this project can read.",
+  projectFilesLead: "PDF, Word, PowerPoint, Excel and CSV files, up to 300 MB. Scanned pages are read in the background.",
   projectNoFiles: "No files yet.",
   addFiles: "Add files",
+  dropFiles: "Or drop files here.",
   projectWhole: "Short enough to be read in full in every chat.",
   projectSearch: "Too long to read in full, so dancho searches them for each question.",
+  projectUsage: (files: number, fileLimit: number, chars: number, charLimit: number) =>
+    `${files} of ${fileLimit} files, ${compact(chars)} of ${compact(charLimit)} characters`,
+  fileWaiting: "Waiting",
+  fileReading: (read: number, pages: number | null) => (pages ? `Reading page ${read} of ${pages}` : "Reading"),
+  fileIndexing: "Indexing",
+  filePages: (n: number) => (n === 1 ? "1 page" : `${n} pages`),
+  fileSlides: (n: number) => (n === 1 ? "1 slide" : `${n} slides`),
+  fileEmptyPages: (n: number) => (n === 1 ? "1 page had no text" : `${n} pages had no text`),
+  fileOcrPages: (n: number) => (n === 1 ? "1 page read by OCR" : `${n} pages read by OCR`),
+  fileTables: (n: number) => (n === 1 ? "1 table" : `${n} tables`),
+  fileChars: (n: number) => `${n.toLocaleString("en")} characters`,
+  retry: "Retry",
   fileNotAdded: "Not added",
   projectFileErrors: {
-    too_large: "Larger than 10 MB.",
+    too_large: "Larger than 300 MB.",
+    quota: "This account is over its 2 GB of files.",
     not_supported: "Only PDF, Word, PowerPoint, Excel and CSV files.",
     no_text: "No text to read; it is probably a scan.",
-    too_long: "Together the files would be too long.",
-    too_many: "A project holds at most 30 files.",
+    ocr_unavailable: "This scan needs OCR, and the server has no OCR reader.",
+    too_long: "Together the files would pass 10 million characters.",
+    too_many: "A project holds at most 200 files.",
     unreadable: "The file could not be read.",
   } as Record<string, string>,
   projectChats: "Chats in this project",
@@ -538,20 +562,35 @@ const bg: Strings = {
   instructionsCount: (n: number) => `${n} / 4000`,
   instructionsTooLong: "Указанията може да са най-много 4000 знака.",
   projectFiles: "Файлове",
-  projectFilesLead: "PDF, Word, PowerPoint, Excel и CSV файлове, които всеки чат в този проект може да чете.",
+  projectFilesLead: "PDF, Word, PowerPoint, Excel и CSV файлове, до 300 MB. Сканираните страници се четат във фонов режим.",
   projectNoFiles: "Все още няма файлове.",
   addFiles: "Добави файлове",
+  dropFiles: "Или пусни файлове тук.",
   projectWhole: "Достатъчно кратки, за да се четат изцяло във всеки чат.",
   projectSearch: "Твърде дълги, за да се четат изцяло, затова dancho търси в тях при всеки въпрос.",
+  projectUsage: (files: number, fileLimit: number, chars: number, charLimit: number) =>
+    `${files} от ${fileLimit} файла, ${compact(chars)} от ${compact(charLimit)} знака`,
+  fileWaiting: "Чака",
+  fileReading: (read: number, pages: number | null) => (pages ? `Чета страница ${read} от ${pages}` : "Чета"),
+  fileIndexing: "Подреждам",
+  filePages: (n: number) => (n === 1 ? "1 страница" : `${n} страници`),
+  fileSlides: (n: number) => (n === 1 ? "1 слайд" : `${n} слайда`),
+  fileEmptyPages: (n: number) => (n === 1 ? "1 страница без текст" : `${n} страници без текст`),
+  fileOcrPages: (n: number) => (n === 1 ? "1 страница прочетена с OCR" : `${n} страници прочетени с OCR`),
+  fileTables: (n: number) => (n === 1 ? "1 таблица" : `${n} таблици`),
+  fileChars: (n: number) => `${n} знака`,
+  retry: "Опитай пак",
   fileNotAdded: "Не е добавен",
   projectFileErrors: {
-    too_large: "По-голям от 10 MB.",
+    too_large: "По-голям от 300 MB.",
+    quota: "Акаунтът е над 2 GB файлове.",
     not_supported: "Само PDF, Word, PowerPoint, Excel и CSV файлове.",
     no_text: "Няма текст за четене; вероятно е сканиран.",
-    too_long: "Заедно файловете биха станали твърде дълги.",
-    too_many: "Проектът побира най-много 30 файла.",
+    ocr_unavailable: "Това сканиране изисква OCR, а сървърът няма четец.",
+    too_long: "Заедно файловете биха минали 10 милиона знака.",
+    too_many: "Проектът побира най-много 200 файла.",
     unreadable: "Файлът не можа да се прочете.",
-  },
+  } as Record<string, string>,
   projectChats: "Чатове в този проект",
   projectNoChats: "Все още няма. Попитай отдолу, за да започнеш.",
   searchingProject: "Търся в проекта за",

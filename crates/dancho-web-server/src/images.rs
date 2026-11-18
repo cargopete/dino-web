@@ -15,7 +15,12 @@ use sqlx::SqlitePool;
 use crate::db;
 
 pub const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
+/// A document attached to a message. A project file may be much larger.
 pub const MAX_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
+/// A textbook is often 20–200 MB; a project file may be up to this.
+pub const MAX_PROJECT_FILE_BYTES: usize = 300 * 1024 * 1024;
+/// Uploads and generated files, across every project, for one account.
+pub const MAX_ACCOUNT_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 pub const PDF: &str = "application/pdf";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -37,8 +42,16 @@ pub struct StoredFile {
     pub user_id: String,
     pub kind: String,
     pub media_type: String,
-    pub prompt: Option<String>,
     pub bytes: Vec<u8>,
+}
+
+/// A file's row, without its bytes. Large files are streamed from `path`.
+pub struct FileMeta {
+    pub user_id: String,
+    pub kind: String,
+    pub media_type: String,
+    pub prompt: Option<String>,
+    pub bytes: i64,
 }
 
 /// Files on disk under one directory, named by id, with a row each.
@@ -102,23 +115,85 @@ impl Store {
     }
 
     pub async fn load(&self, id: &str) -> anyhow::Result<Option<StoredFile>> {
-        let row: Option<(String, String, String, Option<String>)> =
-            sqlx::query_as("SELECT user_id, kind, media_type, prompt FROM files WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some((user_id, kind, media_type, prompt)) = row else {
+        let Some(meta) = self.meta(id).await? else {
             return Ok(None);
         };
         // Ids are UUIDs from the database, never a path a caller chose.
         let bytes = tokio::fs::read(self.dir.join(id)).await?;
         Ok(Some(StoredFile {
-            user_id,
-            kind,
-            media_type,
-            prompt,
+            user_id: meta.user_id,
+            kind: meta.kind,
+            media_type: meta.media_type,
             bytes,
         }))
+    }
+
+    /// The row only. A project file can be hundreds of megabytes, so callers
+    /// that do not need the bytes use this and stream `path` instead.
+    pub async fn meta(&self, id: &str) -> anyhow::Result<Option<FileMeta>> {
+        let row: Option<(String, String, String, Option<String>, i64)> = sqlx::query_as(
+            "SELECT user_id, kind, media_type, prompt, bytes FROM files WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(
+            row.map(|(user_id, kind, media_type, prompt, bytes)| FileMeta {
+                user_id,
+                kind,
+                media_type,
+                prompt,
+                bytes,
+            }),
+        )
+    }
+
+    /// Bytes already stored for this account, uploads and generated files.
+    pub async fn used_bytes(&self, user: &str) -> anyhow::Result<i64> {
+        let total: i64 =
+            sqlx::query_scalar("SELECT coalesce(sum(bytes), 0) FROM files WHERE user_id = ?")
+                .bind(user)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(total)
+    }
+
+    /// Moves a file already written under the store directory into place.
+    /// The bytes are not read back.
+    pub async fn adopt(
+        &self,
+        user: &str,
+        kind: &str,
+        media_type: &str,
+        bytes: i64,
+        prompt: Option<&str>,
+        src: &std::path::Path,
+    ) -> anyhow::Result<ImageRef> {
+        let id = db::new_id();
+        let dest = self.dir.join(&id);
+        if let Err(error) = tokio::fs::rename(src, &dest).await {
+            let _ = tokio::fs::remove_file(src).await;
+            return Err(error.into());
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO files (id, user_id, kind, media_type, bytes, prompt) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(user)
+        .bind(kind)
+        .bind(media_type)
+        .bind(bytes)
+        .bind(prompt)
+        .execute(&self.pool)
+        .await;
+        if let Err(error) = inserted {
+            let _ = tokio::fs::remove_file(&dest).await;
+            return Err(error.into());
+        }
+        Ok(ImageRef {
+            url: self.url(&id),
+            id,
+        })
     }
 
     pub async fn remove(&self, id: &str) -> anyhow::Result<()> {

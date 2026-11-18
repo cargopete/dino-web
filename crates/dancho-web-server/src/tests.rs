@@ -3530,12 +3530,37 @@ fn project_extractor() -> crate::docs::Extractor {
   done
   exit 0
 fi
-if grep -q scan "$1"; then exit 0; fi
+if grep -q scan "$1"; then
+  printf '%s\n' '{"event":"start","pages":2}'
+  printf '%s\n' '{"event":"unit","kind":"page","n":1,"text":"[page 1: no text]","ocr":false,"empty":true}'
+  printf '%s\n' '{"event":"unit","kind":"page","n":2,"text":"[page 2: no text]","ocr":false,"empty":true}'
+  printf '%s\n' '{"event":"done","pages":2,"empty_pages":2,"ocr_pages":0,"tables":0,"slides":0,"ocr_available":true}'
+  exit 0
+fi
 printf 'Договор за наем. Наем: 500 лв.'
 "#,
     )
     .unwrap();
     crate::docs::Extractor::parse(&format!("sh {}", script.display())).unwrap()
+}
+
+/// Waits until every file in the project has left the reader.
+async fn settled(app: &Router, id: &str) -> Value {
+    for _ in 0..200 {
+        let (_, _, body) = call(app, "GET", &format!("/api/projects/{id}"), None, None).await;
+        let project: Value = serde_json::from_str(&body).unwrap();
+        let busy = project["files"].as_array().unwrap().iter().any(|file| {
+            matches!(
+                file["status"].as_str(),
+                Some("queued" | "reading" | "indexing")
+            )
+        });
+        if !busy {
+            return project;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("project {id} was still being read");
 }
 
 #[tokio::test]
@@ -3602,8 +3627,9 @@ async fn projects_share_instructions_and_files() {
         Some(json!({ "file": pdf["id"] })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(json(&body)["name"], "Договор.pdf");
+    assert_eq!(json(&body)["status"], "queued");
     let (_, scan) = upload_named(&app, "scan.pdf", b"%PDF-1.4 scan").await;
     let (status, _, body) = call(
         &app,
@@ -3613,10 +3639,16 @@ async fn projects_share_instructions_and_files() {
         Some(json!({ "file": scan["id"] })),
     )
     .await;
-    assert_eq!(
-        (status, json(&body)["code"].as_str()),
-        (StatusCode::UNPROCESSABLE_ENTITY, Some("no_text"))
-    );
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let ready = settled(&app, &id).await;
+    let files = ready["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{ready}");
+    let scan_row = files.iter().find(|f| f["name"] == "scan.pdf").unwrap();
+    assert_eq!(scan_row["status"], "ready");
+    assert_eq!(scan_row["pages"], 2);
+    assert_eq!(scan_row["empty_pages"], 2);
+    assert_eq!(ready["files_limit"], 200);
+    assert_eq!(ready["chars_limit"], 10_000_000);
 
     let (status, _, body) = call(
         &app,
@@ -3627,7 +3659,7 @@ async fn projects_share_instructions_and_files() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["files"].as_array().unwrap().len(), 1);
+    assert_eq!(json(&body)["files"].as_array().unwrap().len(), 2);
 
     let (status, _, body) = call(
         &app,
@@ -3683,6 +3715,7 @@ async fn projects_share_instructions_and_files() {
         prompt.contains("<file name=\"Договор.pdf\">\nДоговор за наем. Наем: 500 лв.\n</file>"),
         "{prompt}"
     );
+    assert!(prompt.contains("contain no text: scan.pdf"), "{prompt}");
     assert!(
         !factory
             .tools_offered
@@ -3702,9 +3735,9 @@ async fn projects_share_instructions_and_files() {
         Some(json!({ "file": big["id"] })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let (_, _, body) = call(&app, "GET", &format!("/api/projects/{id}"), None, None).await;
-    assert_eq!(json(&body)["mode"], "search");
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let ready = settled(&app, &id).await;
+    assert_eq!(ready["mode"], "search", "{ready}");
 
     let (_, _, body) = call(
         &app,
@@ -3814,6 +3847,385 @@ async fn projects_share_instructions_and_files() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body), json!([]));
+}
+
+fn reader(script: &str) -> crate::docs::Extractor {
+    let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("extract.sh");
+    std::fs::write(&path, script).unwrap();
+    crate::docs::Extractor::parse(&format!("sh {}", path.display())).unwrap()
+}
+
+fn project_app(pool: sqlx::SqlitePool, script: &str) -> Router {
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    api::router(
+        Engine::new(pool, Tools::new(None), scripted(Vec::new()))
+            .with_files(store)
+            .with_extractor(reader(script)),
+    )
+}
+
+#[tokio::test]
+async fn a_scanned_page_is_kept_and_a_failed_read_can_be_retried() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = project_app(
+        pool.clone(),
+        r#"printf '%s\n' '{"event":"start","pages":2}'
+printf '%s\n' '{"event":"unit","kind":"page","n":1,"text":"[page 1: ocr]\nДепозит от 1000 евро.","ocr":true,"empty":false}'
+printf '%s\n' '{"event":"unit","kind":"page","n":2,"text":"[page 2: no text]","ocr":false,"empty":true}'
+printf '%s\n' '{"event":"done","pages":2,"empty_pages":1,"ocr_pages":1,"tables":0,"slides":0,"ocr_available":true}'
+"#,
+    );
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({"name": "Книга"})),
+    )
+    .await;
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, pdf) = upload_named(&app, "book.pdf", b"%PDF-1.7 book").await;
+    let file = pdf["id"].as_str().unwrap();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let project = settled(&app, &id).await;
+    let row = &project["files"][0];
+    assert_eq!(row["status"], "ready", "{project}");
+    assert_eq!(row["ocr_pages"], 1);
+    assert_eq!(row["empty_pages"], 1);
+    assert_eq!(row["pages"], 2);
+    let text: String = sqlx::query_scalar("SELECT text FROM project_files WHERE file_id = ?")
+        .bind(file)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        text.contains("[page 1: ocr]\nДепозит от 1000 евро."),
+        "{text}"
+    );
+    assert!(text.contains("[page 2: no text]"), "{text}");
+    let passages: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM project_passages WHERE file_id = ?")
+            .bind(file)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(passages, 1, "the empty page is not a passage");
+
+    sqlx::query("UPDATE project_files SET status = 'failed', text = '', error_code = 'unreadable' WHERE file_id = ?")
+        .bind(file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files/{file}/retry"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let project = settled(&app, &id).await;
+    assert_eq!(project["files"][0]["status"], "ready", "{project}");
+    assert_eq!(project["files"][0]["ocr_pages"], 1);
+}
+
+#[tokio::test]
+async fn deleting_a_file_while_it_is_read_leaves_no_passages() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = project_app(
+        pool.clone(),
+        r#"printf '%s\n' '{"event":"start","pages":2}'
+printf '%s\n' '{"event":"unit","kind":"page","n":1,"text":"[page 1]\nHello.","ocr":false,"empty":false}'
+sleep 1
+printf '%s\n' '{"event":"unit","kind":"page","n":2,"text":"[page 2]\nMore.","ocr":false,"empty":false}'
+printf '%s\n' '{"event":"done","pages":2,"empty_pages":0,"ocr_pages":0,"tables":0,"slides":0,"ocr_available":true}'
+"#,
+    );
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({"name": "Бавен"})),
+    )
+    .await;
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, pdf) = upload_named(&app, "slow.pdf", b"%PDF-1.7 slow").await;
+    let file = pdf["id"].as_str().unwrap().to_owned();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let mut seen = false;
+    for _ in 0..50 {
+        let (_, _, body) = call(&app, "GET", &format!("/api/projects/{id}"), None, None).await;
+        let project: Value = serde_json::from_str(&body).unwrap();
+        if project["files"][0]["read_pages"].as_i64().unwrap_or(0) >= 1 {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    assert!(seen, "the first page never arrived");
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{id}/files/{file}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM project_files WHERE file_id = ?")
+        .bind(&file)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let passages: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM project_passages WHERE file_id = ?")
+            .bind(&file)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((left, passages), (0, 0));
+    let (status, _, _) = call(&app, "GET", &format!("/api/projects/{id}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_interrupted_read_is_queued_again() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let project = db::new_id();
+    let file = db::new_id();
+    sqlx::query("INSERT INTO projects (id, user_id, name) VALUES (?, 'local', 'Прекъснат')")
+        .bind(&project)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO files (id, user_id, kind, media_type, bytes) VALUES (?, 'local', 'upload', 'application/pdf', 10)",
+    )
+    .bind(&file)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_files (project_id, file_id, name, text, status, progress, read_pages) \
+         VALUES (?, ?, 'book.pdf', 'half', 'reading', 40, 12)",
+    )
+    .bind(&project)
+    .bind(&file)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_passages (text, project_id, file_id, page) VALUES ('half', ?, ?, 1)",
+    )
+    .bind(&project)
+    .bind(&file)
+    .execute(&pool)
+    .await
+    .unwrap();
+    crate::ingest::requeue(&pool).await.unwrap();
+    let row: (String, String, i64) = sqlx::query_as(
+        "SELECT status, text, (SELECT count(*) FROM project_passages WHERE file_id = ?) \
+         FROM project_files WHERE file_id = ?",
+    )
+    .bind(&file)
+    .bind(&file)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("queued".into(), String::new(), 0));
+}
+
+#[tokio::test]
+async fn a_project_refuses_a_201st_file() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = project_app(pool.clone(), "printf 'text'\n");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({"name": "Пълен"})),
+    )
+    .await;
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for n in 0..200 {
+        let file = db::new_id();
+        sqlx::query(
+            "INSERT INTO files (id, user_id, kind, media_type, bytes) VALUES (?, 'local', 'upload', 'application/pdf', 1)",
+        )
+        .bind(&file)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO project_files (project_id, file_id, name, text, status, progress) \
+             VALUES (?, ?, ?, 'x', 'ready', 100)",
+        )
+        .bind(&id)
+        .bind(&file)
+        .bind(format!("f{n}.pdf"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let (_, pdf) = upload_named(&app, "one-more.pdf", b"%PDF-1.7 more").await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": pdf["id"] })),
+    )
+    .await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("too_many"))
+    );
+}
+
+#[tokio::test]
+async fn project_uploads_stream_past_ten_megabytes_and_honor_ranges() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = project_app(pool.clone(), "printf 'text'\n");
+    let mut big = b"%PDF-1.7\n".to_vec();
+    big.resize(11 * 1024 * 1024, b' ');
+    let refused = Request::builder()
+        .method("POST")
+        .uri("/api/uploads")
+        .header("content-type", "application/pdf")
+        .header("x-filename", "big.pdf")
+        .body(Body::from(big.clone()))
+        .unwrap();
+    let refused = app.clone().oneshot(refused).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let accepted = Request::builder()
+        .method("POST")
+        .uri("/api/uploads?project=true")
+        .header("content-type", "application/pdf")
+        .header("x-filename", "big.pdf")
+        .body(Body::from(big))
+        .unwrap();
+    let accepted = app.clone().oneshot(accepted).await.unwrap();
+    assert_eq!(accepted.status(), StatusCode::CREATED);
+    let bytes = accepted.into_body().collect().await.unwrap().to_bytes();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = saved["id"].as_str().unwrap();
+    let range = Request::builder()
+        .method("GET")
+        .uri(format!("/api/files/{id}"))
+        .header("range", "bytes=0-7")
+        .body(Body::empty())
+        .unwrap();
+    let range = app.clone().oneshot(range).await.unwrap();
+    assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(range.headers()["content-range"], "bytes 0-7/11534336");
+    assert_eq!(range.headers()["accept-ranges"], "bytes");
+    let body = range.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"%PDF-1.7");
+
+    sqlx::query("UPDATE files SET bytes = ? WHERE id = ?")
+        .bind(crate::images::MAX_ACCOUNT_BYTES)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let over = Request::builder()
+        .method("POST")
+        .uri("/api/uploads?project=true")
+        .header("content-type", "application/pdf")
+        .header("x-filename", "another.pdf")
+        .body(Body::from(&b"%PDF-1.7 another"[..]))
+        .unwrap();
+    let over = app.oneshot(over).await.unwrap();
+    assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let body = over.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "quota");
+}
+
+#[tokio::test]
+async fn a_ready_project_file_is_embedded() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), scripted(Vec::new()))
+            .with_files(store)
+            .with_extractor(reader("printf 'Наем: 500 лв.\\n'"))
+            .with_embeddings(Some(crate::retrieve::Embeddings::scripted(4, |_| {
+                vec![1.0, 0.0, 0.0, 0.0]
+            }))),
+    );
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Вектори" })),
+    )
+    .await;
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, pdf) = upload_named(&app, "rent.pdf", b"%PDF-1.7 rent").await;
+    let file = pdf["id"].as_str().unwrap().to_owned();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let project = settled(&app, &id).await;
+    assert_eq!(project["files"][0]["status"], "ready", "{project}");
+    let mut vectors = 0;
+    for _ in 0..50 {
+        vectors = sqlx::query_scalar("SELECT count(*) FROM project_vectors WHERE file_id = ?")
+            .bind(&file)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if vectors >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    assert!(vectors >= 1, "the background read did not embed the file");
 }
 
 #[tokio::test]

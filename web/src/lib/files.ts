@@ -1,4 +1,6 @@
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+/** A project file. A message attachment stays at `MAX_FILE_BYTES`. */
+export const MAX_PROJECT_FILE_BYTES = 300 * 1024 * 1024;
 
 export type FileKind = "PDF" | "DOCX" | "PPTX" | "XLSX" | "XLS" | "ODS" | "CSV";
 

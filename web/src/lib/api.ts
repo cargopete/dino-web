@@ -92,6 +92,33 @@ export const api = {
       body: file,
       headers: { "content-type": file.type || "application/octet-stream", "x-filename": encodeURIComponent(file.name) },
     }),
+  // A project file can be hundreds of megabytes, so the browser reports how far the bytes have gone.
+  uploadProjectFile: (file: File, onProgress: (ratio: number) => void) =>
+    new Promise<FileRef>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${BASE}/api/uploads?project=true`);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("content-type", file.type || "application/octet-stream");
+      xhr.setRequestHeader("x-filename", encodeURIComponent(file.name));
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(event.loaded / event.total);
+      };
+      xhr.onload = () => {
+        let body: { error?: string; code?: string | null } = {};
+        try {
+          body = JSON.parse(xhr.responseText) as { error?: string; code?: string | null };
+        } catch {
+          /* a non-JSON failure still has a status */
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(body as FileRef);
+          return;
+        }
+        reject(new ApiError(body.error ?? `${xhr.status}`, xhr.status, body.code ?? null));
+      };
+      xhr.onerror = () => reject(new ApiError("the upload was interrupted", 0));
+      xhr.send(file);
+    }),
   stopReply: (id: string) => call<void>(`/chats/${id}/stop`, { method: "POST" }),
   memory: () => call<{ memory: string }>("/me/memory"),
   setMemory: (memory: string) => call<{ memory: string }>("/me/memory", { method: "PUT", body: JSON.stringify({ memory }) }),
@@ -104,6 +131,7 @@ export const api = {
     remove: (id: string) => call<void>(`/projects/${id}`, { method: "DELETE" }),
     addFile: (id: string, file: string) =>
       call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file }) }),
+    retryFile: (id: string, file: string) => call<ProjectFile>(`/projects/${id}/files/${file}/retry`, { method: "POST" }),
     removeFile: (id: string, file: string) => call<void>(`/projects/${id}/files/${file}`, { method: "DELETE" }),
   },
   admin: {

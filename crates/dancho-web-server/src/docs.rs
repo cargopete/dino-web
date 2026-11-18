@@ -97,22 +97,16 @@ impl Extractor {
     }
 
     /// The file's text, cut to `limit` characters, and whether it was cut.
+    ///
+    /// A message attachment. A project file is read by [`Self::spawn_stream`]
+    /// instead, with no limit on how long the whole file may take.
     pub async fn text_up_to(
         &self,
         path: &std::path::Path,
         media_type: &str,
         limit: usize,
     ) -> anyhow::Result<(String, bool)> {
-        let child = tokio::process::Command::new(&self.program)
-            .args(&self.args)
-            .arg(path)
-            .arg(media_type)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("the file reader could not be started")?;
+        let child = self.spawn(path, media_type, false)?;
         let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
             .await
             .context("reading the file took too long")??;
@@ -126,6 +120,32 @@ impl Extractor {
         let text = String::from_utf8_lossy(&output.stdout);
         let cut = text.chars().count() > limit;
         Ok((text.chars().take(limit).collect(), cut))
+    }
+
+    /// Starts the reader. `stream` asks it to print one JSON event per page as
+    /// it goes (`--stream`); an older reader ignores the flag and prints the
+    /// text at the end, which the caller still accepts.
+    pub fn spawn(
+        &self,
+        path: &std::path::Path,
+        media_type: &str,
+        stream: bool,
+    ) -> anyhow::Result<tokio::process::Child> {
+        let mut command = tokio::process::Command::new(&self.program);
+        command
+            .args(&self.args)
+            .arg(path)
+            .arg(media_type)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if stream {
+            command.arg("--stream");
+        }
+        command
+            .spawn()
+            .context("the file reader could not be started")
     }
 }
 

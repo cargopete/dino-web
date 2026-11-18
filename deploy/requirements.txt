@@ -5,3 +5,6 @@ pypdf==6.21.2
 python-docx==1.2.0
 python-pptx==1.0.2
 xlrd==2.0.1
+# Renders scanned PDF pages for Tesseract. The system also needs
+# tesseract-ocr, tesseract-ocr-bul and tesseract-ocr-eng.
+pymupdf==1.26.5

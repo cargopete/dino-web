@@ -2,16 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import { DOCUMENT_ACCEPT, kindOf, MAX_FILE_BYTES } from "@/lib/files";
+import { DOCUMENT_ACCEPT, kindOf, MAX_PROJECT_FILE_BYTES } from "@/lib/files";
 import { useI18n } from "@/lib/i18n";
-import type { ChatSummary, Project, ProjectSummary } from "@/lib/types";
+import type { ChatSummary, Project, ProjectFile, ProjectSummary } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
 import { IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 4000;
 const ACCEPT = DOCUMENT_ACCEPT;
 
-type Pending = { key: number; name: string; error?: string };
+type Pending = { key: number; name: string; progress: number; error?: string };
 
 // Keyed by project in the parent, so moving to another one starts afresh.
 type Props = {
@@ -37,12 +37,26 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Pending[]>([]);
+  const [over, setOver] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const drag = useRef(0);
   const seq = useRef(0);
 
   useEffect(() => {
     api.projects.get(id).then(setProject, (e: Error) => setFailed(e.message));
   }, [id]);
+
+  const busy = project?.files.some((f) => f.status === "queued" || f.status === "reading" || f.status === "indexing") ?? false;
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(() => {
+      api.projects.get(id).then((next) => {
+        setProject(next);
+        onChanged(next);
+      }, () => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [id, busy, onChanged]);
 
   if (!project) {
     return failed ? (
@@ -94,29 +108,49 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
     }
   };
 
-  // One at a time, so the server's limits are met in the order chosen.
-  const add = async (files: File[]) => {
-    for (const file of files) {
-      const key = ++seq.current;
-      const fail = (error: string) => setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
-      setPending((ps) => [...ps, { key, name: file.name }]);
-      const kind = kindOf(file.type, file.name);
-      if (!kind) {
-        fail(t.projectFileErrors.not_supported);
-        continue;
+  // A few at a time: the server reads two, and the phone can upload three.
+  const add = async (chosen: File[]) => {
+    const queue = [...chosen];
+    const run = async () => {
+      for (;;) {
+        const file = queue.shift();
+        if (!file) return;
+        await one(file);
       }
-      if (file.size > MAX_FILE_BYTES) {
-        fail(t.projectFileErrors.too_large);
-        continue;
-      }
-      try {
-        const upload = await api.uploadFile(file);
-        await api.projects.addFile(id, upload.id);
-        setPending((ps) => ps.filter((p) => p.key !== key));
-        update(await api.projects.get(id));
-      } catch (e) {
-        fail(reason(e));
-      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, run));
+  };
+
+  const one = async (file: File) => {
+    const key = ++seq.current;
+    const fail = (error: string) => setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
+    setPending((ps) => [...ps, { key, name: file.name, progress: 0 }]);
+    if (!kindOf(file.type, file.name)) {
+      fail(t.projectFileErrors.not_supported);
+      return;
+    }
+    if (file.size > MAX_PROJECT_FILE_BYTES) {
+      fail(t.projectFileErrors.too_large);
+      return;
+    }
+    try {
+      const upload = await api.uploadProjectFile(file, (ratio) => {
+        setPending((ps) => ps.map((p) => (p.key === key ? { ...p, progress: ratio } : p)));
+      });
+      await api.projects.addFile(id, upload.id);
+      setPending((ps) => ps.filter((p) => p.key !== key));
+      update(await api.projects.get(id));
+    } catch (e) {
+      fail(reason(e));
+    }
+  };
+
+  const retry = async (file: string) => {
+    try {
+      await api.projects.retryFile(id, file);
+      update(await api.projects.get(id));
+    } catch (e) {
+      setProblem(reason(e));
     }
   };
 
@@ -216,7 +250,29 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           </div>
         </section>
 
-        <section aria-labelledby="project-files">
+        <section
+          aria-labelledby="project-files"
+          onDragEnter={(e) => {
+            e.preventDefault();
+            drag.current += 1;
+            setOver(true);
+          }}
+          onDragOver={(e) => e.preventDefault()}
+          onDragLeave={() => {
+            drag.current -= 1;
+            if (drag.current <= 0) {
+              drag.current = 0;
+              setOver(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            drag.current = 0;
+            setOver(false);
+            void add(Array.from(e.dataTransfer.files));
+          }}
+          className={`rounded-[10px] ${over ? "outline outline-1 outline-accent" : ""}`}
+        >
           <div className="flex items-center justify-between gap-3">
             <h2 id="project-files" className="kicker">
               {t.projectFiles}
@@ -239,41 +295,57 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
             />
           </div>
           <p className="mt-1 text-sm text-muted">
-            {t.projectFilesLead}
+            {t.projectFilesLead} {t.dropFiles}
             {project.files.length > 0 && <> {project.mode === "whole" ? t.projectWhole : t.projectSearch}</>}
           </p>
+          <p className="label mt-1 text-faint">{t.projectUsage(project.files.length, project.files_limit, project.chars, project.chars_limit)}</p>
           {project.files.length === 0 && pending.length === 0 ? (
             <p className="mt-3 text-sm text-faint">{t.projectNoFiles}</p>
           ) : (
             <ul className="mt-3 flex flex-col gap-1.5">
               {project.files.map((f) => (
-                <li key={f.id} className="flex min-w-0 items-center gap-2.5 rounded-[8px] border border-line bg-elev py-1.5 pr-1.5 pl-3 text-sm">
-                  <IconPage width={15} height={15} className="shrink-0 text-faint" />
-                  <a href={f.url} className="min-w-0 flex-1 truncate text-ink hover:text-accent">
-                    {f.name}
-                  </a>
-                  <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
-                    <IconClose width={14} height={14} />
-                  </button>
+                <li key={f.id} className="rounded-[8px] border border-line bg-elev py-1.5 pr-1.5 pl-3 text-sm">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <IconPage width={15} height={15} className="shrink-0 text-faint" />
+                    <a href={f.url} className="min-w-0 flex-1 truncate text-ink hover:text-accent">
+                      {f.name}
+                    </a>
+                    <FileState file={f} onRetry={() => void retry(f.id)} />
+                    <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
+                      <IconClose width={14} height={14} />
+                    </button>
+                  </div>
+                  {f.status === "reading" && (
+                    <div className="mt-1.5 mb-1 h-1 overflow-hidden rounded-full bg-inset">
+                      <div className="h-full bg-accent" style={{ width: `${f.progress}%` }} />
+                    </div>
+                  )}
                 </li>
               ))}
               {pending.map((p) => (
-                <li key={`pending-${p.key}`} className="flex min-w-0 items-center gap-2.5 rounded-[8px] border border-line py-1.5 pr-1.5 pl-3 text-sm text-muted">
-                  <IconPage width={15} height={15} className="shrink-0 text-faint" />
-                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                  {p.error ? (
-                    <>
-                      <span className="label max-w-[55%] truncate normal-case tracking-normal text-rust" title={p.error}>
-                        {t.fileNotAdded}: {p.error}
+                <li key={`pending-${p.key}`} className="rounded-[8px] border border-line py-1.5 pr-1.5 pl-3 text-sm text-muted">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <IconPage width={15} height={15} className="shrink-0 text-faint" />
+                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    {p.error ? (
+                      <>
+                        <span className="label max-w-[55%] truncate normal-case tracking-normal text-rust" title={p.error}>
+                          {t.fileNotAdded}: {p.error}
+                        </span>
+                        <button type="button" onClick={() => setPending((ps) => ps.filter((x) => x.key !== p.key))} aria-label={t.dismiss} className={`${icon} size-7 hover:text-ink`}>
+                          <IconClose width={14} height={14} />
+                        </button>
+                      </>
+                    ) : (
+                      <span className="label text-faint" role="status">
+                        {t.uploading} {Math.round(p.progress * 100)}%
                       </span>
-                      <button type="button" onClick={() => setPending((ps) => ps.filter((x) => x.key !== p.key))} aria-label={t.dismiss} className={`${icon} size-7 hover:text-ink`}>
-                        <IconClose width={14} height={14} />
-                      </button>
-                    </>
-                  ) : (
-                    <span className="flex size-7 items-center justify-center" role="status" aria-label={t.uploading}>
-                      <span className="pulse size-1.5 rounded-full bg-rust" />
-                    </span>
+                    )}
+                  </div>
+                  {!p.error && (
+                    <div className="mt-1.5 mb-1 h-1 overflow-hidden rounded-full bg-inset">
+                      <div className="h-full bg-accent" style={{ width: `${Math.round(p.progress * 100)}%` }} />
+                    </div>
                   )}
                 </li>
               ))}
@@ -304,5 +376,40 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
         </section>
       </div>
     </div>
+  );
+}
+
+function FileState({ file, onRetry }: { file: ProjectFile; onRetry: () => void }) {
+  const { t } = useI18n();
+  if (file.status === "failed") {
+    const message = (file.error_code && t.projectFileErrors[file.error_code]) || file.error || t.projectFileErrors.unreadable;
+    return (
+      <>
+        <span className="label max-w-[40%] truncate normal-case tracking-normal text-rust" title={message}>
+          {message}
+        </span>
+        <button type="button" onClick={onRetry} className="label text-accent">
+          {t.retry}
+        </button>
+      </>
+    );
+  }
+  if (file.status === "queued") return <span className="label text-faint">{t.fileWaiting}</span>;
+  if (file.status === "reading") return <span className="label text-faint">{t.fileReading(file.read_pages, file.pages)}</span>;
+  if (file.status === "indexing") return <span className="label text-faint">{t.fileIndexing}</span>;
+  const bits = [
+    file.slides > 0 ? t.fileSlides(file.slides) : "",
+    file.pages ? t.filePages(file.pages) : "",
+    file.empty_pages > 0 ? t.fileEmptyPages(file.empty_pages) : "",
+    file.ocr_pages > 0 ? t.fileOcrPages(file.ocr_pages) : "",
+    file.tables > 0 ? t.fileTables(file.tables) : "",
+    file.chars > 0 ? t.fileChars(file.chars) : "",
+  ].filter((bit) => bit !== "");
+  if (bits.length === 0) return null;
+  const summary = bits.join(" · ");
+  return (
+    <span className="label max-w-[50%] truncate normal-case tracking-normal text-faint" title={summary}>
+      {summary}
+    </span>
   );
 }

@@ -345,8 +345,346 @@ def excel_formula(formula):
     return re.sub(r"\[([^\]]+)\]", ref, formula).replace(";", ",")
 
 
+# A page with fewer letters than this is treated as a scan (or a heading plus a
+# picture) and OCR is tried. Clean printed text is well above it.
+SHORT_LETTERS = 30
+MAX_PAGES = 5000
+OCR_TIMEOUT = 90
+# Icons and bullets are smaller than a photographed page or a slide screenshot.
+MIN_IMAGE_BYTES = 12_000
+
+
+def letter_count(text):
+    return sum(ch.isalpha() for ch in text or "")
+
+
+def needs_ocr(text):
+    return letter_count(text) < SHORT_LETTERS
+
+
+def classify_text(text, ocr_text):
+    """What to keep from a text layer and an OCR reading of the same page.
+
+    A real heading shorter than the threshold is kept. OCR replaces the page
+    only when it actually found words. Otherwise the page is empty.
+    """
+    text = (text or "").strip()
+    ocr_text = (ocr_text or "").strip()
+    if not needs_ocr(text):
+        return text, False, False
+    if letter_count(ocr_text) >= 10:
+        return ocr_text, True, False
+    if letter_count(text) >= 1:
+        return text, False, False
+    return "", False, True
+
+
+def unit_text(kind, number, body, *, ocr, empty):
+    if empty or not (body or "").strip():
+        return f"[{kind} {number}: no text]"
+    tag = ": ocr" if ocr else ""
+    return f"[{kind} {number}{tag}]\n{body.strip()}"
+
+
+def emit(event):
+    import json
+
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+
+
+def tesseract_ready():
+    import shutil
+
+    return shutil.which("tesseract") is not None
+
+
+def fitz_ready():
+    try:
+        import fitz  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def tesseract_ocr(data):
+    """Reads an image with Tesseract, Bulgarian and English together.
+
+    An empty string means the tool is missing, the page timed out, or nothing
+    was recognised. The caller decides whether that is a missing tool.
+    """
+    import shutil
+    import subprocess
+
+    if not data or not shutil.which("tesseract"):
+        return ""
+    for lang in ("bul+eng", "eng"):
+        try:
+            proc = subprocess.run(
+                ["tesseract", "stdin", "stdout", "-l", lang, "--psm", "6"],
+                input=data,
+                capture_output=True,
+                timeout=OCR_TIMEOUT,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        if proc.returncode == 0:
+            return proc.stdout.decode("utf-8", "replace").strip()
+    return ""
+
+
+def render_pdf_page(doc, index):
+    import fitz
+
+    page = doc[index]
+    if page.rect.width <= 0 or page.rect.height <= 0:
+        return None
+    scale = 200 / 72
+    pixels = page.rect.width * scale * page.rect.height * scale
+    if pixels > 8_000_000:
+        scale = (8_000_000 / (page.rect.width * page.rect.height)) ** 0.5
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    return pix.tobytes("png")
+
+
+def stream_pdf(path, render=None, ocr=None, ocr_ready=None):
+    """One event per page, including pages with no text layer.
+
+    `render(index) -> png bytes` and `ocr(png) -> text` stand in for PyMuPDF
+    and Tesseract in tests. Without them, a machine that has both is used,
+    and one that does not says so in `ocr_available` rather than dropping pages.
+    """
+    from pypdf import PdfReader
+
+    reader = PdfReader(path)
+    total = len(reader.pages)
+    if total > MAX_PAGES:
+        sys.exit(f"the file has {total} pages; at most {MAX_PAGES} can be read")
+    if ocr_ready is None:
+        ocr_ready = tesseract_ready() and fitz_ready()
+    doc = None
+    if ocr_ready and render is None:
+        import fitz
+
+        doc = fitz.open(path)
+    recognise = ocr or tesseract_ocr
+    emit({"event": "start", "pages": total, "slides": 0})
+    empty = ocr_n = 0
+    available = True
+    try:
+        for number, page in enumerate(reader.pages, start=1):
+            raw = (page.extract_text() or "").strip()
+            image_text = ""
+            if needs_ocr(raw):
+                image = None
+                if render is not None:
+                    image = render(number - 1)
+                elif doc is not None:
+                    image = render_pdf_page(doc, number - 1)
+                if image is None:
+                    available = False
+                else:
+                    image_text = recognise(image) or ""
+            body, used, is_empty = classify_text(raw, image_text)
+            if is_empty:
+                empty += 1
+            if used:
+                ocr_n += 1
+            emit(
+                {
+                    "event": "unit",
+                    "kind": "page",
+                    "n": number,
+                    "text": unit_text("page", number, body, ocr=used, empty=is_empty),
+                    "ocr": used,
+                    "empty": is_empty,
+                }
+            )
+    finally:
+        if doc is not None:
+            doc.close()
+    emit(
+        {
+            "event": "done",
+            "pages": total,
+            "empty_pages": empty,
+            "ocr_pages": ocr_n,
+            "tables": 0,
+            "slides": 0,
+            "ocr_available": available,
+        }
+    )
+
+
+def stream_pptx(path):
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    slides = list(Presentation(path).slides)
+    ready = tesseract_ready()
+    emit({"event": "start", "pages": len(slides), "slides": len(slides)})
+    empty = ocr_n = tables = 0
+    available = True
+    for number, slide in enumerate(slides, start=1):
+        lines = []
+        pictures = []
+        for shape in slide.shapes:
+            if getattr(shape, "has_table", False):
+                tables += 1
+                for row in shape.table.rows:
+                    lines.append(" | ".join(cell.text.strip() for cell in row.cells))
+                continue
+            if getattr(shape, "has_text_frame", False) and shape.text_frame.text.strip():
+                lines.append(shape.text_frame.text.strip())
+            try:
+                picture = shape.shape_type == MSO_SHAPE_TYPE.PICTURE
+            except (AttributeError, ValueError):
+                picture = False
+            if not picture:
+                continue
+            try:
+                blob = shape.image.blob
+            except (AttributeError, ValueError, OSError):
+                blob = b""
+            if len(blob) < MIN_IMAGE_BYTES:
+                continue
+            if not ready:
+                available = False
+                continue
+            got = tesseract_ocr(blob)
+            if letter_count(got) >= 10:
+                pictures.append(got)
+        if slide.has_notes_slide and slide.notes_slide.notes_text_frame.text.strip():
+            lines.append("Notes: " + slide.notes_slide.notes_text_frame.text.strip())
+        body = "\n".join(lines + pictures).strip()
+        used = bool(pictures)
+        is_empty = not body
+        if is_empty:
+            empty += 1
+        if used:
+            ocr_n += 1
+        emit(
+            {
+                "event": "unit",
+                "kind": "slide",
+                "n": number,
+                "text": unit_text("slide", number, body, ocr=used, empty=is_empty),
+                "ocr": used,
+                "empty": is_empty,
+            }
+        )
+    emit(
+        {
+            "event": "done",
+            "pages": len(slides),
+            "empty_pages": empty,
+            "ocr_pages": ocr_n,
+            "tables": tables,
+            "slides": len(slides),
+            "ocr_available": available,
+        }
+    )
+
+
+def stream_docx(path):
+    from docx import Document
+
+    doc = Document(path)
+    body = docx(path)
+    ready = tesseract_ready()
+    images = []
+    available = True
+    for rel in doc.part.rels.values():
+        if "image" not in rel.reltype:
+            continue
+        try:
+            blob = rel.target_part.blob
+        except (AttributeError, ValueError, OSError):
+            continue
+        if len(blob) < MIN_IMAGE_BYTES:
+            continue
+        if not ready:
+            available = False
+            continue
+        got = tesseract_ocr(blob)
+        if letter_count(got) >= 10:
+            images.append(got)
+    emit({"event": "start", "pages": None, "slides": 0})
+    parts = [body] if body.strip() else []
+    for number, text in enumerate(images, start=1):
+        parts.append(unit_text("image", number, text, ocr=True, empty=False))
+    whole = "\n\n".join(parts)
+    emit(
+        {
+            "event": "unit",
+            "kind": "document",
+            "n": 1,
+            "text": whole,
+            "ocr": bool(images),
+            "empty": not whole.strip(),
+        }
+    )
+    emit(
+        {
+            "event": "done",
+            "pages": 0,
+            "empty_pages": 0 if whole.strip() else 1,
+            "ocr_pages": len(images),
+            "tables": len(doc.tables),
+            "slides": 0,
+            "ocr_available": available,
+        }
+    )
+
+
+def stream_text(text, slides=0, tables=0):
+    """A spreadsheet or other file the existing reader already returns whole."""
+    emit({"event": "start", "pages": None, "slides": slides})
+    emit(
+        {
+            "event": "unit",
+            "kind": "document",
+            "n": 1,
+            "text": text,
+            "ocr": False,
+            "empty": not text.strip(),
+        }
+    )
+    emit(
+        {
+            "event": "done",
+            "pages": 0,
+            "empty_pages": 0 if text.strip() else 1,
+            "ocr_pages": 0,
+            "tables": tables,
+            "slides": slides,
+            "ocr_available": True,
+        }
+    )
+
+
 def main():
-    path, media_type = sys.argv[1], sys.argv[2]
+    stream = "--stream" in sys.argv[1:]
+    args = [arg for arg in sys.argv[1:] if arg != "--stream"]
+    path, media_type = args[0], args[1]
+    if stream:
+        if media_type == PDF:
+            stream_pdf(path)
+        elif media_type == DOCX:
+            stream_docx(path)
+        elif media_type == PPTX:
+            stream_pptx(path)
+        elif media_type == XLSX:
+            stream_text(xlsx(path))
+        elif media_type == CSV:
+            stream_text(csv_text(path))
+        elif media_type == XLS:
+            stream_text(xls(path))
+        elif media_type == ODS:
+            stream_text(ods(path))
+        else:
+            sys.exit(f"cannot read {media_type}")
+        return
     if media_type == PDF:
         text = pdf(path)
     elif media_type == DOCX:

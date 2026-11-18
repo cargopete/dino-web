@@ -39,9 +39,34 @@ export type SnippetPart = { text: string; hit: boolean };
 export type ChatHit = ChatSummary & { matched: "title" | "message"; snippet: SnippetPart[] };
 
 export type ProjectSummary = { id: string; name: string; updated_at: string };
-export type ProjectFile = { id: string; url: string; name: string; media_type: string; chars: number };
+export type ProjectFileStatus = "queued" | "reading" | "indexing" | "ready" | "failed";
+export type ProjectFile = {
+  id: string;
+  url: string;
+  name: string;
+  media_type: string;
+  chars: number;
+  status: ProjectFileStatus;
+  progress: number;
+  pages: number | null;
+  read_pages: number;
+  empty_pages: number;
+  ocr_pages: number;
+  tables: number;
+  slides: number;
+  error: string | null;
+  error_code: string | null;
+};
 // "whole": the files go to the model in full; "search": it searches them.
-export type Project = ProjectSummary & { instructions: string; files: ProjectFile[]; mode: "whole" | "search" };
+export type Project = ProjectSummary & {
+  instructions: string;
+  files: ProjectFile[];
+  mode: "whole" | "search";
+  chars: number;
+  chars_limit: number;
+  files_limit: number;
+  file_bytes_limit: number;
+};
 
 // `answering` is true while a reply is being written, perhaps from another tab.
 export type Chat = ChatSummary & { messages: Message[]; answering?: boolean };
