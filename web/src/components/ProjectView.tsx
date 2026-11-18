@@ -2,16 +2,35 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import { DOCUMENT_ACCEPT, kindOf, MAX_FILE_BYTES } from "@/lib/files";
-import { useI18n } from "@/lib/i18n";
-import type { ChatSummary, Project, ProjectSummary } from "@/lib/types";
+import { DOCUMENT_ACCEPT, kindOf, MAX_PROJECT_FILE_BYTES } from "@/lib/files";
+import { useI18n, type Strings } from "@/lib/i18n";
+import { uploadProjectFile } from "@/lib/upload";
+import type { ChatSummary, Project, ProjectFile, ProjectSummary } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
 import { IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 4000;
 const ACCEPT = DOCUMENT_ACCEPT;
 
-type Pending = { key: number; name: string; error?: string };
+type Pending = { key: number; name: string; progress: number; error?: string };
+
+const inflight = (status: string) => status === "queued" || status === "reading" || status === "indexing";
+
+function fileSummary(file: ProjectFile, t: Strings): string {
+  const bits: string[] = [];
+  if (file.pages && file.pages > 0) {
+    const kind = file.media_type.includes("presentation")
+      ? t.fileSlides(file.pages)
+      : file.media_type.includes("sheet") || file.media_type.includes("excel") || file.media_type === "text/csv"
+        ? t.fileSheets(file.pages)
+        : t.filePages(file.pages);
+    bits.push(kind);
+  }
+  if (file.ocr_pages > 0) bits.push(t.fileOcr(file.ocr_pages));
+  if (file.empty_pages > 0) bits.push(t.fileEmpty(file.empty_pages));
+  if (file.status === "ready") bits.push(t.fileChars(file.chars));
+  return bits.join(" · ");
+}
 
 // Keyed by project in the parent, so moving to another one starts afresh.
 type Props = {
@@ -37,12 +56,28 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Pending[]>([]);
+  const [over, setOver] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
+  const reading = project?.files.some((file) => inflight(file.status)) ?? false;
 
   useEffect(() => {
     api.projects.get(id).then(setProject, (e: Error) => setFailed(e.message));
   }, [id]);
+
+  useEffect(() => {
+    if (!reading) return;
+    const timer = window.setInterval(() => {
+      api.projects.get(id).then(
+        (next) => {
+          setProject(next);
+          onChanged(next);
+        },
+        () => {},
+      );
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [id, reading, onChanged]);
 
   if (!project) {
     return failed ? (
@@ -94,29 +129,51 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
     }
   };
 
-  // One at a time, so the server's limits are met in the order chosen.
+  // A few at a time. Each one uploads with a bar, then the server reads it
+  // after the request has returned, so the page can be closed.
   const add = async (files: File[]) => {
-    for (const file of files) {
+    const queue = [...files];
+    const one = async (file: File) => {
       const key = ++seq.current;
       const fail = (error: string) => setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
-      setPending((ps) => [...ps, { key, name: file.name }]);
+      setPending((ps) => [...ps, { key, name: file.name, progress: 0 }]);
       const kind = kindOf(file.type, file.name);
       if (!kind) {
         fail(t.projectFileErrors.not_supported);
-        continue;
+        return;
       }
-      if (file.size > MAX_FILE_BYTES) {
+      if (file.size > MAX_PROJECT_FILE_BYTES) {
         fail(t.projectFileErrors.too_large);
-        continue;
+        return;
       }
       try {
-        const upload = await api.uploadFile(file);
+        const upload = await uploadProjectFile(file, (ratio) => {
+          const progress = Math.round(ratio * 100);
+          setPending((ps) => ps.map((p) => (p.key === key ? { ...p, progress } : p)));
+        });
         await api.projects.addFile(id, upload.id);
         setPending((ps) => ps.filter((p) => p.key !== key));
         update(await api.projects.get(id));
       } catch (e) {
         fail(reason(e));
       }
+    };
+    const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+      for (;;) {
+        const file = queue.shift();
+        if (!file) return;
+        await one(file);
+      }
+    });
+    await Promise.all(workers);
+  };
+
+  const retry = async (file: string) => {
+    try {
+      await api.projects.retryFile(id, file);
+      update(await api.projects.get(id));
+    } catch (e) {
+      setProblem(reason(e));
     }
   };
 
@@ -239,46 +296,110 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
             />
           </div>
           <p className="mt-1 text-sm text-muted">
-            {t.projectFilesLead}
-            {project.files.length > 0 && <> {project.mode === "whole" ? t.projectWhole : t.projectSearch}</>}
+            {t.projectFilesLead} {t.projectUsage(project.used.files, project.limits.files, project.used.chars, project.limits.chars)}
+            {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole" ? t.projectWhole : t.projectSearch}</>}
+            {project.files.some((f) => inflight(f.status)) && <> {t.projectWhileReading}</>}
           </p>
-          {project.files.length === 0 && pending.length === 0 ? (
-            <p className="mt-3 text-sm text-faint">{t.projectNoFiles}</p>
-          ) : (
-            <ul className="mt-3 flex flex-col gap-1.5">
-              {project.files.map((f) => (
-                <li key={f.id} className="flex min-w-0 items-center gap-2.5 rounded-[8px] border border-line bg-elev py-1.5 pr-1.5 pl-3 text-sm">
-                  <IconPage width={15} height={15} className="shrink-0 text-faint" />
-                  <a href={f.url} className="min-w-0 flex-1 truncate text-ink hover:text-accent">
-                    {f.name}
-                  </a>
-                  <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
-                    <IconClose width={14} height={14} />
-                  </button>
-                </li>
-              ))}
-              {pending.map((p) => (
-                <li key={`pending-${p.key}`} className="flex min-w-0 items-center gap-2.5 rounded-[8px] border border-line py-1.5 pr-1.5 pl-3 text-sm text-muted">
-                  <IconPage width={15} height={15} className="shrink-0 text-faint" />
-                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                  {p.error ? (
-                    <>
-                      <span className="label max-w-[55%] truncate normal-case tracking-normal text-rust" title={p.error}>
-                        {t.fileNotAdded}: {p.error}
-                      </span>
-                      <button type="button" onClick={() => setPending((ps) => ps.filter((x) => x.key !== p.key))} aria-label={t.dismiss} className={`${icon} size-7 hover:text-ink`}>
-                        <IconClose width={14} height={14} />
-                      </button>
-                    </>
-                  ) : (
-                    <span className="flex size-7 items-center justify-center" role="status" aria-label={t.uploading}>
-                      <span className="pulse size-1.5 rounded-full bg-rust" />
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setOver(true);
+            }}
+            onDragLeave={() => setOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setOver(false);
+              void add(Array.from(e.dataTransfer.files));
+            }}
+            className={`mt-3 rounded-[8px] ${over ? "bg-inset ring-1 ring-accent" : ""}`}
+          >
+            {over && <p className="px-3 pt-2 text-sm text-accent">{t.dropFiles}</p>}
+            {project.files.length === 0 && pending.length === 0 ? (
+              <p className="px-1 text-sm text-faint">{t.projectNoFiles}</p>
+            ) : (
+              <ul className="flex flex-col gap-1.5">
+                {project.files.map((f) => {
+                  const summary = fileSummary(f, t);
+                  const failed = f.status === "failed";
+                  const live = inflight(f.status);
+                  const label = failed
+                    ? `${t.fileNotAdded}: ${f.error_code && t.projectFileErrors[f.error_code] ? t.projectFileErrors[f.error_code] : f.error || t.projectFileErrors.unreadable}`
+                    : f.status === "queued"
+                      ? t.fileQueued
+                      : f.status === "indexing"
+                        ? t.fileIndexing
+                        : f.status === "reading"
+                          ? t.fileReading(f.read_pages, f.pages)
+                          : summary;
+                  return (
+                    <li key={f.id} className="rounded-[8px] border border-line bg-elev px-3 py-1.5 text-sm">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <IconPage width={15} height={15} className="shrink-0 text-faint" />
+                        {f.status === "ready" ? (
+                          <a href={f.url} className="min-w-0 flex-1 truncate text-ink hover:text-accent">
+                            {f.name}
+                          </a>
+                        ) : (
+                          <span className="min-w-0 flex-1 truncate text-ink">{f.name}</span>
+                        )}
+                        {live && (
+                          <span className="label shrink-0 normal-case tracking-normal text-muted" role="status">
+                            {label}
+                          </span>
+                        )}
+                        {failed && (
+                          <button type="button" onClick={() => void retry(f.id)} className="label shrink-0 text-accent hover:underline">
+                            {t.fileRetry}
+                          </button>
+                        )}
+                        <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
+                          <IconClose width={14} height={14} />
+                        </button>
+                      </div>
+                      {live && (
+                        <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                          <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.max(4, f.progress)}%` }} />
+                        </div>
+                      )}
+                      {failed && (
+                        <p className="mt-0.5 truncate text-xs text-rust" title={label}>
+                          {label}
+                        </p>
+                      )}
+                      {f.status === "ready" && summary && <p className="mt-0.5 truncate text-xs text-faint">{summary}</p>}
+                    </li>
+                  );
+                })}
+                {pending.map((p) => (
+                  <li key={`pending-${p.key}`} className="rounded-[8px] border border-line px-3 py-1.5 text-sm text-muted">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <IconPage width={15} height={15} className="shrink-0 text-faint" />
+                      <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                      {p.error ? (
+                        <>
+                          <span className="label max-w-[55%] truncate normal-case tracking-normal text-rust" title={p.error}>
+                            {t.fileNotAdded}: {p.error}
+                          </span>
+                          <button type="button" onClick={() => setPending((ps) => ps.filter((x) => x.key !== p.key))} aria-label={t.dismiss} className={`${icon} size-7 hover:text-ink`}>
+                            <IconClose width={14} height={14} />
+                          </button>
+                        </>
+                      ) : (
+                        <span className="label shrink-0 normal-case tracking-normal" role="status">
+                          {t.fileUploading(p.progress)}
+                        </span>
+                      )}
+                    </div>
+                    {!p.error && (
+                      <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                        <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.max(4, p.progress)}%` }} />
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>
 
         <section aria-labelledby="project-chats">

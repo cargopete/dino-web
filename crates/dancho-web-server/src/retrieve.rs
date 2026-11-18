@@ -210,7 +210,10 @@ impl Embeddings {
 
     /// A stand-in embedder for tests. It does not rerank.
     #[cfg(test)]
-    fn scripted(dims: usize, f: impl Fn(&str) -> Vec<f32> + Send + Sync + 'static) -> Self {
+    pub(crate) fn scripted(
+        dims: usize,
+        f: impl Fn(&str) -> Vec<f32> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             model: "script".into(),
             dims,
@@ -391,7 +394,8 @@ pub async fn index_file(
 pub async fn index_pending(pool: &SqlitePool, embeddings: &Embeddings) -> anyhow::Result<usize> {
     let files: Vec<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT p.project_id, p.file_id FROM project_passages p \
-         WHERE NOT EXISTS ( \
+         JOIN project_files pf ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
+         WHERE pf.status = 'ready' AND NOT EXISTS ( \
            SELECT 1 FROM project_vectors v WHERE v.passage_rowid = p.rowid AND v.model = ?)",
     )
     .bind(embeddings.model())
@@ -538,6 +542,7 @@ async fn lexical_ids(pool: &SqlitePool, scope: &Scope, matching: &str) -> anyhow
          JOIN project_files pf ON pf.project_id = project_passages.project_id \
            AND pf.file_id = project_passages.file_id \
          WHERE project_passages MATCH ? AND project_passages.project_id = ? \
+           AND pf.status = 'ready' \
            AND (? IS NULL OR project_passages.file_id = ?) \
            AND (? IS NULL OR project_passages.page >= ?) \
            AND (? IS NULL OR project_passages.page <= ?) \
@@ -573,7 +578,8 @@ async fn vectors(
     let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
         "SELECT v.passage_rowid, v.embedding FROM project_vectors v \
          JOIN project_passages p ON p.rowid = v.passage_rowid \
-         WHERE v.project_id = ? AND v.model = ? \
+         JOIN project_files pf ON pf.project_id = v.project_id AND pf.file_id = v.file_id \
+         WHERE v.project_id = ? AND v.model = ? AND pf.status = 'ready' \
            AND (? IS NULL OR v.file_id = ?) \
            AND (? IS NULL OR p.page >= ?) \
            AND (? IS NULL OR p.page <= ?)",
