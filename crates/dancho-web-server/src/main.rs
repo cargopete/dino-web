@@ -18,6 +18,7 @@ mod projects;
 mod queue;
 mod reply_text;
 mod report;
+mod retrieve;
 mod search;
 mod tools;
 mod trace;
@@ -193,30 +194,17 @@ async fn main() -> anyhow::Result<()> {
             None
         }
     };
-    let engine = Engine::new(pool, tools, sessions)
-        .with_auth(config.auth.clone(), config.daily_limit)
-        .with_admins(config.admins.clone())
-        .with_model(config.model.clone())
-        .with_offer(offer)
-        .with_files(files)
-        .with_ghosts(ghosts, Some(ghost_files));
-    let engine = with_alerts(engine, &config);
-    let engine = with_painter(engine, &config);
-    let engine = with_voice(engine, &config);
-    let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
-    {
-        engine.with_extractor(extractor)
-    } else {
-        tracing::warn!("DANCHO_WEB_EXTRACT is not set: documents cannot be sent in");
-        engine
-    };
-    let engine = if let Some(docgen) = config.docgen.as_deref().and_then(docs::DocGen::parse) {
-        engine.with_docgen(docgen)
-    } else {
-        tracing::warn!("DANCHO_WEB_DOCGEN is not set: documents and slides are off");
-        engine
-    };
+    let engine = assemble(
+        &config,
+        pool,
+        tools,
+        sessions,
+        files,
+        (ghosts, ghost_files),
+        offer,
+    );
     tokio::spawn(sweep_ghosts(engine.clone()));
+    embed_pending(&engine);
     let app = api::router(engine.clone())
         .layer(tower::util::option_layer(cors))
         .layer(TraceLayer::new_for_http());
@@ -251,6 +239,69 @@ async fn main() -> anyhow::Result<()> {
         () = deadline => tracing::warn!("stopped with replies still running"),
     }
     Ok(())
+}
+
+fn assemble(
+    config: &Config,
+    pool: sqlx::SqlitePool,
+    tools: Tools,
+    sessions: Arc<dyn SessionFactory>,
+    files: images::Store,
+    ghosts: (sqlx::SqlitePool, images::Store),
+    offer: models::Offer,
+) -> Engine {
+    let (ghosts, ghost_files) = ghosts;
+    let engine = Engine::new(pool, tools, sessions)
+        .with_auth(config.auth.clone(), config.daily_limit)
+        .with_admins(config.admins.clone())
+        .with_model(config.model.clone())
+        .with_offer(offer)
+        .with_files(files)
+        .with_ghosts(ghosts, Some(ghost_files))
+        .with_embeddings(retrieve::Embeddings::from_config(
+            config.qwen_api_key.clone(),
+            &config.api_base,
+            &config.embed_model,
+            config.embed_dims,
+        ));
+    let engine = with_alerts(engine, config);
+    let engine = with_painter(engine, config);
+    let engine = with_voice(engine, config);
+    let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
+    {
+        engine.with_extractor(extractor)
+    } else {
+        tracing::warn!("DANCHO_WEB_EXTRACT is not set: documents cannot be sent in");
+        engine
+    };
+    if let Some(docgen) = config.docgen.as_deref().and_then(docs::DocGen::parse) {
+        engine.with_docgen(docgen)
+    } else {
+        tracing::warn!("DANCHO_WEB_DOCGEN is not set: documents and slides are off");
+        engine
+    }
+}
+
+/// Embeds passages that were stored before this model was in use. It does not
+/// block serving; a file added later is embedded before its upload returns.
+fn embed_pending(engine: &Engine) {
+    let Some(embeddings) = engine.embeddings.clone() else {
+        tracing::warn!("QWEN_API_KEY is not set: project search is keyword-only");
+        return;
+    };
+    tracing::info!(
+        model = embeddings.model(),
+        dims = embeddings.dims(),
+        "project search embeds passages and reranks with qwen3-rerank"
+    );
+    let pool = engine.pool.clone();
+    tokio::spawn(async move {
+        match retrieve::index_pending(&pool, &embeddings).await {
+            Ok(0) => {}
+            Ok(passages) => tracing::info!(passages, "embedded project passages"),
+            Err(error) => tracing::error!("embedding project passages: {error:#}"),
+        }
+    });
 }
 
 /// The outage alert, the Moonshot balance with its low-balance warning, and
