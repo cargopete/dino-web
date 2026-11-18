@@ -5,6 +5,7 @@ import { Feedback } from "./Feedback";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { SaveAsPdf } from "./SaveAsPdf";
+import { SaveAsWord } from "./SaveAsWord";
 import { Pictures, Sources } from "./Sources";
 import { Thinking } from "./Thinking";
 import { ToolRow } from "./ToolRow";
@@ -123,8 +124,9 @@ function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit
         <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
           {!ghost && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />}
           {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
-            <div className="mt-3">
+            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
               <SaveAsPdf turn={turn} article={article} />
+              {turn.parts.some((p) => p.kind === "text" && p.text.trim()) && <SaveAsWord turn={turn} />}
             </div>
           )}
         </div>

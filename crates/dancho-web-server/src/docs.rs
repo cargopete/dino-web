@@ -133,23 +133,23 @@ impl Extractor {
 pub fn filename(title: &str, media_type: &str) -> String {
     let stem: String = title
         .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '-' {
-                c
-            } else {
-                ' '
+        .fold(String::new(), |mut out, c| {
+            match c {
+                // Reserved in a name on Windows or macOS; a title's colon reads as a dash.
+                ':' => out.push_str(" - "),
+                '/' | '\\' | '*' | '?' | '"' | '<' | '>' | '|' => out.push(' '),
+                c if c.is_control() => out.push(' '),
+                c => out.push(c),
             }
+            out
         })
-        .collect::<String>()
         .split_whitespace()
+        .filter(|word| !word.chars().all(|c| c == '.'))
         .collect::<Vec<_>>()
         .join(" ");
     let stem: String = stem.chars().take(80).collect();
-    let stem = if stem.is_empty() {
-        "dancho".to_owned()
-    } else {
-        stem
-    };
+    let stem = stem.trim_matches(|c: char| c == '.' || c == '-' || c.is_whitespace());
+    let stem = if stem.is_empty() { "dancho" } else { stem };
     format!("{stem}.{}", extension(media_type))
 }
 
@@ -173,10 +173,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filenames_keep_cyrillic_and_drop_the_rest() {
+    fn filenames_keep_cyrillic_and_punctuation_and_drop_the_rest() {
         assert_eq!(
             filename("Писмо до общината: ремонт/улица", DOCX),
-            "Писмо до общината ремонт улица.docx"
+            "Писмо до общината - ремонт улица.docx"
+        );
+        assert_eq!(
+            filename(
+                "PRML Chapters 1–4: Detailed Study Guide (v2), Part I.",
+                DOCX
+            ),
+            "PRML Chapters 1–4 - Detailed Study Guide (v2), Part I.docx"
         );
         assert_eq!(filename("../../etc", PPTX), "etc.pptx");
         assert_eq!(filename("", DOCX), "dancho.docx");

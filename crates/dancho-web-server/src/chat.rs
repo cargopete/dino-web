@@ -3317,8 +3317,10 @@ fn document_definitions() -> [ToolDefinition; 2] {
         ToolDefinition {
             name: MAKE_DOCUMENT.into(),
             description: "Make a Word document (.docx) the user can download: a letter, CV, \
-                          plan, recipe card, report, essay. Write the whole content here, in \
-                          the user's language. Text may use **bold** and *italic*. When it is \
+                          form, plan or recipe card, made to be printed, sent or filled in. Not \
+                          for a report, study guide, essay or summary that is there to be read: \
+                          write that in full in the reply, which downloads as Word from under \
+                          it. Write the whole content here, in the user's language. Text may use **bold** and *italic*. When it is \
                           the person's own words, such as dictation written down, keep their \
                           voice: their contractions, idioms and turns of phrase stay, and only \
                           fillers, false starts and mistranscribed words go. One call holds \
@@ -3606,8 +3608,8 @@ fn project_rule(project: &crate::projects::Context) -> String {
                  parts that are far apart, call cover_project_file once: it reads every \
                  section and says which pages it covered. Do not walk a long file part by \
                  part with read_project_file and then present that slice as the whole. A \
-                 reply can be cut off at the model's length limit; a long document is written \
-                 in sections with make_document and add_to_document.",
+                 study guide or report from the files is written in full in the reply, not in a \
+                 Word document; a reply that reaches the length limit is carried on for you.",
                 listed.join(", ")
             );
         }
@@ -3766,7 +3768,11 @@ const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the pers
      than the ones you have already shown.";
 
 const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
-     If you find a mistake in a document, deck or spreadsheet you just made, make it \
+     A report, study guide, essay, summary or anything else written to be read goes in full \
+     in the reply, with Markdown headings, however long, even when it is asked for as a \
+     Word document: every reply has buttons under it that download it as Word or PDF, so \
+     say that in one line instead of making a file. A letter, CV or form to print, send or \
+     fill in is made with make_document. If you find a mistake in a document, deck or spreadsheet you just made, make it \
      again with the fix rather than describing the mistake. When new material arrives \
      for a document made earlier in this chat, offer to add it with add_to_document; for a \
      deck or a spreadsheet, read it back with read_document and make it again with the \
@@ -3948,6 +3954,15 @@ pub(crate) mod tests {
         ] {
             assert!(bg.contains(rule), "{rule}");
         }
+    }
+
+    #[test]
+    fn a_report_is_written_in_the_reply_not_only_in_a_file() {
+        let prompt = system_prompt(Lang::En, "kimi", (None, None), false, None);
+        assert!(prompt.contains("goes in full in the reply"));
+        assert!(prompt.contains("even when it is asked for as a Word document"));
+        let make = &document_definitions()[0].description;
+        assert!(make.contains("Not for a report, study guide, essay or summary"));
     }
 
     #[test]
