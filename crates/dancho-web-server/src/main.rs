@@ -8,6 +8,7 @@ mod config;
 mod db;
 mod diary;
 mod docs;
+mod embed;
 mod figures;
 mod images;
 mod lang;
@@ -146,13 +147,13 @@ impl Sessions {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,tower_http=info".into()),
         )
         .init();
-
     let config = Config::from_env()?;
     let pool = db::open(&config.database)
         .await
@@ -216,6 +217,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("DANCHO_WEB_DOCGEN is not set: documents and slides are off");
         engine
     };
+    let engine = with_index(engine, &config);
     tokio::spawn(sweep_ghosts(engine.clone()));
     let app = api::router(engine.clone())
         .layer(tower::util::option_layer(cors))
@@ -359,6 +361,20 @@ fn with_voice(engine: Engine, config: &Config) -> Engine {
         tracing::warn!("ELEVENLABS_API_KEY is not set: voice is the browser's own");
         engine
     }
+}
+
+fn with_index(engine: Engine, config: &Config) -> Engine {
+    let embedder = embed::Embedder::from_config(config);
+    if embedder.is_off() {
+        tracing::info!("project search is keyword only");
+        return engine;
+    }
+    tracing::info!(
+        model = embedder.model_id(),
+        "project search uses embeddings"
+    );
+    let pool = engine.pool.clone();
+    engine.with_index(projects::Index::spawn(pool, std::sync::Arc::new(embedder)))
 }
 
 fn with_painter(engine: Engine, config: &Config) -> Engine {

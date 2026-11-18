@@ -132,6 +132,8 @@ pub struct Engine {
     draining: Arc<AtomicBool>,
     alerter: Option<Arc<crate::alert::Alerter>>,
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
+    /// Embeddings for `search_project`. Absent means keyword search only.
+    pub index: Option<crate::projects::Index>,
 }
 
 #[derive(Clone)]
@@ -425,7 +427,14 @@ impl Engine {
             draining: Arc::default(),
             alerter: None,
             moonshot: None,
+            index: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_index(mut self, index: crate::projects::Index) -> Self {
+        self.index = Some(index);
+        self
     }
 
     #[must_use]
@@ -592,12 +601,21 @@ impl Engine {
         if project_search {
             tools.push(ToolDefinition {
                 name: crate::projects::SEARCH.into(),
-                description: "Search the files in this chat's project for passages about the \
-                              question. Passages are numbered for citation."
+                description: "Search the files in this chat's project. Matches the meaning of \
+                              the question, not only the same words, including when the question \
+                              is in a different language from the file. Pass the question as asked."
                     .into(),
                 input_schema: json!({
                     "type": "object",
-                    "properties": { "query": { "type": "string", "description": "Words the passage would contain." } },
+                    "properties": {
+                        "query": { "type": "string", "description": "The question, in any language." },
+                        "queries": {
+                            "type": "array",
+                            "description": "Up to two other wordings of the same question, such as a translation into the file's language.",
+                            "items": { "type": "string" },
+                            "maxItems": 2
+                        }
+                    },
                     "required": ["query"]
                 }),
             });
@@ -1615,8 +1633,9 @@ impl Engine {
         let Some(project) = project.filter(|_| !self.ghost) else {
             return tools::Raw::Failed("this chat is not in a project".into());
         };
-        let query = call.arguments["query"].as_str().unwrap_or_default();
-        match crate::projects::search(&self.pool, project, query).await {
+        let queries = crate::projects::queries_of(&call.arguments);
+        let embedder = self.index.as_ref().map(crate::projects::Index::embedder);
+        match crate::projects::search(&self.pool, embedder, project, &queries).await {
             Ok(found) => tools::Raw::Passages(
                 found
                     .into_iter()

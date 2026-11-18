@@ -345,8 +345,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
         }
         Raw::Passages(passages) if passages.is_empty() => Done {
             output: ToolOutput::success(
-                "Nothing in the project's files matched. Try other words, such as the ones the \
-                 file itself would use.",
+                "Nothing in the project's files matched. Try the question in other words.",
             ),
             summary: lang.passages(0),
             new_sources: Vec::new(),

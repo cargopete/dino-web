@@ -1,5 +1,6 @@
 //! Projects: chats that share instructions and files. See RFC-0005.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use axum::Json;
@@ -19,6 +20,7 @@ use crate::api::ApiError;
 use crate::auth::CurrentUser;
 use crate::chat::Engine;
 use crate::db;
+use crate::embed::Embedder;
 
 pub const SEARCH: &str = "search_project";
 pub const READ: &str = "read_project_file";
@@ -31,7 +33,22 @@ const MAX_PROJECT_CHARS: usize = 2_000_000;
 const MAX_INSTRUCTIONS_CHARS: usize = 4_000;
 const MAX_NAME_CHARS: usize = 80;
 const PASSAGE_CHARS: usize = 1_500;
-const MAX_PASSAGES: i64 = 6;
+/// How many passages a search returns. Keyword search used to stop at 6.
+const MAX_HITS: usize = 8;
+/// Keyword candidates mixed with the embedding scores. The scan of one
+/// project's vectors is the rest of the pool; a project holds at most about
+/// 1,300 passages, which is a dot product, not an index.
+const KEYWORD_POOL: i64 = 40;
+/// How many fused hits are sent to the reranker, when there is one.
+const RERANK_IN: usize = 20;
+/// Added to similarity for a lexical hit, divided by its rank (1 is best).
+/// Small on purpose: "the empire's fall festival" matches "why did the empire
+/// fall", and a larger bonus ranks that above the passage that says the
+/// realm disintegrated.
+const KEYWORD_BONUS: f32 = 0.05;
+/// Similarity stand-in for a keyword hit not embedded yet, so it still comes
+/// back while the background job catches up.
+const UNEMBEDDED: f32 = 0.35;
 
 type ApiResult<T> = Result<T, ApiError>;
 
@@ -314,6 +331,9 @@ async fn add_file(
     }
     store(&mut tx, &id, &body.file, &name, &text).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
+    if let Some(index) = &engine.index {
+        index.enqueue(&id, &body.file);
+    }
     Ok((
         StatusCode::CREATED,
         Json(ProjectFile {
@@ -551,6 +571,7 @@ fn parts(text: &str) -> Vec<String> {
 }
 
 /// A passage found in a project's files.
+#[derive(Debug)]
 pub struct Found {
     pub file_id: String,
     pub name: String,
@@ -565,25 +586,267 @@ pub struct Found {
 /// runs on past the cut.
 const CONTINUATION_CHARS: usize = 600;
 
-pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Result<Vec<Found>> {
-    let Some(matching) = match_query(query) else {
-        return Ok(Vec::new());
+/// The question the model asked, plus any other wordings, at most three.
+pub fn queries_of(arguments: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |raw: &str| {
+        let query = raw.trim();
+        if query.is_empty() || out.iter().any(|kept| kept == query) || out.len() >= 3 {
+            return;
+        }
+        out.push(query.to_owned());
     };
-    let rows: Vec<(i64, String, String, Option<i64>, String)> = sqlx::query_as(
-        "SELECT project_passages.rowid, project_passages.file_id, pf.name, project_passages.page, \
-         project_passages.text \
-         FROM project_passages JOIN project_files pf \
-           ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
+    if let Some(query) = arguments.get("query").and_then(serde_json::Value::as_str) {
+        push(query);
+    }
+    if let Some(list) = arguments
+        .get("queries")
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in list {
+            if let Some(query) = item.as_str() {
+                push(query);
+            }
+        }
+    }
+    out
+}
+
+pub async fn search(
+    pool: &SqlitePool,
+    embedder: Option<&Embedder>,
+    project: &str,
+    queries: &[String],
+) -> anyhow::Result<Vec<Found>> {
+    if queries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let embedder = embedder.filter(|embedder| !embedder.is_off());
+    let keyword = keyword_ranks(pool, project, queries).await?;
+    let cosine = match embedder {
+        Some(embedder) => passage_cosine(pool, embedder, project, queries).await?,
+        None => HashMap::new(),
+    };
+    let mut ids = fuse(&keyword, &cosine);
+    if let Some(embedder) = embedder
+        && embedder.can_rerank()
+        && ids.len() > 1
+        && let Some(query) = queries.first()
+    {
+        ids = rerank(pool, embedder, project, query, ids).await?;
+    }
+    ids.truncate(MAX_HITS);
+    with_continuation(pool, project, &ids).await
+}
+
+/// Keyword rank (1 is best) per passage. An AND of the terms comes first, so
+/// a passage that has every word outranks one that has a single common word;
+/// the OR list fills in anything the AND missed.
+async fn keyword_ranks(
+    pool: &SqlitePool,
+    project: &str,
+    queries: &[String],
+) -> anyhow::Result<HashMap<i64, usize>> {
+    let mut ranks: HashMap<i64, usize> = HashMap::new();
+    for query in queries {
+        let terms = terms(query);
+        if terms.is_empty() {
+            continue;
+        }
+        let lists = if terms.len() == 1 {
+            vec![terms[0].clone()]
+        } else {
+            vec![terms.join(" AND "), terms.join(" OR ")]
+        };
+        let mut merged = Vec::new();
+        for matching in lists {
+            for id in keyword_ids(pool, project, &matching).await? {
+                if !merged.contains(&id) {
+                    merged.push(id);
+                }
+            }
+        }
+        for (offset, id) in merged.into_iter().enumerate() {
+            let rank = offset + 1;
+            ranks
+                .entry(id)
+                .and_modify(|best| *best = (*best).min(rank))
+                .or_insert(rank);
+        }
+    }
+    Ok(ranks)
+}
+
+async fn keyword_ids(pool: &SqlitePool, project: &str, matching: &str) -> anyhow::Result<Vec<i64>> {
+    let ids = sqlx::query_scalar(
+        "SELECT project_passages.rowid FROM project_passages \
          WHERE project_passages MATCH ? AND project_passages.project_id = ? \
          ORDER BY rank LIMIT ?",
     )
     .bind(matching)
     .bind(project)
-    .bind(MAX_PASSAGES)
+    .bind(KEYWORD_POOL)
     .fetch_all(pool)
     .await?;
-    let mut found = Vec::with_capacity(rows.len());
-    for (number, file_id, name, page, mut text) in rows {
+    Ok(ids)
+}
+
+/// Best cosine of each embedded passage against any of the queries. A
+/// passage stored as several chunks contributes its closest chunk, so the
+/// sentence at the end of a long passage still counts.
+async fn passage_cosine(
+    pool: &SqlitePool,
+    embedder: &Embedder,
+    project: &str,
+    queries: &[String],
+) -> anyhow::Result<HashMap<i64, f32>> {
+    let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT passage_id, vector FROM project_passage_vectors \
+         WHERE project_id = ? AND model = ?",
+    )
+    .bind(project)
+    .bind(embedder.model_id())
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let vectors = match embedder.embed(queries).await {
+        Ok(vectors) if vectors.len() == queries.len() => vectors,
+        Ok(_) => {
+            tracing::warn!("project embedding returned an unexpected shape; keyword search only");
+            return Ok(HashMap::new());
+        }
+        Err(error) => {
+            tracing::warn!("project embedding failed, keyword search only: {error:#}");
+            return Ok(HashMap::new());
+        }
+    };
+    let mut best: HashMap<i64, f32> = HashMap::new();
+    for (id, blob) in rows {
+        let Some(passage) = decode_vector(&blob) else {
+            continue;
+        };
+        let mut score = f32::MIN;
+        for query in &vectors {
+            if query.len() == passage.len() {
+                score = score.max(dot(query, &passage));
+            }
+        }
+        if score.is_finite() {
+            best.entry(id)
+                .and_modify(|kept| *kept = kept.max(score))
+                .or_insert(score);
+        }
+    }
+    Ok(best)
+}
+
+/// Similarity, plus a small bonus for a lexical hit. With no vectors at all
+/// this is the keyword order, which is what search did before embeddings.
+fn fuse(keyword: &HashMap<i64, usize>, cosine: &HashMap<i64, f32>) -> Vec<i64> {
+    if cosine.is_empty() {
+        let mut ids: Vec<(i64, usize)> = keyword.iter().map(|(&id, &rank)| (id, rank)).collect();
+        ids.sort_by_key(|(_, rank)| *rank);
+        return ids.into_iter().map(|(id, _)| id).collect();
+    }
+    let mut ids: Vec<i64> = keyword.keys().copied().collect();
+    for id in cosine.keys() {
+        if !keyword.contains_key(id) {
+            ids.push(*id);
+        }
+    }
+    let mut scored: Vec<(i64, f32)> = ids
+        .into_iter()
+        .map(|id| {
+            let mut score = cosine.get(&id).copied().unwrap_or(UNEMBEDDED);
+            if let Some(rank) = keyword.get(&id) {
+                let rank = u16::try_from(*rank).unwrap_or(u16::MAX);
+                score += KEYWORD_BONUS / f32::from(rank);
+            }
+            (id, score)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    scored.into_iter().map(|(id, _)| id).collect()
+}
+
+async fn rerank(
+    pool: &SqlitePool,
+    embedder: &Embedder,
+    project: &str,
+    query: &str,
+    mut ids: Vec<i64>,
+) -> anyhow::Result<Vec<i64>> {
+    ids.truncate(RERANK_IN);
+    let loaded = load_passages(pool, project, &ids).await?;
+    let documents: Vec<String> = ids
+        .iter()
+        .filter_map(|id| loaded.get(id).map(|row| row.4.clone()))
+        .collect();
+    let Some(order) = embedder.rerank(query, &documents).await else {
+        return Ok(ids);
+    };
+    // `documents` skipped ids that had no row, so the rerank indices are not
+    // the same positions as `ids` when a row is missing. Rerank only when
+    // every candidate loaded.
+    if documents.len() != ids.len() {
+        return Ok(ids);
+    }
+    let mut ranked = Vec::with_capacity(ids.len());
+    for index in order {
+        if let Some(id) = ids.get(index).copied()
+            && !ranked.contains(&id)
+        {
+            ranked.push(id);
+        }
+    }
+    for id in ids {
+        if !ranked.contains(&id) {
+            ranked.push(id);
+        }
+    }
+    Ok(ranked)
+}
+
+type PassageRow = (i64, String, String, Option<i64>, String);
+
+async fn load_passages(
+    pool: &SqlitePool,
+    project: &str,
+    ids: &[i64],
+) -> anyhow::Result<HashMap<i64, PassageRow>> {
+    let mut loaded = HashMap::new();
+    for id in ids {
+        let row: Option<PassageRow> = sqlx::query_as(
+            "SELECT project_passages.rowid, project_passages.file_id, pf.name, \
+             project_passages.page, project_passages.text \
+             FROM project_passages JOIN project_files pf \
+               ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
+             WHERE project_passages.rowid = ? AND project_passages.project_id = ?",
+        )
+        .bind(id)
+        .bind(project)
+        .fetch_optional(pool)
+        .await?;
+        if let Some(row) = row {
+            loaded.insert(row.0, row);
+        }
+    }
+    Ok(loaded)
+}
+
+async fn with_continuation(
+    pool: &SqlitePool,
+    project: &str,
+    ids: &[i64],
+) -> anyhow::Result<Vec<Found>> {
+    let loaded = load_passages(pool, project, ids).await?;
+    let mut found = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Some((number, file_id, name, page, mut text)) = loaded.get(id).cloned() else {
+            continue;
+        };
         // Passages are written in order, so the next one has the next rowid.
         let next: Option<(String, Option<i64>)> = sqlx::query_as(
             "SELECT text, page FROM project_passages WHERE rowid = ? AND project_id = ? AND file_id = ?",
@@ -611,6 +874,23 @@ pub async fn search(pool: &SqlitePool, project: &str, query: &str) -> anyhow::Re
         });
     }
     Ok(found)
+}
+
+fn decode_vector(blob: &[u8]) -> Option<Vec<f32>> {
+    let (chunks, rest) = blob.as_chunks::<4>();
+    if blob.is_empty() || !rest.is_empty() {
+        return None;
+    }
+    Some(
+        chunks
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect(),
+    )
+}
+
+fn dot(left: &[f32], right: &[f32]) -> f32 {
+    left.iter().zip(right).map(|(a, b)| a * b).sum()
 }
 
 /// The first lines of `text`, up to about `limit` characters.
@@ -672,32 +952,280 @@ const STOPWORDS: &[&str] = &[
     "което",
 ];
 
-/// An FTS5 query any one of whose words may match. Longer words are matched
-/// by their stem, so Bulgarian endings (-а, -ът, -ите) do not hide a passage.
+/// An FTS5 query any one of whose words may match.
+#[cfg(test)]
 fn match_query(query: &str) -> Option<String> {
-    let mut terms: Vec<String> = Vec::new();
+    let terms = terms(query);
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+/// Quoted FTS terms. Cyrillic words of five letters or more are matched by a
+/// stem two letters short (at least four), so "договора" finds "договор".
+/// English is not cut that way: "contract" used to become `contra*`, which
+/// also matches "contrary". A trailing plural `-s` is still stripped, and
+/// the stem has to be a prefix of the word, which a Snowball stem is not.
+fn terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
     for word in query.split(|c: char| !c.is_alphanumeric()) {
         let word = word.to_lowercase();
-        let len = word.chars().count();
-        let number = word.chars().all(|c| c.is_ascii_digit());
-        if (len < 3 && !(number && len > 0)) || STOPWORDS.contains(&word.as_str()) {
+        let Some(term) = term(&word) else {
             continue;
-        }
-        let term = if len >= 5 && !number {
-            let stem: String = word.chars().take((len - 2).max(4)).collect();
-            format!("\"{stem}\"*")
-        } else if len == 4 || (number && len > 1) {
-            // "наем" for "наемът", "2025" for "2025г".
-            format!("\"{word}\"*")
-        } else {
-            format!("\"{word}\"")
         };
         if !terms.contains(&term) {
             terms.push(term);
         }
     }
     terms.truncate(16);
-    (!terms.is_empty()).then(|| terms.join(" OR "))
+    terms
+}
+
+fn term(word: &str) -> Option<String> {
+    let len = word.chars().count();
+    let number = !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
+    if (len < 3 && !number) || STOPWORDS.contains(&word) {
+        return None;
+    }
+    if number {
+        return Some(if len > 1 {
+            format!("\"{word}\"*")
+        } else {
+            format!("\"{word}\"")
+        });
+    }
+    if word.chars().any(is_cyrillic) {
+        return Some(if len >= 5 {
+            let stem: String = word.chars().take((len - 2).max(4)).collect();
+            format!("\"{stem}\"*")
+        } else if len == 4 {
+            format!("\"{word}\"*")
+        } else {
+            format!("\"{word}\"")
+        });
+    }
+    if len == 3 {
+        return Some(format!("\"{word}\""));
+    }
+    Some(format!("\"{}\"*", english_stem(word)))
+}
+
+fn is_cyrillic(c: char) -> bool {
+    ('\u{0400}'..='\u{04FF}').contains(&c)
+}
+
+/// Embeds passages that do not yet have a vector for the active model.
+/// One task: a full pass at startup, then each file as it is added.
+#[derive(Clone)]
+pub struct Index {
+    embedder: std::sync::Arc<Embedder>,
+    jobs: tokio::sync::mpsc::UnboundedSender<(String, String)>,
+}
+
+impl Index {
+    pub fn spawn(pool: SqlitePool, embedder: std::sync::Arc<Embedder>) -> Self {
+        let (jobs, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+        let worker = embedder.clone();
+        tokio::spawn(async move {
+            if let Err(error) = worker.warm().await {
+                tracing::error!("project embeddings did not load: {error:#}");
+            }
+            if let Err(error) = backfill(&pool, &worker).await {
+                tracing::error!("embedding stored project passages: {error:#}");
+            }
+            while let Some((project, file)) = rx.recv().await {
+                if let Err(error) = embed_file(&pool, &worker, &project, &file).await {
+                    tracing::warn!(project, file, "embedding a project file: {error:#}");
+                }
+            }
+        });
+        Self { embedder, jobs }
+    }
+
+    pub fn embedder(&self) -> &Embedder {
+        &self.embedder
+    }
+
+    pub fn enqueue(&self, project: &str, file: &str) {
+        let _ = self.jobs.send((project.to_owned(), file.to_owned()));
+    }
+}
+
+/// Embeds every passage that is missing a vector for this model, and drops
+/// vectors from a model that is no longer in use.
+pub async fn backfill(pool: &SqlitePool, embedder: &Embedder) -> anyhow::Result<usize> {
+    if embedder.is_off() {
+        return Ok(0);
+    }
+    sqlx::query("DELETE FROM project_passage_vectors WHERE model != ?")
+        .bind(embedder.model_id())
+        .execute(pool)
+        .await?;
+    embed_missing(pool, embedder, None).await
+}
+
+async fn embed_file(
+    pool: &SqlitePool,
+    embedder: &Embedder,
+    project: &str,
+    file: &str,
+) -> anyhow::Result<usize> {
+    embed_missing(pool, embedder, Some((project, file))).await
+}
+
+async fn embed_missing(
+    pool: &SqlitePool,
+    embedder: &Embedder,
+    only: Option<(&str, &str)>,
+) -> anyhow::Result<usize> {
+    let mut stored = 0;
+    loop {
+        let rows = next_passages(pool, embedder.model_id(), only).await?;
+        if rows.is_empty() {
+            break;
+        }
+        let wrote = write_vectors(pool, embedder, rows).await?;
+        // A passage that produced no vector would be selected again forever.
+        if wrote == 0 {
+            tracing::warn!("embedding produced no vectors; leaving the rest for the next start");
+            break;
+        }
+        stored += wrote;
+    }
+    if stored > 0 {
+        tracing::info!(
+            stored,
+            model = embedder.model_id(),
+            "embedded project passages"
+        );
+    }
+    Ok(stored)
+}
+
+async fn next_passages(
+    pool: &SqlitePool,
+    model: &str,
+    only: Option<(&str, &str)>,
+) -> anyhow::Result<Vec<(i64, String, String, String)>> {
+    let (wanted, project, file) = match only {
+        Some((project, file)) => (Some(project), project, file),
+        None => (None, "", ""),
+    };
+    let rows = sqlx::query_as(
+        "SELECT p.rowid, p.project_id, p.file_id, p.text FROM project_passages p \
+         WHERE NOT EXISTS (SELECT 1 FROM project_passage_vectors v \
+           WHERE v.passage_id = p.rowid AND v.model = ?) \
+         AND (? IS NULL OR (p.project_id = ? AND p.file_id = ?)) \
+         LIMIT 8",
+    )
+    .bind(model)
+    .bind(wanted)
+    .bind(project)
+    .bind(file)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+async fn write_vectors(
+    pool: &SqlitePool,
+    embedder: &Embedder,
+    rows: Vec<(i64, String, String, String)>,
+) -> anyhow::Result<usize> {
+    let pieces: Vec<(i64, String, String, Vec<String>)> = rows
+        .into_iter()
+        .map(|(id, project, file, text)| {
+            let chunks = crate::embed::chunks(&text, embedder.chunk_chars());
+            (id, project, file, chunks)
+        })
+        .filter(|(_, _, _, chunks)| !chunks.is_empty())
+        .collect();
+    let flat: Vec<String> = pieces
+        .iter()
+        .flat_map(|(_, _, _, chunks)| chunks.iter().cloned())
+        .collect();
+    let vectors = embedder.embed(&flat).await?;
+    if vectors.len() != flat.len() {
+        anyhow::bail!(
+            "embedding returned {} vectors for {} chunks",
+            vectors.len(),
+            flat.len()
+        );
+    }
+    let mut tx = pool.begin().await?;
+    let mut cursor = 0;
+    let mut written = 0;
+    for (id, project, file, chunks) in &pieces {
+        let still: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM project_passages WHERE rowid = ? AND project_id = ? AND file_id = ?",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(file)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let batch = &vectors[cursor..cursor + chunks.len()];
+        cursor += chunks.len();
+        if still.is_none() {
+            continue;
+        }
+        sqlx::query("DELETE FROM project_passage_vectors WHERE passage_id = ? AND model = ?")
+            .bind(id)
+            .bind(embedder.model_id())
+            .execute(&mut *tx)
+            .await?;
+        let mut stored = 0;
+        for (chunk, vector) in batch.iter().enumerate() {
+            if vector.iter().all(|value| *value == 0.0) {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO project_passage_vectors \
+                 (passage_id, chunk, project_id, file_id, model, vector) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(i64::try_from(chunk).unwrap_or(i64::MAX))
+            .bind(project)
+            .bind(file)
+            .bind(embedder.model_id())
+            .bind(encode_vector(vector))
+            .execute(&mut *tx)
+            .await?;
+            stored += 1;
+        }
+        if stored > 0 {
+            written += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(written)
+}
+
+fn encode_vector(vector: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(vector.len() * 4);
+    for value in vector {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+const ENGLISH_ES: &[&str] = &["xes", "ches", "shes", "sses", "zes"];
+
+fn english_stem(word: &str) -> String {
+    if let Some(rest) = word.strip_suffix("ies").filter(|rest| rest.len() >= 3) {
+        return format!("{rest}y");
+    }
+    if ENGLISH_ES.iter().any(|suffix| word.ends_with(suffix))
+        && let Some(rest) = word.strip_suffix("es").filter(|rest| rest.len() >= 3)
+    {
+        return rest.to_owned();
+    }
+    if let Some(rest) = word
+        .strip_suffix('s')
+        .filter(|rest| rest.len() >= 4 && !word.ends_with("ss"))
+    {
+        return rest.to_owned();
+    }
+    word.to_owned()
 }
 
 /// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, each
@@ -803,7 +1331,13 @@ mod tests {
         );
         assert_eq!(
             match_query("\"; DROP TABLE x --"),
-            Some("\"drop\"* OR \"tabl\"*".into())
+            Some("\"drop\"* OR \"table\"*".into())
+        );
+        // A two-letter cut turned "contract" into `contra*`, which also matches
+        // "contrary". English keeps the word, minus a trailing plural.
+        assert_eq!(
+            match_query("the contract and the contrary").as_deref(),
+            Some("\"contract\"* OR \"contrary\"*")
         );
         assert_eq!(match_query("а и в"), None);
     }
@@ -861,5 +1395,172 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(passages(&lines).len() > 1);
+    }
+
+    #[test]
+    fn a_search_takes_the_question_and_two_other_wordings() {
+        let args = serde_json::json!({
+            "query": " защо ",
+            "queries": ["why", "защо", "third", "fourth"]
+        });
+        assert_eq!(queries_of(&args), ["защо", "why", "third"]);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn hybrid_search_finds_a_paraphrase_and_a_translation() {
+        let filler =
+            "The committee discussed the calendar, the budget lines, and the seating chart. ";
+        let key = "The western realm disintegrated after decades of economic decline, military \
+                   collapse, and migrating peoples crossing the frontier.";
+        let mut long = String::new();
+        while long.chars().count() + key.chars().count() < 1400 {
+            long.push_str(filler);
+        }
+        long.push_str(key);
+        let text = format!(
+            "[page 1]\n{long}\n\n\
+             [page 2]\nThe empire's fall festival is held every October in the capital, with parades and apples.\n\n\
+             [page 3]\nНаемателят плаща депозит от 1000 евро при подписване на договора.\n\n\
+             [page 4]\nWhisk the eggs gently and fold them into the flour before the oven is hot.\n\n\
+             [page 5]\nPhotosynthesis converts sunlight into chemical energy inside the chloroplast of the leaf.\n\n\
+             [page 6]\nThe derivative of a constant is zero, and the slope of a line is constant.\n\n\
+             [page 7]\nThe contrary contrast between the two paintings is a matter of color, not of subject.\n"
+        );
+        let pool = db::open(&temp_sqlite()).await.unwrap();
+        let project = db::new_id();
+        let file = db::new_id();
+        sqlx::query("INSERT INTO projects (id, user_id, name) VALUES (?, ?, 'Books')")
+            .bind(&project)
+            .bind(db::LOCAL_USER)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO files (id, user_id, kind, media_type, bytes) VALUES (?, ?, 'upload', 'text/plain', 1)",
+        )
+        .bind(&file)
+        .bind(db::LOCAL_USER)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        store(&mut conn, &project, &file, "book.txt", &text)
+            .await
+            .unwrap();
+        drop(conn);
+
+        let bulgarian = "Защо се разпадна империята?".to_owned();
+        let paraphrase = "Why did the empire fall apart?".to_owned();
+        // Page 1 is the realm and page 2 the festival that shares the query's
+        // words. A hit also quotes the next page, so rank is by page number.
+        let at = |found: &[Found], page: i64| found.iter().position(|hit| hit.page == Some(page));
+
+        let keyword = search(&pool, None, &project, std::slice::from_ref(&bulgarian))
+            .await
+            .unwrap();
+        assert!(
+            at(&keyword, 1).is_none(),
+            "keyword search matched a translation: {keyword:?}"
+        );
+        let keyword = search(&pool, None, &project, std::slice::from_ref(&paraphrase))
+            .await
+            .unwrap();
+        assert!(
+            at(&keyword, 1).is_none(),
+            "keyword search matched a paraphrase: {keyword:?}"
+        );
+        assert!(
+            at(&keyword, 2).is_some(),
+            "keyword search missed the words it does share: {keyword:?}"
+        );
+
+        let embedder = Embedder::local(embed_cache());
+        let stored = backfill(&pool, &embedder).await.unwrap();
+        assert!(stored >= 1, "nothing was embedded");
+        let chunks: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM project_passage_vectors \
+             WHERE passage_id = (SELECT rowid FROM project_passages WHERE text LIKE '%disintegrated%' LIMIT 1)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            chunks > 1,
+            "the answer sits past the model's window, so the passage needs more than one vector, got {chunks}"
+        );
+
+        let found = search(&pool, Some(&embedder), &project, &[bulgarian])
+            .await
+            .unwrap();
+        let realm = at(&found, 1).expect("bulgarian question missed the passage");
+        assert!(realm < 5, "not in the top 5: {found:?}");
+        if let Some(festival) = at(&found, 2) {
+            assert!(
+                realm < festival,
+                "the festival outranked the realm: {found:?}"
+            );
+        }
+
+        let found = search(&pool, Some(&embedder), &project, &[paraphrase])
+            .await
+            .unwrap();
+        let realm = at(&found, 1).expect("paraphrase missed the passage");
+        assert!(realm < 5, "not in the top 5: {found:?}");
+        if let Some(festival) = at(&found, 2) {
+            assert!(
+                realm < festival,
+                "the festival outranked the realm: {found:?}"
+            );
+        }
+
+        let found = search(&pool, Some(&embedder), &project, &["chloroplast".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            found.first().and_then(|hit| hit.page),
+            Some(5),
+            "an exact word was not first: {found:?}"
+        );
+        let found = search(&pool, Some(&embedder), &project, &["депозит".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            found.first().and_then(|hit| hit.page),
+            Some(3),
+            "a bulgarian keyword was not first: {found:?}"
+        );
+
+        sqlx::query("DELETE FROM project_files WHERE project_id = ? AND file_id = ?")
+            .bind(&project)
+            .bind(&file)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM project_passage_vectors WHERE project_id = ?")
+                .bind(&project)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0, "deleting the file left its vectors behind");
+    }
+
+    fn temp_sqlite() -> String {
+        std::env::temp_dir()
+            .join(format!("dancho-embed-{}.sqlite", db::new_id()))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn embed_cache() -> std::path::PathBuf {
+        std::env::var_os("DANCHO_EMBED_CACHE").map_or_else(
+            || {
+                std::env::var_os("HOME")
+                    .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+                    .join(".cache/dancho-embed")
+            },
+            std::path::PathBuf::from,
+        )
     }
 }

@@ -56,6 +56,23 @@ pub struct Config {
     pub daily_images: u32,
     /// The Sofia timetable database `deploy/transit.py` builds.
     pub transit: Option<String>,
+    /// How project passages are embedded. `Auto` uses Qwen when its key is set.
+    pub embed: EmbedMode,
+    /// `qwen3-rerank` on the fused hits. Ignored when embeddings are local or off.
+    pub rerank: bool,
+}
+
+/// Which model embeds a project's passages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EmbedMode {
+    /// Qwen when `QWEN_API_KEY` is set, otherwise the local model.
+    Auto,
+    /// `DashScope` `text-embedding-v4` on the chat API's key and base URL.
+    Qwen,
+    /// A multilingual `MiniLM` on CPU, cached under the data directory.
+    Local,
+    /// Keyword search only.
+    Off,
 }
 
 impl Config {
@@ -73,6 +90,11 @@ impl Config {
         std::path::Path::new(&self.database)
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
+    }
+
+    /// Where the local embedding model is downloaded, beside the database.
+    pub fn embed_cache(&self) -> std::path::PathBuf {
+        self.data_dir().join("embed-models")
     }
 }
 
@@ -182,7 +204,19 @@ impl Config {
             transit: non_empty("DANCHO_WEB_TRANSIT"),
             public_url: non_empty("DANCHO_WEB_PUBLIC_URL")
                 .map(|u| u.trim_end_matches('/').to_owned()),
+            embed: embed_mode()?,
+            rerank: !matches!(non_empty("DANCHO_RERANK").as_deref(), Some("0" | "off")),
         })
+    }
+}
+
+fn embed_mode() -> Result<EmbedMode> {
+    match non_empty("DANCHO_EMBED").as_deref() {
+        None | Some("auto") => Ok(EmbedMode::Auto),
+        Some("local") => Ok(EmbedMode::Local),
+        Some("qwen") => Ok(EmbedMode::Qwen),
+        Some("off") => Ok(EmbedMode::Off),
+        Some(other) => bail!("DANCHO_EMBED={other} is not auto, local, qwen, or off"),
     }
 }
 
