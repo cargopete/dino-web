@@ -62,6 +62,9 @@ const MAX_PROJECT_READS: usize = 8;
 /// After this long, a reply searches and reads no more and answers with what it
 /// has. Kimi otherwise kept researching for up to three and a half minutes.
 const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
+/// Extra generations after a reply hits its output limit, stitched into the
+/// same answer. Past this the reply is stored as cut off, not as finished.
+const MAX_AUTO_CONTINUATIONS: usize = 3;
 /// How long a model with a backup may leave the question unanswered before the
 /// backup is asked. Moonshot held an overloaded request a minute, five times.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -153,6 +156,7 @@ impl Drop for Busy {
 }
 
 /// The reply as it is written: its text, sources, files and trace.
+#[allow(clippy::struct_excessive_bools)]
 struct Draft {
     user: String,
     chat: String,
@@ -185,6 +189,12 @@ struct Draft {
     written: usize,
     /// Percentages a made file holds that nothing read did, as flagged.
     unchecked: Vec<String>,
+    /// The reply model, so a coverage pass can tell its own tokens apart.
+    model: String,
+    /// This run appends to a reply that was already stored cut off.
+    resume: bool,
+    /// A whole file was already read section by section in this reply.
+    covered: bool,
     recorder: Recorder,
 }
 
@@ -263,6 +273,15 @@ pub struct Ask {
     pub sensitive: bool,
     /// Said aloud in a call, and the answer will be spoken.
     pub call: bool,
+}
+
+/// Continuing a reply that was cut off at the output limit.
+pub struct Resume {
+    pub user: String,
+    pub chat: db::Chat,
+    pub message: Message,
+    pub lang: Lang,
+    pub model: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -370,6 +389,8 @@ enum Ending {
     /// string is the reason recorded in the trace.
     Refused(String),
     Failed(String),
+    /// Text was written, then the model hit its output limit. Not finished.
+    Truncated,
 }
 
 impl Ending {
@@ -379,6 +400,132 @@ impl Ending {
             _ => "",
         }
     }
+}
+
+struct CoverJob {
+    project: String,
+    name: String,
+    task: String,
+}
+
+/// A whole-file read, when the question asks for one and the file is longer
+/// than a single part. Decided before any model call so the await owns its data.
+fn cover_job(
+    project: Option<&crate::projects::Context>,
+    question: &str,
+    project_id: Option<String>,
+) -> Option<CoverJob> {
+    let project_id = project_id?;
+    let project = project
+        .filter(|project| project.searchable() && crate::cover::wants_whole_document(question))?;
+    let (name, chars) = crate::cover::pick_file(&project.files, question)?;
+    if *chars <= i64::try_from(crate::projects::PART_CHARS).unwrap_or(i64::MAX) {
+        return None;
+    }
+    Some(CoverJob {
+        project: project_id,
+        name: name.clone(),
+        task: question.chars().take(800).collect(),
+    })
+}
+
+struct Coverage {
+    name: String,
+    report: String,
+    summary: String,
+    usage: dancho_protocol::TokenUsage,
+    map_model: String,
+}
+
+const COVER_PROMPT: &str = "You take notes on one section of a long document for someone who will \
+     not see the section itself. In at most 160 words, write what this section says that matters \
+     for the task, including its claims, figures, names and terms. If it barely relates, still say \
+     in two sentences what it is about, so nothing is skipped. No preamble.";
+
+fn cut_off(draft: &mut Draft, continuations: usize) -> Ending {
+    draft.recorder.note(format!(
+        "cut off at the output limit after {continuations} automatic continuation{}",
+        if continuations == 1 { "" } else { "s" }
+    ));
+    Ending::Truncated
+}
+
+fn continue_prompt(so_far: &str) -> String {
+    let tail: String = so_far
+        .chars()
+        .rev()
+        .take(400)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!(
+        "The reply was cut off at the length limit. Continue from the very next word, \
+         in the same language and voice. Do not repeat the reply, do not summarise it, \
+         and do not add a heading or a preface. The reply ends with:\n\n{tail}"
+    )
+}
+
+fn prepend_note(input: TurnInput, note: &str) -> TurnInput {
+    match input {
+        TurnInput::User { content } => TurnInput::User {
+            content: format!("{note}\n\n[The person's question:]\n{content}"),
+        },
+        TurnInput::UserWithImages { content, images } => TurnInput::UserWithImages {
+            content: format!("{note}\n\n[The person's question:]\n{content}"),
+            images,
+        },
+        TurnInput::ToolResults {
+            results,
+            note: aside,
+        } => TurnInput::ToolResults {
+            results,
+            note: aside,
+        },
+    }
+}
+
+async fn map_section(
+    mut session: Box<dyn ModelSession>,
+    task: String,
+    section: crate::cover::Section,
+) -> Result<(String, dancho_protocol::TokenUsage), String> {
+    let title = if section.title.is_empty() {
+        "untitled"
+    } else {
+        section.title.as_str()
+    };
+    let ask = format!(
+        "Task: {task}\n\nSection: {title}\n        Pages: {}\n\n{}",
+        crate::cover::pages_of(&section),
+        section.text
+    );
+    let mut stream = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        session.next(TurnInput::User { content: ask }),
+    )
+    .await
+    .map_err(|_| "the section took too long".to_owned())?
+    .map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    let mut usage = dancho_protocol::TokenUsage::default();
+    while let Some(event) = stream.next().await {
+        match event.map_err(|e| e.to_string())? {
+            ModelEvent::TextDelta { text } => out.push_str(&text),
+            ModelEvent::Usage { usage: part } => {
+                usage.input_tokens += part.input_tokens;
+                usage.cached_input_tokens += part.cached_input_tokens;
+                usage.output_tokens += part.output_tokens;
+                usage.reasoning_tokens += part.reasoning_tokens;
+            }
+            _ => {}
+        }
+    }
+    let out = out.trim();
+    if out.is_empty() {
+        return Err("the section note came back empty".into());
+    }
+    Ok((out.chars().take(1_200).collect(), usage))
 }
 
 fn allowance_spent(lang: Lang) -> &'static str {
@@ -603,10 +750,12 @@ impl Engine {
             });
             tools.push(ToolDefinition {
                 name: crate::projects::READ.into(),
-                description: "Read one of this project's files in order, a part of about 12,000 \
-                              characters at a time, for work over the file itself: a summary, an \
-                              essay, a presentation, a comparison, notes. Give a part number, or a \
-                              page to read the part that holds it."
+                description: "Read one part of about 12,000 characters of a project file, or the \
+                              part that holds a page. Use it for a passage, a page, or a short \
+                              stretch. For a summary, a study guide, or anything that must cover \
+                              the whole file or every chapter, call cover_project_file once \
+                              instead: this reply can read only a few parts, and a summary of \
+                              those would look complete while missing the rest."
                     .into(),
                 input_schema: json!({
                     "type": "object",
@@ -614,6 +763,23 @@ impl Engine {
                         "name": { "type": "string", "description": "The file's name." },
                         "part": { "type": "integer", "minimum": 1 },
                         "page": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["name"]
+                }),
+            });
+            tools.push(ToolDefinition {
+                name: crate::projects::COVER.into(),
+                description: "Read an entire project file by section and return a note on every \
+                              one, with page ranges. Call it once when the person wants the whole \
+                              file: a summary of a book, a study guide for every chapter, or a \
+                              comparison that needs chapters far apart. One call covers the file. \
+                              Do not walk it with read_project_file."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The file's name." },
+                        "task": { "type": "string", "description": "What the notes should keep, in the person's words." }
                     },
                     "required": ["name"]
                 }),
@@ -698,6 +864,21 @@ impl Engine {
         }
     }
 
+    /// Appends to a reply that stopped at the output limit. No new question is stored.
+    pub async fn resume(self, job: Resume, tx: mpsc::Sender<Event>, _busy: Busy) {
+        let chat = job.chat.id.clone();
+        if let Err(error) = self.resume_inner(&job, &tx).await {
+            tracing::error!(chat = %chat, "continue failed: {error:#}");
+            let _ = tx
+                .send(Event::Error {
+                    message: "the reply could not be continued".into(),
+                    code: None,
+                })
+                .await;
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
     async fn reply_inner(&self, ask: &Ask, tx: &mpsc::Sender<Event>) -> anyhow::Result<()> {
         let Ask {
             user,
@@ -759,6 +940,7 @@ impl Engine {
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
+        let truncated = matches!(ending, Ending::Truncated);
         if finished {
             self.own_up(&mut text, &made, unchecked, lang, &mut recorder)
                 .await;
@@ -769,6 +951,7 @@ impl Engine {
         let trace = match &ending {
             Ending::Finished => recorder.finish(TraceEnding::Finished, None),
             Ending::Cancelled => recorder.finish(TraceEnding::Stopped, None),
+            Ending::Truncated => recorder.finish(TraceEnding::Truncated, None),
             Ending::Refused(message) | Ending::Failed(message) => {
                 recorder.finish(TraceEnding::Failed, Some(message.clone()))
             }
@@ -779,9 +962,13 @@ impl Engine {
             || !drawn.is_empty()
             || matches!(ending, Ending::Finished | Ending::Refused(_))
         {
-            let reply = self
+            let mut reply = self
                 .store_reply(&chat.id, (&text, &sources, suggestions), model, drawn, made)
                 .await?;
+            if truncated {
+                db::set_truncated(&self.pool, &reply.id, true).await?;
+                reply.truncated = true;
+            }
             if let (Ending::Finished, Some(session)) = (&ending, session.as_mut()) {
                 self.save_history(session.as_mut(), &chat.id, &reply.id)
                     .await?;
@@ -799,6 +986,190 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn resume_inner(&self, job: &Resume, tx: &mpsc::Sender<Event>) -> anyhow::Result<()> {
+        let prior = job.message.content.clone();
+        let asked = {
+            let chat_id = job.chat.id.clone();
+            db::last_user_text(&self.pool, &chat_id).await?
+        };
+        let mut draft = Draft {
+            user: job.user.clone(),
+            chat: job.chat.id.clone(),
+            project: job.chat.project_id.clone(),
+            asked,
+            text: prior.clone(),
+            sources: job.message.sources.clone(),
+            files: job.message.files.clone(),
+            images: job.message.images.clone(),
+            searches: 0,
+            fetches: 0,
+            given_fetches: 0,
+            fares: 0,
+            forecasts: 0,
+            headlines: 0,
+            project_searches: 0,
+            project_reads: 0,
+            returned: 0,
+            deadline: Instant::now() + self.research_budget,
+            timed_out: false,
+            files_given: false,
+            figures_checked: false,
+            written: 0,
+            unchecked: Vec::new(),
+            model: job.model.clone(),
+            resume: true,
+            covered: false,
+            recorder: Recorder::start(&job.model),
+        };
+        let memory = self.memory(&job.user).await?;
+        let account = match &memory {
+            Some(_) => db::account_name(&self.accounts, &job.user).await?,
+            None => None,
+        };
+        let project = match &job.chat.project_id {
+            Some(id) if !self.ghost => crate::projects::context(&self.pool, id).await?,
+            _ => None,
+        };
+        let mut prompt = system_prompt(
+            job.lang,
+            &job.model,
+            (account.as_deref(), memory.as_deref()),
+            false,
+            project.as_ref(),
+        );
+        prompt.push_str(if self.painter.is_some() && self.files.is_some() {
+            DRAWING_RULE
+        } else {
+            NO_DRAWING_RULE
+        });
+        if !self.ghost {
+            let family = db::family_note(&self.accounts).await?;
+            if !family.trim().is_empty() {
+                prompt.push_str(&family_rule(family.trim()));
+            }
+        }
+        let search = project
+            .as_ref()
+            .is_some_and(crate::projects::Context::searchable);
+        let tools = self.definitions(search);
+        let mut session = match self.sessions.create(&job.model, prompt, tools) {
+            Ok(session) => session,
+            Err(error) => {
+                let _ = tx
+                    .send(Event::Error {
+                        message: error.to_string(),
+                        code: None,
+                    })
+                    .await;
+                return Ok(());
+            }
+        };
+        // The cut-off reply is already stored, so it belongs in the history.
+        self.restore(session.as_mut(), &job.chat.id, "continue")
+            .await?;
+        let ending = self
+            .run_turns(
+                session.as_mut(),
+                TurnInput::User {
+                    content: continue_prompt(&prior),
+                },
+                job.lang,
+                None,
+                tx,
+                &mut draft,
+            )
+            .await;
+        let finished = matches!(ending, Ending::Finished);
+        let mark = prior.len().min(draft.text.len());
+        let added = draft.text[mark..].to_owned();
+        let (added, suggestions, _) = self
+            .finish_text(
+                &added,
+                &draft.sources,
+                job.lang,
+                &job.model,
+                finished,
+                &mut draft.recorder,
+            )
+            .await;
+        let text = format!("{}{added}", &draft.text[..mark]);
+        let (trace_ending, error) = match &ending {
+            Ending::Finished => (TraceEnding::Finished, None),
+            Ending::Cancelled => (TraceEnding::Stopped, None),
+            Ending::Truncated => (TraceEnding::Truncated, None),
+            Ending::Failed(message) | Ending::Refused(message) => {
+                (TraceEnding::Failed, Some(message.clone()))
+            }
+        };
+        let trace = draft.recorder.finish(trace_ending, error);
+        let still_cut = !matches!(ending, Ending::Finished);
+        db::set_reply(
+            &self.pool,
+            &job.message.id,
+            &text,
+            &draft.sources,
+            &suggestions,
+            still_cut,
+        )
+        .await?;
+        self.merge_trace(&job.message.id, &trace).await?;
+        if finished {
+            self.save_history(session.as_mut(), &job.chat.id, &job.message.id)
+                .await?;
+        }
+        let mut reply = job.message.clone();
+        reply.content = text;
+        reply.truncated = still_cut;
+        reply.sources = draft.sources;
+        reply.suggestions = suggestions;
+        if let Ending::Failed(message) = &ending {
+            let _ = tx
+                .send(Event::Error {
+                    message: message.clone(),
+                    code: None,
+                })
+                .await;
+        }
+        let _ = tx.send(Event::Done(reply)).await;
+        Ok(())
+    }
+
+    /// Adds a continuation's trace onto the reply's existing one.
+    async fn merge_trace(
+        &self,
+        assistant: &str,
+        extra: &crate::trace::Trace,
+    ) -> anyhow::Result<()> {
+        if self.ghost {
+            return Ok(());
+        }
+        let Some((id, saved)) = db::trace_for_reply(&self.pool, assistant).await? else {
+            return Ok(());
+        };
+        let mut previous: crate::trace::Trace = match serde_json::from_str(&saved) {
+            Ok(trace) => trace,
+            Err(error) => {
+                tracing::warn!(assistant, "continuation trace was not merged: {error}");
+                return Ok(());
+            }
+        };
+        previous.ending = extra.ending;
+        previous.duration_ms = previous.duration_ms.saturating_add(extra.duration_ms);
+        previous.usage.input_tokens += extra.usage.input_tokens;
+        previous.usage.cached_input_tokens += extra.usage.cached_input_tokens;
+        previous.usage.output_tokens += extra.usage.output_tokens;
+        previous.usage.reasoning_tokens += extra.usage.reasoning_tokens;
+        previous.notes.extend(extra.notes.clone());
+        previous.tools.extend(extra.tools.clone());
+        previous.starts_ms.extend(extra.starts_ms.clone());
+        if extra.error.is_some() {
+            previous.error.clone_from(&extra.error);
+        }
+        previous.cost = crate::prices::cost(&previous.model, &previous.usage);
+        db::update_trace(&self.pool, id, &previous).await
     }
 
     /// Whether every model in the chain refused for want of money or quota,
@@ -827,6 +1198,7 @@ impl Engine {
 
     /// One model's go at the reply. A session that cannot be made is a failed
     /// attempt with nothing shown, so the caller may try another model.
+    #[allow(clippy::too_many_lines)]
     async fn attempt(
         &self,
         ask: &Ask,
@@ -858,6 +1230,9 @@ impl Engine {
             figures_checked: false,
             written: 0,
             unchecked: Vec::new(),
+            model: model.to_owned(),
+            resume: false,
+            covered: false,
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -911,7 +1286,29 @@ impl Engine {
             }
         };
         self.restore(session.as_mut(), &ask.chat.id, asked).await?;
-        let input = model_input(&ask.content, &ask.images, &ask.documents, &ask.texts);
+        let mut input = model_input(&ask.content, &ask.images, &ask.documents, &ask.texts);
+        if let Some(job) = cover_job(project.as_ref(), &ask.content, ask.chat.project_id.clone()) {
+            let model = draft.model.clone();
+            let progress = tx.clone();
+            let started = Instant::now();
+            if let Some(coverage) = self.run_cover(job, model, progress).await {
+                let summary = coverage.summary.clone();
+                let report = coverage.report.clone();
+                Self::account_coverage(&mut draft, &coverage);
+                draft.recorder.tool(ToolTrace {
+                    id: "cover".into(),
+                    name: crate::projects::COVER.into(),
+                    input: json!({ "name": coverage.name, "task": &ask.content }),
+                    ok: true,
+                    summary,
+                    output: report.clone(),
+                    duration_ms: crate::trace::millis(started.elapsed()),
+                });
+                input = prepend_note(input, &report);
+            } else {
+                draft.recorder.note("could not cover the file");
+            }
+        }
         let wait = crate::models::backup(model, self.offer).map(|_| self.answer_wait);
         let ending = self
             .run_turns(session.as_mut(), input, ask.lang, wait, tx, &mut draft)
@@ -1188,11 +1585,19 @@ impl Engine {
         // What the model says before it searches is its plan, not the answer, so it
         // is shown while it works but not kept, unless the answer turns out empty.
         let mut narration = String::new();
-        for round in 0..=MAX_TOOL_ROUNDS {
+        let mut round = 0usize;
+        let mut continuations = 0usize;
+        // A resumed reply already holds its text; the next generation is a continuation.
+        let mut stitch_from = draft.resume.then_some(draft.text.len());
+        let mut first_request = true;
+        loop {
+            let continuing = stitch_from.is_some();
             let mut asked_at = Some(Instant::now());
-            // Only the first round: after it there is a reply the backup cannot take up.
+            // Only the first request: after it there is a reply the backup cannot take up.
+            let opening = first_request;
+            first_request = false;
             let patience = async {
-                match wait.filter(|_| round == 0) {
+                match wait.filter(|_| opening) {
                     Some(wait) => {
                         tokio::time::sleep(wait).await;
                         wait
@@ -1217,7 +1622,8 @@ impl Engine {
             let mut stop = None;
             let round_start = draft.text.len();
             // Text from before a tool call and the answer after it are separate paragraphs.
-            let mut needs_break = !draft.text.is_empty();
+            // A continuation carries on the same paragraph instead of opening a new one.
+            let mut needs_break = !draft.text.is_empty() && !continuing;
             loop {
                 let event = tokio::select! {
                     event = stream.next() => event,
@@ -1276,10 +1682,22 @@ impl Engine {
                     return Ending::Cancelled;
                 }
             }
-            for id in announced {
-                if !calls.iter().any(|call| call.id == id) {
+            if let Some(mark) = stitch_from.take() {
+                let added = draft.text[mark..].to_owned();
+                let kept = crate::cover::drop_overlap(&draft.text[..mark], &added);
+                if kept.len() != added.len() {
+                    draft.text.truncate(mark);
+                    draft.text.push_str(kept);
+                }
+                if kept.trim().is_empty() && matches!(stop, Some(StopReason::MaxTokens)) {
+                    draft.recorder.note("a continuation added nothing");
+                    return cut_off(draft, continuations);
+                }
+            }
+            for id in &announced {
+                if !calls.iter().any(|call| call.id == *id) {
                     let cut = Event::ToolDone {
-                        id,
+                        id: id.clone(),
                         ok: false,
                         summary: "cut off before it was finished".into(),
                     };
@@ -1291,6 +1709,22 @@ impl Engine {
             if calls.is_empty() {
                 if draft.text.trim().is_empty() {
                     draft.text = std::mem::take(&mut narration);
+                }
+                let incomplete_tool = !announced.is_empty();
+                if matches!(stop, Some(StopReason::MaxTokens))
+                    && !draft.text.trim().is_empty()
+                    && !incomplete_tool
+                    && continuations < MAX_AUTO_CONTINUATIONS
+                {
+                    continuations += 1;
+                    draft.recorder.note(format!(
+                        "continued after the output limit ({continuations})"
+                    ));
+                    stitch_from = Some(draft.text.len());
+                    input = TurnInput::User {
+                        content: continue_prompt(&draft.text),
+                    };
+                    continue;
                 }
                 return match stop {
                     // A refusal is not a money or quota failure, so do not fall
@@ -1305,6 +1739,7 @@ impl Engine {
                     Some(StopReason::MaxTokens) if draft.text.trim().is_empty() => {
                         Ending::Failed("the model ran out of room before answering".into())
                     }
+                    Some(StopReason::MaxTokens) => cut_off(draft, continuations),
                     _ => Ending::Finished,
                 };
             }
@@ -1335,8 +1770,8 @@ impl Engine {
                 results,
                 note: self.take_followups(tx, draft).await,
             };
+            round += 1;
         }
-        Ending::Finished
     }
 
     /// Plain questions sent since the reply began, saved in order and put to
@@ -1371,6 +1806,7 @@ impl Engine {
     }
 
     /// Runs one round's calls together. `None` when the browser has gone.
+    #[allow(clippy::too_many_lines)]
     async fn run_tools(
         &self,
         calls: &[ToolCall],
@@ -1400,6 +1836,21 @@ impl Engine {
         let made: Vec<String> = draft.files.iter().map(|f| f.id.clone()).collect();
         let made = made.as_slice();
         let project = draft.project.as_deref();
+        let mut covered_early = Vec::with_capacity(calls.len());
+        for (call, refused) in calls.iter().zip(&refused) {
+            if refused.is_none() && call.name == crate::projects::COVER {
+                let started = Instant::now();
+                let task = draft.asked.clone();
+                let model = draft.model.clone();
+                let progress = tx.clone();
+                let result = self
+                    .cover_call(call, project, &task, &model, progress)
+                    .await;
+                covered_early.push(Some((Outcome::Coverage(result), started.elapsed())));
+            } else {
+                covered_early.push(None);
+            }
+        }
         let outcomes = join_all(calls.iter().zip(refused).map(|(call, refused)| async move {
             let started = Instant::now();
             let outcome = if let Some(reason) = refused {
@@ -1408,6 +1859,8 @@ impl Engine {
                 Outcome::Tool(self.search_project(call, project, lang).await)
             } else if call.name == crate::projects::READ {
                 Outcome::Read(self.read_project_file(call, project).await)
+            } else if call.name == crate::projects::COVER {
+                Outcome::Tool(tools::Raw::Failed("covered separately".into()))
             } else {
                 self.run_one(call, (user, chat, asked, drawn, made), lang)
                     .await
@@ -1415,10 +1868,27 @@ impl Engine {
             (outcome, started.elapsed())
         }))
         .await;
+        let outcomes: Vec<_> = outcomes
+            .into_iter()
+            .zip(covered_early)
+            .map(|(ran, early)| early.unwrap_or(ran))
+            .collect();
         draft.give_back_failed(&charged, &ran, &outcomes);
         let out_of_time = draft.out_of_time();
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
+            let outcome = match outcome {
+                Outcome::Coverage(result) => match result {
+                    Ok(coverage) => {
+                        let summary = coverage.summary.clone();
+                        let report = coverage.report.clone();
+                        Self::account_coverage(draft, &coverage);
+                        Outcome::Read(Ok((summary, report)))
+                    }
+                    Err(message) => Outcome::Read(Err(message)),
+                },
+                other => other,
+            };
             let (mut done, extra) = settle(call, outcome, &mut draft.sources, lang);
             if let Some(Event::File(file)) = &extra {
                 draft.written += 1;
@@ -1639,6 +2109,192 @@ impl Engine {
             ),
             Err(error) => tools::Raw::Failed(format!("the search failed: {error}")),
         }
+    }
+
+    /// Notes on every section of one file. The job is owned so the await does
+    /// not keep the reply's question borrowed.
+    async fn run_cover(
+        &self,
+        job: CoverJob,
+        model: String,
+        tx: mpsc::Sender<Event>,
+    ) -> Option<Coverage> {
+        let _ = tx
+            .send(Event::Tool {
+                id: "cover".into(),
+                name: crate::projects::COVER.into(),
+                input: json!({ "name": job.name, "task": job.task }),
+            })
+            .await;
+        match self
+            .cover_named(
+                job.project.clone(),
+                job.name.clone(),
+                job.task.clone(),
+                tx.clone(),
+                model.clone(),
+            )
+            .await
+        {
+            Ok(coverage) => {
+                let summary = coverage.summary.clone();
+                let _ = tx
+                    .send(Event::ToolDone {
+                        id: "cover".into(),
+                        ok: true,
+                        summary,
+                    })
+                    .await;
+                Some(coverage)
+            }
+            Err(error) => {
+                let _ = tx
+                    .send(Event::ToolDone {
+                        id: "cover".into(),
+                        ok: false,
+                        summary: error.clone(),
+                    })
+                    .await;
+                tracing::warn!("could not cover {}: {error}", job.name);
+                None
+            }
+        }
+    }
+
+    async fn cover_call(
+        &self,
+        call: &ToolCall,
+        project: Option<&str>,
+        asked: &str,
+        reply_model: &str,
+        tx: mpsc::Sender<Event>,
+    ) -> Result<Coverage, String> {
+        let Some(project) = project.filter(|_| !self.ghost) else {
+            return Err("this chat is not in a project".into());
+        };
+        let name = call.arguments["name"].as_str().unwrap_or_default();
+        let task = call.arguments["task"].as_str().unwrap_or(asked);
+        self.cover_named(
+            project.to_owned(),
+            name.to_owned(),
+            task.to_owned(),
+            tx,
+            reply_model.to_owned(),
+        )
+        .await
+    }
+
+    async fn cover_named(
+        &self,
+        project: String,
+        name: String,
+        task: String,
+        tx: mpsc::Sender<Event>,
+        reply_model: String,
+    ) -> Result<Coverage, String> {
+        let (name, text) = crate::projects::file_text(&self.pool, &project, &name).await?;
+        self.cover_text(name, text, task, tx, reply_model).await
+    }
+
+    /// Notes on every section, one after another. Parallel calls made the reply
+    /// task no longer sendable across threads, which the server requires.
+    async fn cover_text(
+        &self,
+        name: String,
+        text: String,
+        task: String,
+        tx: mpsc::Sender<Event>,
+        reply_model: String,
+    ) -> Result<Coverage, String> {
+        let sections = crate::cover::sections(&text);
+        if sections.is_empty() {
+            return Err("the file has no text".into());
+        }
+        let map_model = self.map_model(&reply_model);
+        let task: String = task.chars().take(800).collect();
+        let mut notes = Vec::with_capacity(sections.len());
+        let mut usage = dancho_protocol::TokenUsage::default();
+        for (index, section) in sections.iter().enumerate() {
+            let session = self
+                .sessions
+                .create(&map_model, COVER_PROMPT.into(), Vec::new())
+                .ok();
+            let result = match session {
+                Some(session) => map_section(session, task.clone(), section.clone()).await,
+                None => Err("the model could not be asked".into()),
+            };
+            notes.push(match result {
+                Ok((text, part)) => {
+                    usage.input_tokens += part.input_tokens;
+                    usage.cached_input_tokens += part.cached_input_tokens;
+                    usage.output_tokens += part.output_tokens;
+                    usage.reasoning_tokens += part.reasoning_tokens;
+                    crate::cover::Note {
+                        text,
+                        failed: false,
+                    }
+                }
+                Err(error) => crate::cover::Note {
+                    text: error,
+                    failed: true,
+                },
+            });
+            let _ = tx
+                .send(Event::Reasoning {
+                    text: format!(
+                        "Read {}/{} sections of {name}.\n",
+                        index + 1,
+                        sections.len()
+                    ),
+                })
+                .await;
+        }
+        let read = notes.iter().filter(|note| !note.failed).count();
+        let summary = format!(
+            "{read} of {} sections, {}",
+            sections.len(),
+            crate::cover::range_label(&sections)
+        );
+        let report = crate::cover::report(&name, &sections, &notes);
+        Ok(Coverage {
+            name,
+            report,
+            summary,
+            usage,
+            map_model,
+        })
+    }
+
+    fn map_model(&self, reply: &str) -> String {
+        let cheap = crate::models::cheap(self.offer);
+        if crate::models::is_offered(cheap, &self.default_model, self.offer) {
+            cheap.to_owned()
+        } else {
+            reply.to_owned()
+        }
+    }
+
+    fn account_coverage(draft: &mut Draft, coverage: &Coverage) {
+        if coverage.map_model == draft.model {
+            draft.recorder.usage(&coverage.usage);
+        } else {
+            let usage = crate::trace::Usage {
+                input_tokens: coverage.usage.input_tokens,
+                cached_input_tokens: coverage.usage.cached_input_tokens,
+                output_tokens: coverage.usage.output_tokens,
+                reasoning_tokens: coverage.usage.reasoning_tokens,
+            };
+            if let Some(cost) = crate::prices::cost(&coverage.map_model, &usage) {
+                draft.recorder.note(format!(
+                    "coverage on {} is about ${:.4} at list price ({} in, {} out)",
+                    coverage.map_model, cost.usd, usage.input_tokens, usage.output_tokens
+                ));
+            }
+        }
+        draft
+            .recorder
+            .note(format!("covered {}: {}", coverage.name, coverage.summary));
+        draft.covered = true;
     }
 
     async fn read_project_file(
@@ -2302,6 +2958,7 @@ fn looks_up(tool: &str) -> bool {
             | tools::news::NEWS
             | crate::projects::SEARCH
             | crate::projects::READ
+            | crate::projects::COVER
     )
 }
 
@@ -2383,8 +3040,15 @@ fn refusal(
         }
         crate::projects::READ => {
             draft.project_reads += 1;
-            return (draft.project_reads > MAX_PROJECT_READS)
-                .then_some("no more of these for this reply; write with what you have read");
+            return (draft.project_reads > MAX_PROJECT_READS).then_some(
+                "no more parts can be read in this reply. For the rest of the file call \
+                 cover_project_file, which reads every section; do not present these parts as the whole",
+            );
+        }
+        crate::projects::COVER => {
+            return draft.covered.then_some(
+                "this reply already covered the whole file; write from those notes and say the page range",
+            );
         }
         _ => return None,
     };
@@ -2402,6 +3066,7 @@ enum Outcome {
     Read(Result<(String, String), String>),
     Diary(Result<String, String>),
     Image(Result<(ImageRef, String), String>),
+    Coverage(Result<Coverage, String>),
 }
 
 fn read_done(result: Result<(String, String), String>, lang: Lang) -> tools::Done {
@@ -2459,6 +3124,24 @@ fn settle(
             tools::finish(tools::Raw::Failed(message), sources, lang),
             None,
         ),
+        // Turned into a read before `settle`. Kept so the match stays exhaustive.
+        Outcome::Coverage(result) => {
+            let (summary, output) = match result {
+                Ok(coverage) => (
+                    coverage.summary,
+                    dancho_protocol::ToolOutput::success(coverage.report),
+                ),
+                Err(message) => (message.clone(), dancho_protocol::ToolOutput::error(message)),
+            };
+            (
+                tools::Done {
+                    output,
+                    summary,
+                    new_sources: Vec::new(),
+                },
+                None,
+            )
+        }
     }
 }
 
@@ -2881,9 +3564,13 @@ fn project_rule(project: &crate::projects::Context) -> String {
                  itself would likely use, and search again with other words if nothing fits. \
                  If they do not cover the question, say so first, then answer from the web or \
                  what you know. Cite passages by their numbers, as you would web results. To \
-                 make something from a file as a whole, such as a summary, an essay or a \
-                 presentation, read it with read_project_file, part by part or the parts that \
-                 matter, rather than piecing it together from searches.",
+                 read one passage, one page, or a short stretch, use read_project_file. To \
+                 summarise a whole file, make a study guide for every chapter, or compare \
+                 parts that are far apart, call cover_project_file once: it reads every \
+                 section and says which pages it covered. Do not walk a long file part by \
+                 part with read_project_file and then present that slice as the whole. A \
+                 reply can be cut off at the model's length limit; a long document is written \
+                 in sections with make_document and add_to_document.",
                 listed.join(", ")
             );
         }

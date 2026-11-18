@@ -17,6 +17,8 @@ export type Message = {
   images: ImageRef[];
   files?: FileRef[];
   suggestions?: string[];
+  // The model hit its output limit. The text is incomplete.
+  truncated?: boolean;
 };
 
 export type FileRef = { id: string; url: string; name: string; media_type: string };
@@ -104,7 +106,7 @@ export type Trace = {
   model: string;
   started_at: string;
   duration_ms: number;
-  ending: "finished" | "stopped" | "failed";
+  ending: "finished" | "stopped" | "failed" | "truncated";
   error: string | null;
   usage: { input_tokens: number; cached_input_tokens?: number; output_tokens: number; reasoning_tokens: number };
   // Absent on replies traced before prices were recorded.

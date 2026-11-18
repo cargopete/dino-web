@@ -5,6 +5,7 @@ mod auth;
 mod balance;
 mod chat;
 mod config;
+mod cover;
 mod db;
 mod diary;
 mod docs;
@@ -109,6 +110,18 @@ impl Sessions {
             let mut config = AnthropicConfig::new(key, profile);
             config.system_prompt = system_prompt;
             config.tools = tools;
+            // The adapter's own default is a chat-sized cap. A project chat
+            // asks for the catalogue cap, up to a ceiling, so a long report
+            // is less often cut off. Models that publish no cap are left
+            // alone; a length stop is continued instead.
+            if !quick
+                && config
+                    .system_prompt
+                    .contains("This chat is in the person's project")
+                && let Some(tokens) = models::long_output_tokens(model)
+            {
+                config.max_output_tokens = tokens;
+            }
             // Chat rarely repays more; every level up costs real money here.
             // Light and calls are meant to be quick.
             config.effort = if quick || model == "claude-haiku-5.5" {

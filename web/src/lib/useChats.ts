@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, followReply, sendMessage } from "./api";
+import { ApiError, api, continueReply, followReply, sendMessage } from "./api";
 import { useI18n } from "./i18n";
 import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from "./sensitive";
 import { applyEvent, foldIn, fromMessage, settle, withInterruption, type Turn } from "./thread";
@@ -451,6 +451,36 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     [activeId, modeNext, projectNext, open, patchTurn, touch, lang, t, release, limit, onMemory, follow],
   );
 
+  // Appends to a reply the model cut off, instead of asking the question again.
+  const carryOn = useCallback(async () => {
+    if (!activeId || streaming[activeId]) return;
+    const chatId = activeId;
+    const last = threads[chatId]?.turns.at(-1);
+    if (!last || last.role !== "assistant" || !last.truncated) return;
+    const replyKey = last.key;
+    patchTurn(chatId, replyKey, (t) => ({ ...t, streaming: true, error: undefined }));
+    const ctl = new AbortController();
+    hold(controllers.current, chatId, ctl);
+    setStreaming((s) => ({ ...s, [chatId]: true }));
+    try {
+      for await (const ev of continueReply(chatId, lang, ctl.signal)) {
+        if (ev.event === "memory") onMemory?.(ev.data.memory);
+        if (ev.event === "title") touch(chatId, { title: ev.data.title });
+        else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
+        patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
+      }
+    } catch (e) {
+      if (ctl.signal.aborted) return;
+      patchTurn(chatId, replyKey, (t) => ({
+        ...settle(t),
+        truncated: true,
+        error: e instanceof ApiError ? e.message : (e as Error).message || t.networkError,
+      }));
+    } finally {
+      release(chatId, ctl);
+    }
+  }, [activeId, streaming, threads, patchTurn, lang, t, onMemory, touch, release]);
+
   // A dropped connection no longer stops a reply, so Stop says so in words.
   const stop = useCallback(() => {
     if (!activeId) return;
@@ -532,6 +562,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     // The chat a long absence took the person out of, for a way back to it.
     leftIdle: chats.find((c) => c.id === leftIdle),
     send,
+    carryOn,
     stop,
     rename,
     remove,
