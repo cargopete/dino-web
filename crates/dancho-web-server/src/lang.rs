@@ -202,6 +202,36 @@ impl Lang {
         }
     }
 
+    /// Added to a reply whose working has a step that does not give its result.
+    pub fn wrong_steps(self, steps: &[crate::steps::WrongStep]) -> String {
+        let listed: Vec<String> = steps
+            .iter()
+            .map(|s| match self {
+                Self::En => format!("{} comes to about {}, not {}", s.worked, s.about, s.stated),
+                Self::Bg => format!("{} дава около {}, а не {}", s.worked, s.about, s.stated),
+            })
+            .collect();
+        let steps = listed.join("; ");
+        match (self, listed.len() > 1) {
+            (Self::En, false) => format!(
+                "\n\nOne step of the working does not add up: {steps}. Check the values that \
+                 lead to it."
+            ),
+            (Self::En, true) => format!(
+                "\n\nSome steps of the working do not add up: {steps}. Check the values that \
+                 lead to them."
+            ),
+            (Self::Bg, false) => format!(
+                "\n\nЕдна стъпка в сметките не излиза: {steps}. Провери стойностите, които \
+                 водят до нея."
+            ),
+            (Self::Bg, true) => format!(
+                "\n\nНякои стъпки в сметките не излизат: {steps}. Провери стойностите, които \
+                 водят до тях."
+            ),
+        }
+    }
+
     /// Shown in place of a blank failure when the model declines a request.
     pub fn cannot_help(self) -> &'static str {
         match self {
