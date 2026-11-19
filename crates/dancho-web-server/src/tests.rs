@@ -2545,7 +2545,8 @@ async fn a_reply_saved_as_pdf_is_converted_from_its_docx() {
     let spec: Value = serde_json::from_str(std::fs::read_to_string(&seen).unwrap().trim()).unwrap();
     assert_eq!(spec["kind"], "pdf");
     let source = spec["source"].as_str().unwrap();
-    assert!(source.ends_with(".docx"), "{spec}");
+    let source = std::path::Path::new(source);
+    assert_eq!(source.extension().unwrap(), "docx", "{spec}");
     assert!(
         !std::path::Path::new(source).exists(),
         "the reply is not left on disk"
