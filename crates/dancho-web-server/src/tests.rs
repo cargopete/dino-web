@@ -1724,6 +1724,29 @@ async fn a_reply_finishes_and_is_saved_after_the_browser_leaves() {
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
+#[tokio::test]
+async fn a_reply_stream_tells_proxies_not_to_compress_it() {
+    let app = api::router(Engine::new(
+        db::open(&temp_db()).await.unwrap(),
+        Tools::new(None),
+        scripted(vec![vec![saying("Hello.")]]),
+    ));
+    let chat = new_chat(&app).await;
+    let (status, headers, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers["content-type"], "text/event-stream");
+    assert_eq!(headers["cache-control"], "no-cache, no-transform");
+    let (_, headers, _) = call(&app, "GET", "/api/health", None, None).await;
+    assert!(headers.get("cache-control").is_none(), "only event streams");
+}
+
 fn refusing(text: &str) -> Vec<ModelEvent> {
     let mut round = saying(text);
     *round.last_mut().unwrap() = ModelEvent::Finished {
