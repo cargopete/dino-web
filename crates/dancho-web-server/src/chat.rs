@@ -1283,6 +1283,16 @@ impl Engine {
             .await?;
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
+        if chat.title == DEFAULT_TITLE {
+            let title = title_from(content);
+            db::rename_chat(&self.pool, user, &chat.id, &title).await?;
+            let _ = tx
+                .send(Event::Title {
+                    title,
+                    changed: false,
+                })
+                .await;
+        }
 
         let found = self.search_first(ask).await;
         let found = found.as_ref();
@@ -1403,7 +1413,7 @@ impl Engine {
                     .await;
             }
             self.save_trace(&asked_id, Some(&reply.id), &trace).await?;
-            self.retitle(user, chat, content, topic, tx).await?;
+            self.retitle(user, chat, topic, tx).await?;
             if let Ending::Failed(message) = &ending {
                 let _ = tx.send(failure(message.clone())).await;
             }
@@ -2025,20 +2035,18 @@ impl Engine {
         db::save_trace(&self.pool, asked, reply, trace).await
     }
 
-    /// Names a new chat from its first message, or renames one whose subject
-    /// the model says has changed.
+    /// Renames a chat whose subject the model says has changed. A new chat was
+    /// named from its first message when the reply began.
     async fn retitle(
         &self,
         user: &str,
         chat: &db::Chat,
-        content: &str,
         topic: Option<String>,
         tx: &mpsc::Sender<Event>,
     ) -> anyhow::Result<()> {
         let changed = chat.title != DEFAULT_TITLE;
         let title = match topic {
             Some(topic) if topic != chat.title => topic,
-            _ if !changed => title_from(content),
             _ => return Ok(()),
         };
         db::rename_chat(&self.pool, user, &chat.id, &title).await?;
