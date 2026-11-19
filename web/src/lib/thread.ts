@@ -35,7 +35,7 @@ export type Turn = {
   newSubject?: boolean;
   // The model stopped at its output limit.
   truncated?: boolean;
-  // A research reply's cost and its cap.
+  // What the reply cost, and a research reply's cap.
   cost?: ReplyCost;
   // Stands in for a reply that never arrived; `retry` is the question to send again.
   interrupted?: { retry: string };

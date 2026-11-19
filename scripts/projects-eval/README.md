@@ -65,9 +65,9 @@ find them in the documents, and those count as false refusals.
   ran, so the score shows whether the gold page was among what the model read.
 - **Citation precision** per document: a cited page counts when it is within
   one page of a gold page of the same document.
-- **Cost per answer.** Claude's from its token counts at list price. Dancho's
-  replies do not expose their cost (only research replies carry one, and
-  traces are admin-only), so its column says "not exposed".
+- **Cost per answer.** Claude's from its token counts at list price, Dancho's
+  from the `cost` every reply carries since 1.0.2 (also at list price). Runs
+  before that read "not exposed".
 - **Truncation**: replies cut off at the output limit.
 
 ### Running v2

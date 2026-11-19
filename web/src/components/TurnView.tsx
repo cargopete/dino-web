@@ -103,7 +103,11 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
         </div>
       )}
       {turn.stopped && <p className="label mt-3 text-muted">{t.stopped}</p>}
-      {turn.cost && !turn.streaming && <p className="label mt-3 text-faint">{t.researchCost(turn.cost.usd, turn.cost.cap, turn.cost.billed)}</p>}
+      {turn.cost && !turn.streaming && (
+        <p className="label mt-3 text-faint">
+          {turn.cost.cap != null ? t.researchCost(turn.cost.usd, turn.cost.cap, turn.cost.billed) : t.replyCost(turn.cost.usd, turn.cost.billed)}
+        </p>
+      )}
       {latest && turn.truncated && !turn.streaming && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <p className="label text-muted">{t.cutOff}</p>
