@@ -222,6 +222,8 @@ pub(crate) struct ProjectFile {
     description: String,
     /// Off, the file is kept but never given to the model or searched.
     enabled: bool,
+    /// Given whole ahead of the other files, when it fits the budget.
+    pinned: bool,
     /// Earlier uploads this one replaced, newest first.
     versions: Vec<Version>,
     /// `url`, `drive` or `youtube` for a file added from a link.
@@ -453,17 +455,17 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
             replaced_at,
         });
     }
-    let ready: Vec<i64> = rows
+    let ready: Vec<(i64, bool)> = rows
         .iter()
         .filter(|row| row.status == "ready" && row.enabled != 0)
-        .map(|row| row.chars)
+        .map(|row| (row.chars, row.pinned != 0))
         .collect();
     let mut plan = in_context(&ready, whole_budget(&engine.default_model)).into_iter();
     let mut given = Used { files: 0, chars: 0 };
     let mut searched = Used { files: 0, chars: 0 };
     let usage = Used {
         files: i64::try_from(rows.len()).unwrap_or(i64::MAX),
-        chars: ready.iter().sum(),
+        chars: ready.iter().map(|(chars, _)| chars).sum(),
     };
     let files = rows
         .into_iter()
@@ -510,7 +512,7 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
 
 const FILE_COLUMNS: &str = "pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
      pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code, \
-     pf.description, pf.enabled, pf.origin, pf.origin_url, pf.fetched_at";
+     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at";
 
 /// How many characters of files `model` is given whole: a quarter of its
 /// window at about three characters a token, within the two limits above.
@@ -522,24 +524,25 @@ pub fn whole_budget(model: &str) -> i64 {
         })
 }
 
-/// Which ready files, by length in the order they were added, are given
-/// whole. All of them when they fit; otherwise each short one that still
-/// fits, so a book added later never pushes out a contract added before it.
-pub fn in_context(lengths: &[i64], budget: i64) -> Vec<bool> {
-    if lengths.iter().sum::<i64>() <= budget {
-        return vec![true; lengths.len()];
+/// Which ready files, as length and pinned in the order they were added, are
+/// given whole. All of them when they fit; otherwise the pinned ones that fit,
+/// then each short one that still fits, so a book added later never pushes out
+/// a contract added before it.
+pub fn in_context(files: &[(i64, bool)], budget: i64) -> Vec<bool> {
+    if files.iter().map(|(chars, _)| chars).sum::<i64>() <= budget {
+        return vec![true; files.len()];
     }
     let mut left = budget;
-    lengths
-        .iter()
-        .map(|&chars| {
-            let whole = chars <= budget / 3 && chars <= left;
-            if whole {
+    let mut plan = vec![false; files.len()];
+    for pinned in [true, false] {
+        for (i, &(chars, _)) in files.iter().enumerate().filter(|(_, f)| f.1 == pinned) {
+            if chars <= left && (pinned || chars <= budget / 3) {
+                plan[i] = true;
                 left -= chars;
             }
-            whole
-        })
-        .collect()
+        }
+    }
+    plan
 }
 
 #[derive(FromRow)]
@@ -558,6 +561,7 @@ struct FileRow {
     error_code: Option<String>,
     description: String,
     enabled: i64,
+    pinned: i64,
     origin: Option<String>,
     origin_url: Option<String>,
     fetched_at: Option<String>,
@@ -585,6 +589,7 @@ fn shown(
         error_code: row.error_code,
         description: row.description,
         enabled: row.enabled != 0,
+        pinned: row.pinned != 0,
         versions,
         origin: row.origin,
         origin_url: row.origin_url,
@@ -1299,6 +1304,7 @@ struct FileChange {
     name: Option<String>,
     description: Option<String>,
     enabled: Option<bool>,
+    pinned: Option<bool>,
 }
 
 async fn change_file(
@@ -1321,14 +1327,36 @@ async fn change_file(
         )));
     }
     let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+    if body.pinned == Some(true) {
+        let budget = whole_budget(&engine.default_model);
+        let pinned: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(length(text)), 0) FROM project_files \
+             WHERE project_id = ? AND (file_id = ? OR pinned = 1 AND enabled = 1)",
+        )
+        .bind(&id)
+        .bind(&file)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        if pinned > budget {
+            return Err(ApiError::coded(
+                StatusCode::BAD_REQUEST,
+                "pin_too_long",
+                format!(
+                    "pinned files are read in full, so together they fit in {budget} characters"
+                ),
+            ));
+        }
+    }
     let done = sqlx::query(
         "UPDATE project_files SET name = coalesce(?, name), \
-         description = coalesce(?, description), enabled = coalesce(?, enabled) \
-         WHERE project_id = ? AND file_id = ?",
+         description = coalesce(?, description), enabled = coalesce(?, enabled), \
+         pinned = coalesce(?, pinned) WHERE project_id = ? AND file_id = ?",
     )
     .bind(name)
     .bind(description)
     .bind(body.enabled.map(i64::from))
+    .bind(body.pinned.map(i64::from))
     .bind(&id)
     .bind(&file)
     .execute(&mut *conn)
@@ -1727,19 +1755,19 @@ async fn file_in(
     .await
     .map_err(anyhow::Error::from)?;
     let whole = if row.status == "ready" && row.enabled != 0 {
-        let ready: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT file_id, length(text) FROM project_files \
+        let ready: Vec<(String, i64, bool)> = sqlx::query_as(
+            "SELECT file_id, length(text), pinned FROM project_files \
              WHERE project_id = ? AND status = 'ready' AND enabled = 1 ORDER BY added_at, name",
         )
         .bind(project)
         .fetch_all(&mut *conn)
         .await
         .map_err(anyhow::Error::from)?;
-        let lengths: Vec<i64> = ready.iter().map(|(_, chars)| *chars).collect();
+        let lengths: Vec<(i64, bool)> = ready.iter().map(|f| (f.1, f.2)).collect();
         let plan = in_context(&lengths, whole_budget(&engine.default_model));
         ready
             .iter()
-            .position(|(id, _)| *id == row.file_id)
+            .position(|(id, _, _)| *id == row.file_id)
             .and_then(|i| plan.get(i).copied())
     } else {
         None
@@ -1908,8 +1936,8 @@ pub async fn context(
     let Some((name, instructions, web_search, strict, memory, memory_mode)) = row else {
         return Ok(None);
     };
-    let files: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT file_id, name, length(text) FROM project_files \
+    let files: Vec<(String, String, i64, bool)> = sqlx::query_as(
+        "SELECT file_id, name, length(text), pinned FROM project_files \
          WHERE project_id = ? AND status = 'ready' AND enabled = 1 ORDER BY added_at, name",
     )
     .bind(project)
@@ -1947,11 +1975,11 @@ pub async fn context(
     .bind(project)
     .fetch_all(pool)
     .await?;
-    let lengths: Vec<i64> = files.iter().map(|f| f.2).collect();
+    let lengths: Vec<(i64, bool)> = files.iter().map(|f| (f.2, f.3)).collect();
     let plan = in_context(&lengths, whole_budget(model));
     let mut whole = Vec::new();
     let mut searched = Vec::new();
-    for ((file, name, chars), given) in files.into_iter().zip(plan) {
+    for ((file, name, chars, _), given) in files.into_iter().zip(plan) {
         if !given {
             searched.push((name, chars));
             continue;
@@ -2808,15 +2836,37 @@ mod tests {
 
     #[test]
     fn a_book_added_later_does_not_push_out_a_contract() {
-        assert_eq!(in_context(&[30_000, 40_000], 80_000), [true, true]);
+        let unpinned = |lengths: &[i64]| lengths.iter().map(|&c| (c, false)).collect::<Vec<_>>();
         assert_eq!(
-            in_context(&[30_000, 1_500_000, 20_000, 50_000], 120_000),
+            in_context(&unpinned(&[30_000, 40_000]), 80_000),
+            [true, true]
+        );
+        assert_eq!(
+            in_context(&unpinned(&[30_000, 1_500_000, 20_000, 50_000]), 120_000),
             [true, false, true, false]
         );
-        assert_eq!(in_context(&[90_000, 90_000], 120_000), [false, false]);
+        assert_eq!(
+            in_context(&unpinned(&[90_000, 90_000]), 120_000),
+            [false, false]
+        );
         assert_eq!(whole_budget("no such model"), 80_000);
         assert_eq!(whole_budget(crate::models::CLAUDE), 200_000);
         assert!(whole_budget(crate::models::DEFAULT) > 80_000);
+    }
+
+    #[test]
+    fn a_pinned_file_is_given_whole_before_the_rest() {
+        // Too long for the share an unpinned file gets, and added last.
+        assert_eq!(
+            in_context(&[(30_000, false), (90_000, false), (90_000, true)], 120_000),
+            [true, false, true]
+        );
+        // Pins take the budget first, so a short file can lose its place.
+        assert_eq!(
+            in_context(&[(30_000, false), (100_000, true)], 120_000),
+            [false, true]
+        );
+        assert_eq!(in_context(&[(200_000, true)], 120_000), [false]);
     }
 
     #[test]

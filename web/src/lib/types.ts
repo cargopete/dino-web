@@ -75,6 +75,8 @@ export type ProjectFile = {
   description: string;
   // Off: kept, but never read or searched in a chat.
   enabled: boolean;
+  // Read in full in every chat ahead of the other files, when it fits.
+  pinned: boolean;
   // Earlier uploads this one replaced, newest first.
   versions: { id: string; name: string; replaced_at: string }[];
   // Added from a link, which can be fetched again.
