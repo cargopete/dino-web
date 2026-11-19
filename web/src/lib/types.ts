@@ -226,3 +226,18 @@ export type StudyOverview = {
   next_due: string | null;
   quizzes: { title: string; score: number; total: number; missed: string[]; taken_at: string }[];
 };
+
+export type DocVersion = { id: number; author: "dancho" | "person"; note: string; chars: number; created_at: string };
+
+export type ChatDocument = {
+  id: string;
+  chat_id: string;
+  message_id: string | null;
+  title: string;
+  sources: Source[];
+  markdown: string;
+  version: number;
+  versions: DocVersion[];
+};
+
+export type DocumentSummary = { id: string; title: string; message_id: string | null; updated_at: string };

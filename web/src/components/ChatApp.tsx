@@ -7,7 +7,11 @@ import { useI18n } from "@/lib/i18n";
 import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
 import { useChats } from "@/lib/useChats";
-import type { FileRef, ImageRef, Me } from "@/lib/types";
+import { api } from "@/lib/api";
+import type { Turn } from "@/lib/thread";
+import type { ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
+import { ChatDocuments } from "./ChatDocuments";
+import { DocumentPanel } from "./DocumentPanel";
 import { CallView } from "./CallView";
 import { Composer } from "./Composer";
 import { EmptyState } from "./EmptyState";
@@ -16,6 +20,7 @@ import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
 import { WhatsNew } from "./WhatsNew";
 import { ProjectView } from "./ProjectView";
+import { markdownOf } from "./SaveAsWord";
 import { Sidebar } from "./Sidebar";
 import { Thread } from "./Thread";
 
@@ -40,6 +45,18 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const [call, setCall] = useState<AudioContext | null>(null);
   // A sensitive chat masks what is typed before it leaves the tab; a spoken message could not be.
   const callOffered = useCallOffered(c.mode !== "sensitive");
+  // Shown only beside the chat it was opened from.
+  const [doc, setDoc] = useState<{ chat: string; doc: ChatDocument } | null>(null);
+  const openDoc = doc && doc.chat === c.activeId ? doc.doc : null;
+  const openReply = async (turn: Turn) => {
+    const chat = c.activeId;
+    if (!chat) return;
+    try {
+      setDoc({ chat, doc: await api.documents.open(chat, markdownOf(turn, t), turn.messageId) });
+    } catch (e) {
+      setProblem((e as Error).message);
+    }
+  };
   const found = c.chats.find((x) => x.id === c.activeId);
   const activeProject = c.projectNext ?? found?.project_id ?? null;
   // A project's own model is shown in its chats until the person picks another there.
@@ -161,6 +178,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           >
             <IconPlus />
           </button>
+          {c.mode === "kept" && c.activeId && <ChatDocuments chat={c.activeId} open={openDoc?.id ?? null} onOpen={(d) => setDoc({ chat: c.activeId!, doc: d })} />}
           <LangToggle />
         </header>
         {problem && (
@@ -187,7 +205,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} project={activeProject} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} />
+          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} project={activeProject} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} onOpenDocument={(turn) => void openReply(turn)} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : c.projectNext ? (
@@ -229,6 +247,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           onCall={callOffered ? () => setCall(unlockAudio()) : undefined}
         />
       </main>
+      {openDoc && <DocumentPanel key={openDoc.id} doc={openDoc} onClose={() => setDoc(null)} />}
       {call && (
         <CallView
           ctx={call}

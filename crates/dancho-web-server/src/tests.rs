@@ -9436,3 +9436,131 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
         .unwrap();
     assert_eq!(left, 0, "the cards go with their project");
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_reply_opens_as_a_document_edited_by_hand_and_by_selection() {
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let report = "# Доклад\n\n## Увод\n\nДълъг увод за времето в София [1].\n\n## Край\n\nКрай.";
+    let factory = scripted(vec![
+        vec![searching("s1"), saying(report)],
+        vec![saying(
+            "```markdown\nКратък увод [1](https://weather.example/sofia).\n```",
+        )],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let chat = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Напиши доклад" })),
+    )
+    .await;
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let reply = json(&body)["messages"][1].clone();
+    let text = reply["content"].as_str().unwrap().to_owned();
+
+    let documents = format!("/api/chats/{chat}/documents");
+    let opened = json!({ "message_id": reply["id"], "markdown": text });
+    let (status, body) = send(&app, "POST", &documents, Some(opened.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let doc = json(&body);
+    assert_eq!(doc["title"], "Доклад");
+    assert_eq!(doc["sources"][0]["url"], "https://weather.example/sofia");
+    assert_eq!(doc["versions"][0]["author"], "dancho");
+    let id = doc["id"].as_str().unwrap().to_owned();
+    let (status, body) = send(&app, "POST", &documents, Some(opened)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a reply opened again is the same document"
+    );
+    assert_eq!(json(&body)["id"], id.as_str());
+
+    let uri = format!("/api/documents/{id}");
+    let v1 = doc["version"].as_i64().unwrap();
+    let edited = text.replace("Край.", "Край, написан на ръка.");
+    let (status, body) = send(
+        &app,
+        "PUT",
+        &uri,
+        Some(json!({ "markdown": edited, "base": v1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc = json(&body);
+    assert_eq!(doc["versions"][1]["author"], "person");
+    let v2 = doc["version"].as_i64().unwrap();
+    let (status, _) = send(
+        &app,
+        "PUT",
+        &uri,
+        Some(json!({ "markdown": "stale", "base": v1 })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "an edit on an old version is refused"
+    );
+
+    let selection = "Дълъг увод за времето в София [1](https://weather.example/sofia).";
+    let start = edited[..edited.find(selection).unwrap()].chars().count();
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("{uri}/revise"),
+        Some(json!({ "start": start, "selection": selection, "instruction": "По-кратко", "base": v2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc = json(&body);
+    assert_eq!(
+        doc["markdown"],
+        edited.replace(selection, "Кратък увод [1](https://weather.example/sofia)."),
+        "only the selection changes"
+    );
+    assert_eq!(doc["versions"][2]["author"], "dancho");
+    assert_eq!(doc["versions"][2]["note"], "По-кратко");
+    let asked = factory.inputs.lock().unwrap().last().cloned().unwrap();
+    let TurnInput::User { content } = asked else {
+        panic!("the rewrite is asked as a user turn");
+    };
+    assert!(
+        content.contains(&format!("<selection>{selection}</selection>")),
+        "{content}"
+    );
+    assert!(content.contains("По-кратко"));
+    let v3 = doc["version"].as_i64().unwrap();
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("{uri}/revise"),
+        Some(json!({ "start": 0, "selection": "not there", "instruction": "x", "base": v3 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, body) = send(&app, "POST", &format!("{uri}/versions/{v1}/restore"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc = json(&body);
+    assert_eq!(doc["markdown"], text.as_str());
+    assert_eq!(doc["versions"].as_array().unwrap().len(), 4);
+    let (_, body) = send(&app, "GET", &format!("{uri}/versions/{v2}"), None).await;
+    assert_eq!(json(&body)["markdown"], edited.as_str());
+
+    let (_, body) = send(&app, "GET", &documents, None).await;
+    assert_eq!(json(&body).as_array().unwrap().len(), 1);
+    let (status, _) = send(&app, "DELETE", &format!("/api/chats/{chat}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send(&app, "GET", &uri, None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the document goes with its chat"
+    );
+}
