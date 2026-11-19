@@ -45,6 +45,8 @@ jobs:
           python3 -m pip install --user --break-system-packages -r deploy/requirements.txt || python3 -m pip install --user -r deploy/requirements.txt
       - run: python3 deploy/test_extract.py
       - run: python3 deploy/test_docgen.py
+      - run: python3 deploy/install-typst.py
+      - run: python3 deploy/test_report.py
       - run: yatr fmt-check
       - run: yatr lint
       - run: yatr test

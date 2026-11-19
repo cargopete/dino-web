@@ -12,3 +12,9 @@ export function askedFormat(text: string): "pdf" | "docx" | null {
   if (pdf < 0) return "docx";
   return pdf <= word ? "pdf" : "docx";
 }
+
+/** Save buttons under a reply. A made file has its own card, and only the latest reply offers
+ * them, so two answers are not easy to mix up. */
+export function offersReplySave(latest: boolean, parts: { kind: string }[]): boolean {
+  return latest && !parts.some((part) => part.kind === "file");
+}

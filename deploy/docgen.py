@@ -326,6 +326,16 @@ def main():
         # A reply the browser already wrote as .docx, maths as OMML, which needs libreoffice-math.
         to_pdf(spec["source"], "docx", sys.argv[1])
         return
+    elif kind == "report":
+        # A student report: title page, contents with page numbers, equations.
+        import report
+
+        try:
+            report.build(spec, sys.argv[1])
+        except report.ReportError as error:
+            print(error, file=sys.stderr)
+            sys.exit(1)
+        return
     else:
         sys.exit(f"unknown kind {kind!r}")
     if spec.get("pdf") and kind in ("docx", "pptx"):

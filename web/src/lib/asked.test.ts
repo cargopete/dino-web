@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askedFormat } from "./asked.ts";
+import { askedFormat, offersReplySave } from "./asked.ts";
 
 test("a report asked for as a file offers that file", () => {
   assert.equal(askedFormat("Write a report on eigenvalues, SVD and PCA as a PDF"), "pdf");
@@ -25,4 +25,10 @@ test("a file already sent is not a format asked for", () => {
   assert.equal(askedFormat("Fix the formatting in this Word document"), null);
   assert.equal(askedFormat("What is the longest word in English?"), null);
   assert.equal(askedFormat("a report on x, y and z"), null);
+});
+
+test("save buttons sit on the latest reply, and not on one that already has a file", () => {
+  assert.equal(offersReplySave(true, [{ kind: "text" }]), true);
+  assert.equal(offersReplySave(false, [{ kind: "text" }]), false);
+  assert.equal(offersReplySave(true, [{ kind: "text" }, { kind: "file" }]), false);
 });

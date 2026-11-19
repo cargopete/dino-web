@@ -1,5 +1,6 @@
 import { useMemo, useRef } from "react";
 import { useI18n } from "@/lib/i18n";
+import { offersReplySave } from "@/lib/asked";
 import { textOf, type Turn, withoutSuggestions } from "@/lib/thread";
 import { Feedback } from "./Feedback";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
@@ -76,6 +77,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const offer = asked && turn.parts.some((p) => p.kind === "text" && p.text.trim()) ? asked : null;
+  const save = offersReplySave(!!latest, turn.parts);
   const study = useMemo(
     () => ({ sources: turn.sources, project: ghost ? null : project, messageId: turn.messageId, onSend: latest ? onSend : undefined, onResearch: latest && !turn.streaming ? onResearch : undefined }),
     [turn.sources, ghost, project, turn.messageId, latest, onSend, onResearch, turn.streaming],
@@ -144,7 +146,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
       {turn.messageId && !turn.streaming && (
         <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
           {!ghost && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />}
-          {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
+          {save && turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
               {offer === "pdf" && <SaveAsPdf turn={turn} article={article} ghost={ghost} primary />}
               {offer === "docx" && <SaveAsWord turn={turn} primary />}

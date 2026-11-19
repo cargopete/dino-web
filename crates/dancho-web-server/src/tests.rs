@@ -2555,6 +2555,132 @@ async fn a_reply_saved_as_pdf_is_converted_from_its_docx() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+async fn a_report_as_a_pdf_is_a_file_and_the_same_report_as_word_is_not_rewritten() {
+    let (docgen, seen) = fake_docgen();
+    let body = "## Cells\n\nBODY-ONE [cite: Bio.pdf, p. 3].";
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([
+            vec![
+                calling(
+                    "r1",
+                    "make_report",
+                    json!({
+                        "title": "Cells",
+                        "format": "docx",
+                        "markdown": body
+                    }),
+                ),
+                saying("Ready."),
+            ],
+            vec![
+                calling(
+                    "r2",
+                    "make_report",
+                    json!({
+                        "title": "Cells",
+                        "format": "pdf",
+                        "markdown": "## Cells\n\nREGENERATED and different."
+                    }),
+                ),
+                saying("As Word."),
+            ],
+        ])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_docgen(docgen),
+    );
+    let (_, _, chat_body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&chat_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, first) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({
+            "content": "Write a 2-page report on cells. Give it to me as a PDF."
+        })),
+    )
+    .await;
+    let events = sse_events(&first);
+    let file = &events.iter().find(|(name, _)| name == "file").unwrap().1;
+    assert_eq!(file["name"], "Cells.pdf");
+    assert_eq!(file["media_type"], "application/pdf");
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|tool| tool == "make_report")
+    );
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|tool| tool == "export_report")
+    );
+
+    let (_, _, second) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "same report as Word" })),
+    )
+    .await;
+    let events = sse_events(&second);
+    let file = &events.iter().find(|(name, _)| name == "file").unwrap().1;
+    assert_eq!(file["name"], "Cells.docx");
+    assert_eq!(file["media_type"], crate::docs::DOCX);
+
+    let specs: Vec<Value> = std::fs::read_to_string(&seen)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(specs.len(), 2, "{specs:?}");
+    assert_eq!(specs[0]["kind"], "report");
+    assert_eq!(
+        specs[0]["format"], "pdf",
+        "the PDF they asked for, not Word"
+    );
+    assert!(specs[0]["markdown"].as_str().unwrap().contains("BODY-ONE"));
+    assert_eq!(specs[0]["check_length"], true);
+    assert_eq!(specs[1]["format"], "docx");
+    assert!(
+        specs[1]["markdown"].as_str().unwrap().contains("BODY-ONE"),
+        "the same report, not a new one: {}",
+        specs[1]["markdown"]
+    );
+    assert!(
+        !specs[1]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("REGENERATED")
+    );
+    assert_eq!(specs[1]["check_length"], false);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn documents_and_slides() {
     let (docgen, seen) = fake_docgen();
     let factory = Arc::new(Factory {

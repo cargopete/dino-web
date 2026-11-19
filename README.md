@@ -55,6 +55,11 @@ and the trace notes why there is no PDF. LibreOffice also reads old `.doc` and
 the PDF of any reply from its Word copy; `libreoffice-math` is what draws its
 equations, which come out blank without it.
 
+A report asked for as a PDF or as Word is laid out by [typst](https://typst.app)
+(a title page, a table of contents with page numbers, equations). `deploy/release.sh`
+downloads that binary with `deploy/install-typst.py` into `.venv/bin`; it is not
+an apt package. Without it, `make_report` says the PDF cannot be laid out.
+
 Lecture recordings added to a project are cut into ten-minute pieces with
 ffmpeg and transcribed with ElevenLabs Scribe (`ELEVENLABS_API_KEY`, the key
 dictation uses):

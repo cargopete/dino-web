@@ -460,6 +460,8 @@ const GENERATE_IMAGE: &str = "generate_image";
 const EDIT_IMAGE: &str = "edit_image";
 const MAX_IMAGE_PROMPT: usize = 2_000;
 const MAKE_DOCUMENT: &str = "make_document";
+const MAKE_REPORT: &str = "make_report";
+const EXPORT_REPORT: &str = "export_report";
 const UPDATE_MEMORY: &str = "update_memory";
 pub const MAX_MEMORY_CHARS: usize = 2_000;
 const MAKE_SLIDES: &str = "make_slides";
@@ -1247,6 +1249,7 @@ impl Engine {
         }
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
+            tools.extend(report_definitions());
             tools.push(add_to_document_definition());
             tools.push(edit_slides_definition());
             tools.push(spreadsheet_definition());
@@ -2909,6 +2912,7 @@ impl Engine {
         use std::fmt::Write as _;
 
         let mut notes = self.made_notes(file, draft).await;
+        notes.push_str(report_made_note(&call.name));
         if matches!(call.name.as_str(), MAKE_DOCUMENT | ADD_TO_DOCUMENT) {
             let words = if call.name == MAKE_DOCUMENT {
                 Some(crate::figures::words(&call.arguments))
@@ -3090,6 +3094,11 @@ impl Engine {
             MAKE_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET
         ) {
             Outcome::File(self.document_tool(call, (user, chat), made).await)
+        } else if matches!(call.name.as_str(), MAKE_REPORT | EXPORT_REPORT) {
+            Outcome::File(
+                self.report_tool(call, (user, chat, asked), made, lang)
+                    .await,
+            )
         } else if call.name == EDIT_SLIDES {
             Outcome::File(self.edit_slides_tool(call, (user, chat), made).await)
         } else if call.name == ADD_TO_DOCUMENT {
@@ -4802,6 +4811,218 @@ impl Engine {
         self.build_made((user, chat), &media_type, (kept, built), sources.as_deref())
             .await
     }
+
+    /// A report as a PDF or a Word file. "The same report as Word" rebuilds the
+    /// one already made, rather than letting the model write it again.
+    async fn report_tool(
+        &self,
+        call: &ToolCall,
+        (user, chat, asked): (&str, &str, &str),
+        made: &[String],
+        lang: Lang,
+    ) -> Result<FileRef, String> {
+        if self.docgen.is_none() || self.files.is_none() {
+            return Err("documents are not available".into());
+        }
+        if call.name == EXPORT_REPORT {
+            return self.export_report(call, (user, chat, asked), made).await;
+        }
+        if call.arguments.to_string().len() > MAX_OUTLINE_BYTES {
+            return Err("the report is too long; make it shorter".into());
+        }
+        let format = match asked_report_format(asked) {
+            Some(format) => format,
+            None => report_format(call.arguments["format"].as_str().unwrap_or(""))?,
+        };
+        // The person asked for the report they already have, in this format.
+        if report_format_switch(asked).is_some()
+            && let Some((_, spec)) = self.latest_report((user, chat), made, "").await?
+        {
+            return self.render_report(user, spec, format, false).await;
+        }
+        let title = call.arguments["title"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if title.is_empty() {
+            return Err("a title is needed".into());
+        }
+        let markdown = call.arguments["markdown"]
+            .as_str()
+            .unwrap_or_default()
+            .trim();
+        if markdown.is_empty() {
+            return Err(
+                "the report has no body. Write the sections in markdown, starting at the first \
+                 heading."
+                    .into(),
+            );
+        }
+        let subject = match call.arguments["subject"]
+            .as_str()
+            .map(str::trim)
+            .filter(|subject| !subject.is_empty())
+        {
+            Some(subject) => subject.to_owned(),
+            None => self.project_name_of_chat(chat).await.unwrap_or_default(),
+        };
+        let student = call.arguments["student"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let date = match call.arguments["date"]
+            .as_str()
+            .map(str::trim)
+            .filter(|date| !date.is_empty())
+        {
+            Some(date) => date.to_owned(),
+            None => report_date(lang),
+        };
+        let mut spec = json!({
+            "title": title,
+            "format": format,
+            "subject": subject,
+            "student": student,
+            "date": date,
+            "lang": lang_code(lang),
+            "markdown": markdown,
+        });
+        if let Some(pages) = positive_number(&call.arguments["pages"]) {
+            spec["pages"] = json!(pages);
+        }
+        if let Some(words) = positive_number(&call.arguments["words"]) {
+            spec["words"] = json!(words);
+        }
+        self.render_report(user, spec, format, true).await
+    }
+
+    async fn export_report(
+        &self,
+        call: &ToolCall,
+        (user, chat, asked): (&str, &str, &str),
+        made: &[String],
+    ) -> Result<FileRef, String> {
+        let format = match asked_report_format(asked) {
+            Some(format) => format,
+            None => report_format(call.arguments["format"].as_str().unwrap_or(""))?,
+        };
+        let wanted = call.arguments["title"].as_str().unwrap_or_default();
+        let Some((_, spec)) = self.latest_report((user, chat), made, wanted).await? else {
+            return Err(
+                "no report has been made in this chat yet. Write it with make_report; do not \
+                 invent a new one just to change the format."
+                    .into(),
+            );
+        };
+        self.render_report(user, spec, format, false).await
+    }
+
+    /// The newest report in this chat, or the one made under `title`.
+    async fn latest_report(
+        &self,
+        (user, chat): (&str, &str),
+        now: &[String],
+        title: &str,
+    ) -> Result<Option<(String, Value)>, String> {
+        let mut ids: Vec<String> = now.iter().rev().cloned().collect();
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT f.id FROM message_images mi \
+             JOIN messages m ON m.id = mi.message_id JOIN files f ON f.id = mi.file_id \
+             WHERE m.chat_id = ? AND f.user_id = ? AND f.kind = 'generated' \
+             AND f.media_type IN (?, ?) \
+             ORDER BY m.seq DESC, mi.position DESC",
+        )
+        .bind(chat)
+        .bind(user)
+        .bind(crate::images::PDF)
+        .bind(crate::docs::DOCX)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        ids.extend(stored);
+        let wanted = title.trim().to_lowercase();
+        let mut newest = None;
+        for id in ids {
+            let Some((Some(spec), _)) = self.made_record(&id).await else {
+                continue;
+            };
+            if spec["markdown"].as_str().is_none() {
+                continue;
+            }
+            let titled = spec["title"]
+                .as_str()
+                .is_some_and(|name| name.trim().to_lowercase() == wanted);
+            if !wanted.is_empty() && titled {
+                return Ok(Some((id, spec)));
+            }
+            if newest.is_none() {
+                newest = Some((id, spec));
+            }
+        }
+        // A title that matches none of them still means the latest report.
+        Ok(newest)
+    }
+
+    async fn project_name_of_chat(&self, chat: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT p.name FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?",
+        )
+        .bind(chat)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .filter(|name: &String| !name.trim().is_empty())
+    }
+
+    /// Builds `spec` into the one format asked for and keeps the body with the file.
+    async fn render_report(
+        &self,
+        user: &str,
+        mut spec: Value,
+        format: &str,
+        check_length: bool,
+    ) -> Result<FileRef, String> {
+        let (Some(docgen), Some(files)) = (&self.docgen, &self.files) else {
+            return Err("documents are not available".into());
+        };
+        spec["format"] = json!(format);
+        let mut built = spec.clone();
+        built["kind"] = json!("report");
+        built["check_length"] = json!(check_length);
+        let made = docgen
+            .build(&built)
+            .await
+            .map_err(|error| error.to_string())?;
+        let media = if format == "docx" {
+            crate::docs::DOCX
+        } else {
+            crate::images::PDF
+        };
+        let title = spec["title"].as_str().unwrap_or("Report");
+        let saved = files
+            .save(user, "generated", media, &made.bytes, Some(title))
+            .await
+            .map_err(|error| error.to_string())?;
+        sqlx::query(
+            "INSERT INTO made_documents (file_id, spec, sources, pdf_id, pdf_error) \
+             VALUES (?, ?, '[]', NULL, NULL)",
+        )
+        .bind(&saved.id)
+        .bind(spec.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(FileRef {
+            name: crate::docs::filename(title, media),
+            media_type: media.to_owned(),
+            id: saved.id,
+            url: saved.url,
+            pdf: None,
+        })
+    }
 }
 
 /// How the trace notes on call replies begin; a review counts them by these.
@@ -5151,6 +5372,8 @@ fn writes_file(tool: &str) -> bool {
     matches!(
         tool,
         MAKE_DOCUMENT
+            | MAKE_REPORT
+            | EXPORT_REPORT
             | ADD_TO_DOCUMENT
             | MAKE_SLIDES
             | MAKE_SPREADSHEET
@@ -5237,6 +5460,9 @@ fn edit_slides(mut spec: Value, edits: &Value) -> Result<Value, String> {
 
 /// What a made file holds, from its outline: what the model may say of it.
 fn manifest(media_type: &str, spec: &Value) -> Option<String> {
+    if let Some(markdown) = spec["markdown"].as_str() {
+        return Some(report_manifest(spec, markdown));
+    }
     let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
     match media_type {
         crate::docs::PPTX => {
@@ -5294,6 +5520,210 @@ fn manifest(media_type: &str, spec: &Value) -> Option<String> {
     }
 }
 
+fn report_made_note(tool: &str) -> &'static str {
+    if matches!(tool, MAKE_REPORT | EXPORT_REPORT) {
+        "\n\n[The file is the report. Say in one sentence what it is and whether it is a PDF or \
+         a Word file. Do not repeat the report and do not mention a download button.]"
+    } else {
+        ""
+    }
+}
+
+fn report_manifest(spec: &Value, markdown: &str) -> String {
+    let title = spec["title"].as_str().unwrap_or("Report");
+    let format = if spec["format"] == "docx" {
+        "Word file"
+    } else {
+        "PDF"
+    };
+    let headings: Vec<&str> = markdown
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.starts_with('#')
+                .then(|| line.trim_start_matches('#').trim())
+        })
+        .filter(|heading| !heading.is_empty())
+        .take(12)
+        .collect();
+    let listed = if headings.is_empty() {
+        "no headings".to_owned()
+    } else {
+        headings.join("; ")
+    };
+    format!(
+        "The report \"{title}\" is a {format} with a title page, a table of contents and these \
+         sections: {listed}."
+    )
+}
+
+/// `pdf` or `docx`, from a tool argument that may say "word".
+fn report_format(value: &str) -> Result<&'static str, String> {
+    match value.trim().to_lowercase().as_str() {
+        "pdf" => Ok("pdf"),
+        "docx" | "word" | "doc" => Ok("docx"),
+        _ => Err(
+            "format is \"pdf\" or \"docx\": pdf when they asked for a PDF, docx when they asked \
+             for Word. Pass only the one they named."
+                .into(),
+        ),
+    }
+}
+
+fn positive_number(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|number| *number > 0)
+}
+
+fn lang_code(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Bg => "bg",
+        Lang::En => "en",
+    }
+}
+
+fn report_date(lang: Lang) -> String {
+    let date = time::OffsetDateTime::now_utc().date();
+    let month = match (lang, date.month()) {
+        (Lang::Bg, time::Month::January) => "януари",
+        (Lang::Bg, time::Month::February) => "февруари",
+        (Lang::Bg, time::Month::March) => "март",
+        (Lang::Bg, time::Month::April) => "април",
+        (Lang::Bg, time::Month::May) => "май",
+        (Lang::Bg, time::Month::June) => "юни",
+        (Lang::Bg, time::Month::July) => "юли",
+        (Lang::Bg, time::Month::August) => "август",
+        (Lang::Bg, time::Month::September) => "септември",
+        (Lang::Bg, time::Month::October) => "октомври",
+        (Lang::Bg, time::Month::November) => "ноември",
+        (Lang::Bg, time::Month::December) => "декември",
+        (_, time::Month::January) => "January",
+        (_, time::Month::February) => "February",
+        (_, time::Month::March) => "March",
+        (_, time::Month::April) => "April",
+        (_, time::Month::May) => "May",
+        (_, time::Month::June) => "June",
+        (_, time::Month::July) => "July",
+        (_, time::Month::August) => "August",
+        (_, time::Month::September) => "September",
+        (_, time::Month::October) => "October",
+        (_, time::Month::November) => "November",
+        (_, time::Month::December) => "December",
+    };
+    format!("{} {month} {}", date.day(), date.year())
+}
+
+const PDF_ASK: &[&str] = &[
+    "as a pdf",
+    "as an pdf",
+    "as pdf",
+    "in a pdf",
+    "in pdf",
+    "into a pdf",
+    "into pdf",
+    "to pdf",
+    "като pdf",
+    "във pdf",
+    "на pdf",
+];
+const WORD_ASK: &[&str] = &[
+    "as a word",
+    "as word",
+    "in a word",
+    "in word",
+    "into word",
+    "to word",
+    "as a docx",
+    "as docx",
+    "as .docx",
+    "като word",
+    "като docx",
+    "във word",
+    "на word",
+];
+const REFERS_TO_REPORT: &[&str] = &[
+    "same report",
+    "same one",
+    "this report",
+    "that report",
+    "the same report",
+    "the same one",
+    "same as",
+    "същия доклад",
+    "същият доклад",
+    "същото като",
+    "този доклад",
+    "доклада като",
+];
+
+/// Where `phrase` occurs in `text` with a non-letter after it.
+fn phrase_at(text: &str, phrase: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(phrase) {
+        let start = from + at;
+        let end = start + phrase.len();
+        let next = text[end..].chars().next();
+        let boundary = next.is_none_or(|char| !char.is_alphanumeric());
+        let word_problem =
+            phrase.ends_with("word") && text[end..].trim_start().starts_with("problem");
+        if boundary && !word_problem {
+            return Some(start);
+        }
+        from = end.max(from + 1);
+    }
+    None
+}
+
+/// The file the message asks for, when it asks for one. The later of the two wins.
+pub(crate) fn asked_report_format(asked: &str) -> Option<&'static str> {
+    let lower = asked.to_lowercase();
+    let mut found: Option<(usize, &'static str)> = None;
+    for (phrase, format) in PDF_ASK
+        .iter()
+        .map(|phrase| (*phrase, "pdf"))
+        .chain(WORD_ASK.iter().map(|phrase| (*phrase, "docx")))
+    {
+        if let Some(at) = phrase_at(&lower, phrase)
+            && found.is_none_or(|(pos, _)| at >= pos)
+        {
+            found = Some((at, format));
+        }
+    }
+    found.map(|(_, format)| format)
+}
+
+/// The person wants the report already written, in this format, not a new one.
+pub(crate) fn report_format_switch(asked: &str) -> Option<&'static str> {
+    let format = asked_report_format(asked)?;
+    let lower = asked.to_lowercase();
+    let changes = [
+        "but ",
+        "except",
+        "add ",
+        "longer",
+        "shorter",
+        "fix ",
+        "change ",
+        "rewrite",
+        "но ",
+        "освен",
+        "добави",
+        "по-дълъг",
+        "поправи",
+    ];
+    if changes.iter().any(|word| lower.contains(word)) {
+        return None;
+    }
+    let refers = REFERS_TO_REPORT.iter().any(|phrase| lower.contains(phrase));
+    let only_format = asked.chars().count() <= 40
+        && !lower.contains("guide")
+        && !lower.contains("essay")
+        && !lower.contains("summary")
+        && !lower.contains(" on ")
+        && !lower.contains("доклад за")
+        && !lower.contains("есе");
+    (refers || only_format).then_some(format)
+}
+
 fn looks_up(tool: &str) -> bool {
     matches!(
         tool,
@@ -5346,6 +5776,13 @@ fn refusal(
     // the placeholder into a new call: a memory note would be overwritten with it.
     let copied = dancho_model::holds_elided_marker(&call.arguments)
         || holds_text(&call.arguments, OUTLINE_KEPT);
+    if copied && call.name == MAKE_REPORT {
+        return Some(
+            "the report text is kept with the file, not in this call. For the same report as \
+             the other format, call export_report. To change the report, write the new text \
+             in full in make_report",
+        );
+    }
     if copied && writes_file(&call.name) {
         return Some(
             "an argument holds the placeholder left in your history where a file's outline \
@@ -5863,9 +6300,11 @@ const RESEARCH_RULE: &str = "The person expects a long, thorough and fully cited
      less: a title, a short summary of the findings first, a section with a heading for each \
      sub-question, a table where things are compared, and a last section on the limits, saying \
      what the sources do not cover, where they disagree and what remains uncertain. Cite every \
-     claim inline by its number, the project's passages and web pages alike. Do not make a \
-     Word document: the report is the reply, and one that reaches the length limit is carried \
-     on for you. The numbers above for searches and reads replace the ones given earlier.";
+     claim inline by its number, the project's passages and web pages alike. The report is \
+     the reply, and one that reaches the length limit is carried on for you. If they asked \
+     for it as a PDF or as Word, also call make_report once with that format and the finished \
+     text; do not tell them to tap a download button. The numbers above for searches and reads \
+     replace the ones given earlier.";
 
 fn read_document_definition() -> ToolDefinition {
     ToolDefinition {
@@ -5895,9 +6334,9 @@ fn document_definitions() -> [ToolDefinition; 2] {
             name: MAKE_DOCUMENT.into(),
             description: "Make a Word document (.docx) the user can download: a letter, CV, \
                           form, plan or recipe card, made to be printed, sent or filled in. Not \
-                          for a report, study guide, essay or summary that is there to be read: \
-                          write that in full in the reply, which downloads as Word or PDF from under \
-                          it. Write the whole content here, in the user's language. Text may use **bold** and *italic*. When it is \
+                          for a report, study guide, essay or summary. One of those asked for as a \
+                          PDF or as Word is make_report; otherwise it is written in full in the reply. \
+                          Write the whole content here, in the user's language. Text may use **bold** and *italic*. When it is \
                           the person's own words, such as dictation written down, keep their \
                           voice: their contractions, idioms and turns of phrase stay, and only \
                           fillers, false starts and mistranscribed words go. One call holds \
@@ -6000,6 +6439,73 @@ fn edit_slides_definition() -> ToolDefinition {
             }
         }),
     }
+}
+
+fn report_definitions() -> [ToolDefinition; 2] {
+    let format = json!({
+        "type": "string",
+        "enum": ["pdf", "docx"],
+        "description": "pdf when they asked for a PDF. docx when they asked for Word or a .docx. Never the other one."
+    });
+    [
+        ToolDefinition {
+            name: MAKE_REPORT.into(),
+            description: "Make a report, study guide, essay or summary as a real PDF or Word file \
+                          shown in the chat. Use it when they ask for the piece as a PDF or as \
+                          Word. format is pdf for a PDF and docx for Word: pass the one they \
+                          named, never the other. markdown is only the body, in their language, \
+                          starting at the first section heading (##). Do not put in it a title \
+                          page, \"Student:\", a date, a table of contents, or any sentence such \
+                          as \"the report is below\" or \"tap the download button\": those are \
+                          added around the file, and a sentence of yours would be printed inside \
+                          it. Cite a project file as [cite: file name, p. 12] or \
+                          [cite: file name, section 3.2] (or slide 4). Every citation needs the \
+                          file and a page or a section; a file name alone is not a reference. \
+                          pages is how many pages they asked the body to be, not counting the \
+                          title page or the contents, which are added for you. One body page is \
+                          about 300 words, so a 2-page report is about 600 words, and it must \
+                          land within 10%. words is a word count they asked for, within 10%. \
+                          Leave out whichever they did not ask for. Maths is $...$ or $$...$$. \
+                          If a report was already made in this chat and they want that same \
+                          report as the other format, do not call this: call export_report. \
+                          The reply after a successful call is one short sentence and does not \
+                          repeat the report."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "format": format.clone(),
+                    "subject": { "type": "string", "description": "The project or course name. Leave it out and the project's name is used." },
+                    "student": { "type": "string", "description": "The student's name, if they have given it. Otherwise leave it out and a blank line is printed." },
+                    "date": { "type": "string", "description": "Today, in the person's language. Leave it out and it is filled in." },
+                    "pages": { "type": "integer", "minimum": 1, "description": "Body pages they asked for, within 10%. Not the title page or the contents." },
+                    "words": { "type": "integer", "minimum": 50, "description": "Words they asked for, within 10%." },
+                    "markdown": { "type": "string", "description": "The body only: headings, prose, maths and citations. No title page, no contents, no chat sentence." }
+                },
+                "required": ["title", "format", "markdown"]
+            }),
+        },
+        ToolDefinition {
+            name: EXPORT_REPORT.into(),
+            description: "Convert a report already made in this chat to PDF or Word without \
+                          writing it again. Use this, and not make_report, when they want the \
+                          same report, this report, or the one just written, in the other \
+                          format (\"same report as Word\", \"as a PDF\", \"като Word\"). format \
+                          is pdf or docx, the one they asked for now. title is that report's \
+                          title; leave it out for the latest one. Pass no new text. The reply \
+                          is one short sentence."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "format": format,
+                    "title": { "type": "string", "description": "The title the report was made with. Leave it out for the latest report." }
+                },
+                "required": ["format"]
+            }),
+        },
+    ]
 }
 
 fn add_to_document_definition() -> ToolDefinition {
@@ -6290,8 +6796,9 @@ fn project_rule(project: &crate::projects::Context) -> String {
                  parts that are far apart, call cover_project_file once: it reads every \
                  section and says which pages it covered. Do not walk a long file part by \
                  part with read_project_file and then present that slice as the whole. A \
-                 study guide or report from the files is written in full in the reply, not in a \
-                 Word document; a reply that reaches the length limit is carried on for you.",
+                 study guide or report from the files is written in full in the reply, unless they \
+                 asked for it as a PDF or as Word, which is make_report in that format and the reply \
+                 is one sentence; a reply that reaches the length limit is carried on for you.",
             listed.join(", ")
         );
     }
@@ -6704,11 +7211,17 @@ const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the pers
      than the ones you have already shown.";
 
 const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
-     A report, study guide, essay, summary or anything else written to be read goes in full \
-     in the reply, with Markdown headings, however long, even when it is asked for as a \
-     Word document or a PDF: every reply has buttons under it that download it as Word, PDF or Markdown, the one asked for first, so \
-     say that in one line instead of making a file. A letter, CV or form to print, send or \
-     fill in is made with make_document. If you find a mistake in a document, deck or spreadsheet you just made, make it \
+     A report, study guide, essay or summary the person asks for as a PDF is made with \
+     make_report and format \"pdf\"; as Word or a .docx, with format \"docx\". The file appears \
+     in the chat. The reply is one short sentence: it does not repeat the report, it does not \
+     carry a title page or a table of contents, and it does not say to tap a download button, \
+     because that sentence would be printed inside the file. markdown is only the body, starting \
+     at the first heading. Cite each claim taken from a project file as [cite: file name, p. 12] \
+     or [cite: file name, section 3.2], with the page or the section, not the file name alone. \
+     One body page is about 300 words, and the length they asked for has to land within 10%. \
+     When they ask for the same report in the other format, call export_report and do not write \
+     it again. A report they did not ask for as a file goes in full in the reply, with Markdown \
+     headings. A letter, CV or form to print, send or fill in is made with make_document. If you find a mistake in a document, deck or spreadsheet you just made, make it \
      again with the fix rather than describing the mistake. When new material arrives \
      for a document made earlier in this chat, offer to add it with add_to_document; change \
      a deck with edit_slides, sending only what changes; for a spreadsheet, read it back with \
@@ -7039,12 +7552,71 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_report_is_written_in_the_reply_not_only_in_a_file() {
+    fn a_report_asked_as_a_file_is_made_and_the_same_one_is_not_rewritten() {
         let prompt = system_rules(Lang::En, "kimi", (None, None), false, None);
+        assert!(prompt.contains("make_report and format \"pdf\""));
+        assert!(prompt.contains("call export_report and do not write"));
         assert!(prompt.contains("goes in full in the reply"));
-        assert!(prompt.contains("even when it is asked for as a Word document"));
+        assert!(prompt.contains("[cite: file name, p. 12]"));
+        assert!(prompt.contains("within 10%"));
+        assert!(prompt.contains("about 300 words"));
+        assert!(prompt.contains("download button"));
         let make = &document_definitions()[0].description;
         assert!(make.contains("Not for a report, study guide, essay or summary"));
+        let report = &report_definitions()[0].description;
+        assert!(report.contains("format is pdf for a PDF and docx for Word"));
+        assert!(report.contains("do not call this: call export_report"));
+        assert!(report.contains("tap the download button"));
+        let export = &report_definitions()[1].description;
+        assert!(export.contains("without writing it again"));
+        assert!(export.contains("same report"));
+    }
+
+    #[test]
+    fn the_format_they_asked_for_is_the_one_the_report_is_made_in() {
+        assert_eq!(
+            asked_report_format("Write a 2-page report on cells. Give it to me as a PDF."),
+            Some("pdf")
+        );
+        assert_eq!(
+            asked_report_format("Make me a study guide in Word"),
+            Some("docx")
+        );
+        assert_eq!(
+            asked_report_format("Напиши доклад за x, y и z като PDF"),
+            Some("pdf")
+        );
+        assert_eq!(asked_report_format("same report as Word"), Some("docx"));
+        assert_eq!(
+            asked_report_format("Give it to me as a PDF, actually as Word"),
+            Some("docx")
+        );
+        assert_eq!(asked_report_format("Summarise this PDF"), None);
+        assert_eq!(
+            asked_report_format("Help me with these word problems"),
+            None
+        );
+        assert_eq!(asked_report_format("What is the longest word?"), None);
+    }
+
+    #[test]
+    fn the_same_report_as_the_other_format_is_a_conversion() {
+        assert_eq!(report_format_switch("same report as Word"), Some("docx"));
+        assert_eq!(report_format_switch("same report as a PDF"), Some("pdf"));
+        assert_eq!(report_format_switch("същия доклад като Word"), Some("docx"));
+        assert_eq!(report_format_switch("as a PDF"), Some("pdf"));
+        assert_eq!(
+            report_format_switch("same report as Word but add a section on heat"),
+            None
+        );
+        assert_eq!(
+            report_format_switch(
+                "Write a 2-page report comparing photosynthesis and respiration. Give it to me as a PDF."
+            ),
+            None
+        );
+        assert_eq!(report_format_switch("Make me a study guide in Word"), None);
+        assert_eq!(report_format_switch("What does the PDF say?"), None);
     }
 
     #[test]
