@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import { DOCUMENT_ACCEPT, isPhoto, kindOf, MAX_PROJECT_FILE_BYTES, PHOTO_TYPES } from "@/lib/files";
+import { DOCUMENT_ACCEPT, isPhoto, isRecording, kindOf, MAX_PROJECT_FILE_BYTES, PHOTO_TYPES, RECORDING_ACCEPT } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
 import type { ChatSummary, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
@@ -14,7 +14,7 @@ import { StudyPanel } from "./StudyPanel";
 import { IconChevron, IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 12000;
-const ACCEPT = [DOCUMENT_ACCEPT, ...PHOTO_TYPES].join(",");
+const ACCEPT = [DOCUMENT_ACCEPT, ...PHOTO_TYPES, RECORDING_ACCEPT].join(",");
 
 type Pending = { key: number; name: string; progress: number; error?: string };
 type Sort = "added" | "name" | "size";
@@ -80,7 +80,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [draft, setDraft] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [pasting, setPasting] = useState<{ title: string; text: string } | null>(null);
+  const [pasting, setPasting] = useState<{ title: string; text: string; file?: string } | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -174,7 +174,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       const key = ++seq.current;
       const fail = (error: string) => setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
       setPending((ps) => [...ps, { key, name: file.name, progress: 0 }]);
-      if (!kindOf(file.type, file.name) && !isPhoto(file)) {
+      if (!kindOf(file.type, file.name) && !isPhoto(file) && !isRecording(file)) {
         fail(t.projectFileErrors.not_supported);
         return;
       }
@@ -213,9 +213,25 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const addNote = async () => {
     if (!pasting?.text.trim()) return;
     try {
-      await api.projects.addNote(id, pasting.title, pasting.text);
+      if (pasting.file) {
+        const next = await api.projects.editNote(id, pasting.file, pasting.title, pasting.text);
+        setOpen(next.id);
+      } else {
+        await api.projects.addNote(id, pasting.title, pasting.text);
+      }
       setPasting(null);
       update(await api.projects.get(id));
+    } catch (e) {
+      setProblem(reason(e));
+    }
+  };
+
+  // The stored Markdown, not the read text, so editing changes only what was typed.
+  const editNote = async (file: ProjectFile) => {
+    try {
+      const response = await fetch(file.url, { credentials: "include" });
+      if (!response.ok) throw new Error(response.statusText);
+      setPasting({ title: file.name.replace(/\.md$/i, ""), text: await response.text(), file: file.id });
     } catch (e) {
       setProblem(reason(e));
     }
@@ -276,7 +292,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   };
 
   const replace = async (target: string, file: File) => {
-    if (!kindOf(file.type, file.name) && !isPhoto(file)) {
+    if (!kindOf(file.type, file.name) && !isPhoto(file) && !isRecording(file)) {
       setProblem(t.projectFileErrors.not_supported);
       return;
     }
@@ -527,7 +543,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                 className="min-h-32 w-full resize-y rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm leading-relaxed text-ink outline-none placeholder:text-faint focus:border-accent"
               />
               <button type="button" disabled={!pasting.text.trim()} onClick={() => void addNote()} className={`${button} self-end`}>
-                {t.addNote}
+                {pasting.file ? t.saveNote : t.addNote}
               </button>
             </div>
           )}
@@ -674,6 +690,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                           onNote={(description) => void changeFile(() => api.projects.changeFile(id, f.id, { description }))}
                           onSwitch={() => void changeFile(() => api.projects.changeFile(id, f.id, { enabled: !f.enabled }))}
                           onPreview={() => setPreviewing(f.id)}
+                          onEdit={() => void editNote(f)}
                           onReplace={() => {
                             replacing.current = f.id;
                             replacer.current?.click();
@@ -793,12 +810,13 @@ type DetailsProps = {
   onNote: (description: string) => void;
   onSwitch: () => void;
   onPreview: () => void;
+  onEdit: () => void;
   onReplace: () => void;
   onRestore: (version: string) => void;
   onRefresh: () => void;
 };
 
-function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onRestore, onRefresh }: DetailsProps) {
+function FileDetails({ file, editor, onNote, onSwitch, onPreview, onEdit, onReplace, onRestore, onRefresh }: DetailsProps) {
   const { t } = useI18n();
   const link = "label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent disabled:text-faint disabled:no-underline";
   return (
@@ -830,6 +848,11 @@ function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onR
             <button type="button" onClick={onSwitch} className={link}>
               {file.enabled ? t.fileSwitchOff : t.fileSwitchOn}
             </button>
+            {file.media_type === "text/markdown" && !file.origin && (
+              <button type="button" onClick={onEdit} className={link}>
+                {t.editNote}
+              </button>
+            )}
             {file.origin_url ? (
               <button type="button" onClick={onRefresh} className={link}>
                 {t.fileRefresh}

@@ -20,6 +20,7 @@ mod models;
 mod prices;
 mod projects;
 mod queue;
+mod recording;
 mod reply_text;
 mod report;
 mod retrieve;

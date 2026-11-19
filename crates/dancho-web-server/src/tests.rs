@@ -4472,6 +4472,7 @@ async fn pasted_text_is_a_project_source_and_can_be_edited() {
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json(&body)["name"], "Бележки от срещата.md");
     let edited = json(&body)["id"].as_str().unwrap().to_owned();
     assert_eq!(await_file(&app, &id, &edited).await["status"], "ready");
     ask("А сега?").await;
@@ -4487,6 +4488,176 @@ async fn pasted_text_is_a_project_source_and_can_be_edited() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Stand-ins for ffprobe and ffmpeg: every recording is 21:40.5 long, and a
+/// piece is the text `piece-<start>`.
+fn fake_splitter() -> crate::recording::Splitter {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("dancho-ffmpeg-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let probe = dir.join("ffprobe");
+    let cut = dir.join("ffmpeg");
+    std::fs::write(&probe, "#!/bin/sh\nprintf '1300.5\\n'\n").unwrap();
+    std::fs::write(
+        &cut,
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -ss ] && printf 'piece-%s' \"$2\"; shift; done\n",
+    )
+    .unwrap();
+    for script in [&probe, &cut] {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    crate::recording::Splitter::new(cut.display().to_string(), probe.display().to_string())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_lecture_recording_is_transcribed_with_times() {
+    let pieces = Arc::new(Mutex::new(Vec::<String>::new()));
+    let heard = pieces.clone();
+    let stt = Router::new().route(
+        "/stt",
+        axum::routing::post(move |body: axum::body::Bytes| {
+            let heard = heard.clone();
+            async move {
+                let body = String::from_utf8_lossy(&body).into_owned();
+                let piece = ["piece-0.000", "piece-600.000", "piece-1200.000"]
+                    .into_iter()
+                    .find(|p| body.contains(p))
+                    .unwrap_or("none");
+                heard.lock().unwrap().push(piece.to_owned());
+                let words = match piece {
+                    "piece-0.000" => json!([
+                        { "text": "Здравейте,", "start": 0.4, "type": "word" },
+                        { "text": " ", "start": 0.9, "type": "spacing" },
+                        { "text": "студенти.", "start": 1.0, "type": "word" },
+                        { "text": "(смях)", "start": 2.0, "type": "audio_event" },
+                    ]),
+                    "piece-600.000" => {
+                        json!([{ "text": "Митохондриите", "start": 5.2, "type": "word" }])
+                    }
+                    _ => json!([{ "text": "Край.", "start": 90.0, "type": "word" }]),
+                };
+                axum::Json(json!({ "language_code": "bul", "text": "", "words": words }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, stt).await.unwrap() });
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("At 10:05.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor())
+            .with_splitter(fake_splitter())
+            .with_voice(crate::voice::Transcriber::with_endpoint(
+                format!("http://{addr}/stt"),
+                "eleven-key".into(),
+            )),
+    );
+    let other = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let deaf = api::router(
+        Engine::new(other.clone(), Tools::new(None), factory.clone())
+            .with_files(crate::images::Store::new(dir, other, None).unwrap())
+            .with_extractor(project_extractor()),
+    );
+    let upload = |app: &Router, for_project: bool| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/uploads")
+            .header("content-type", "application/octet-stream")
+            .header("x-filename", "lecture.mp3");
+        if for_project {
+            request = request.header("x-for", "project");
+        }
+        let request = request
+            .body(Body::from(&b"ID3\x04\0\0\0\0\0\0 lecture"[..]))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+            )
+        }
+    };
+    let (status, _) = upload(&app, false).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, _) = upload(&deaf, true).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, saved) = upload(&app, true).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["media_type"], "audio/mpeg");
+    let file = saved["id"].as_str().unwrap().to_owned();
+
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Биология" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let read = await_file(&app, &id, &file).await;
+    assert_eq!(read["status"], "ready", "{read}");
+    assert_eq!(
+        *pieces.lock().unwrap(),
+        ["piece-0.000", "piece-600.000", "piece-1200.000"]
+    );
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Кога говори за митохондриите?" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("Transcript of a recording, 21:40 long, in bul."),
+        "{prompt}"
+    );
+    assert!(prompt.contains("[0:00] Здравейте, студенти."), "{prompt}");
+    assert!(prompt.contains("[10:05] Митохондриите"), "{prompt}");
+    assert!(prompt.contains("[21:30] Край."), "{prompt}");
+    assert!(!prompt.contains("(смях)"), "{prompt}");
+    assert!(prompt.contains("give the time of the passage"), "{prompt}");
 }
 
 #[tokio::test]
