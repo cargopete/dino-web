@@ -10,6 +10,7 @@ use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
+use axum::routing::patch;
 use axum::routing::post;
 use axum::routing::put;
 use serde::Deserialize;
@@ -79,6 +80,34 @@ pub fn routes() -> Router<Engine> {
         )
         .route("/api/projects/{id}/files/{file}/retry", post(retry_file))
         .route("/api/projects/{id}/files/{file}/text", get(cited_text))
+        .route("/api/projects/{id}/members", post(add_member))
+        .route(
+            "/api/projects/{id}/members/{member}",
+            patch(change_member).delete(remove_member),
+        )
+}
+
+/// What a person may do in a project. The order is the order of rank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Reads the files and instructions and starts their own chats.
+    Viewer,
+    /// Also changes the instructions and the files.
+    Editor,
+    /// Also renames, deletes and shares the project.
+    Owner,
+}
+
+impl Role {
+    fn parse(role: &str) -> Option<Self> {
+        match role {
+            "owner" => Some(Self::Owner),
+            "editor" => Some(Self::Editor),
+            "viewer" => Some(Self::Viewer),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -86,6 +115,9 @@ struct Summary {
     id: String,
     name: String,
     updated_at: String,
+    role: String,
+    /// The owner's name, on a project shared with this person.
+    shared_by: Option<String>,
     #[serde(flatten)]
     settings: Settings,
 }
@@ -149,6 +181,16 @@ struct Project {
     /// Ready text given whole in every chat, and ready text searched instead.
     in_context: Used,
     searched: Used,
+    role: Role,
+    owner: Member,
+    members: Vec<Member>,
+}
+
+#[derive(Serialize, FromRow)]
+struct Member {
+    id: String,
+    name: String,
+    role: String,
 }
 
 #[derive(Serialize)]
@@ -164,7 +206,7 @@ struct Used {
 }
 
 #[derive(Serialize)]
-struct ProjectFile {
+pub(crate) struct ProjectFile {
     id: String,
     url: String,
     name: String,
@@ -184,6 +226,10 @@ struct ProjectFile {
     enabled: bool,
     /// Earlier uploads this one replaced, newest first.
     versions: Vec<Version>,
+    /// `url`, `drive` or `youtube` for a file added from a link.
+    origin: Option<String>,
+    origin_url: Option<String>,
+    fetched_at: Option<String>,
     /// For a ready file: it is given whole in every chat, not searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     in_context: Option<bool>,
@@ -223,14 +269,61 @@ fn clean_name(name: &str) -> ApiResult<String> {
     Ok(name)
 }
 
-/// Whether the project is this person's. Every route goes through it.
-pub async fn owns(pool: &SqlitePool, user: &str, project: &str) -> anyhow::Result<bool> {
-    let found: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ? AND user_id = ?")
-            .bind(project)
-            .bind(user)
-            .fetch_optional(pool)
-            .await?;
+/// This person's role in the project, `None` if they have none or there is
+/// no such project. Every project route goes through it.
+pub async fn role(pool: &SqlitePool, user: &str, project: &str) -> anyhow::Result<Option<Role>> {
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT CASE WHEN p.user_id = ? THEN 'owner' ELSE m.role END FROM projects p \
+         LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ? \
+         WHERE p.id = ? AND (p.user_id = ? OR m.user_id IS NOT NULL)",
+    )
+    .bind(user)
+    .bind(user)
+    .bind(project)
+    .bind(user)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.as_deref().and_then(Role::parse))
+}
+
+/// The person's role if it is at least `needed`. A project they cannot see
+/// at all is not found, so its id says nothing.
+pub(crate) async fn allowed(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    needed: Role,
+) -> ApiResult<Role> {
+    match role(&engine.pool, user, project).await? {
+        None => Err(not_found()),
+        Some(role) if role < needed => Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            match needed {
+                Role::Owner => "only the project's owner can do that",
+                _ => "this project is shared with you to read only",
+            },
+        )),
+        Some(role) => Ok(role),
+    }
+}
+
+/// Whether this person may download a file through a project they are in.
+pub async fn shares_file(pool: &SqlitePool, user: &str, file: &str) -> anyhow::Result<bool> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM projects p \
+         LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ? \
+         WHERE (p.user_id = ? OR m.user_id IS NOT NULL) AND ( \
+           EXISTS (SELECT 1 FROM project_files pf WHERE pf.project_id = p.id AND pf.file_id = ?) \
+           OR EXISTS (SELECT 1 FROM project_file_versions v WHERE v.project_id = p.id AND v.file_id = ?)) \
+         LIMIT 1",
+    )
+    .bind(user)
+    .bind(user)
+    .bind(file)
+    .bind(file)
+    .fetch_optional(pool)
+    .await?;
     Ok(found.is_some())
 }
 
@@ -239,9 +332,16 @@ async fn list(
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Vec<Summary>>> {
     let rows: Vec<SummaryRow> = sqlx::query_as(&format!(
-        "SELECT id, name, updated_at, {SETTINGS_COLUMNS} FROM projects WHERE user_id = ? \
-             ORDER BY updated_at DESC"
+        "SELECT p.id, p.name, p.updated_at, \
+         CASE WHEN p.user_id = ? THEN 'owner' ELSE m.role END AS role, \
+         CASE WHEN p.user_id = ? THEN NULL ELSE coalesce(u.username, u.name) END AS shared_by, \
+         {SETTINGS_COLUMNS} FROM projects p JOIN users u ON u.id = p.user_id \
+         LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ? \
+         WHERE p.user_id = ? OR m.user_id IS NOT NULL ORDER BY p.updated_at DESC"
     ))
+    .bind(&user)
+    .bind(&user)
+    .bind(&user)
     .bind(&user)
     .fetch_all(&engine.pool)
     .await
@@ -252,6 +352,8 @@ async fn list(
                 id: row.id,
                 name: row.name,
                 updated_at: row.updated_at,
+                role: row.role,
+                shared_by: row.shared_by,
                 settings: Settings::from((
                     row.description,
                     row.default_model,
@@ -269,6 +371,8 @@ struct SummaryRow {
     id: String,
     name: String,
     updated_at: String,
+    role: String,
+    shared_by: Option<String>,
     description: String,
     default_model: Option<String>,
     web_search: bool,
@@ -299,18 +403,33 @@ async fn create(
     Ok((StatusCode::CREATED, Json(project)))
 }
 
-async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Project>> {
-    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT name, instructions, updated_at, memory, memory_mode FROM projects \
-         WHERE id = ? AND user_id = ?",
+async fn members(pool: &SqlitePool, project: &str) -> anyhow::Result<Vec<Member>> {
+    Ok(sqlx::query_as(
+        "SELECT u.id, coalesce(u.username, u.name) AS name, m.role FROM project_members m \
+         JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.added_at",
     )
-    .bind(id)
-    .bind(user)
-    .fetch_optional(&engine.pool)
-    .await?;
-    let Some((name, instructions, updated_at, memory, memory_mode)) = row else {
+    .bind(project)
+    .fetch_all(pool)
+    .await?)
+}
+
+async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Project>> {
+    let Some(role) = role(&engine.pool, user, id).await? else {
         return Ok(None);
     };
+    let row: Option<(String, String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT p.name, p.instructions, p.updated_at, p.memory, p.memory_mode, p.user_id, \
+         coalesce(u.username, u.name) FROM projects p JOIN users u ON u.id = p.user_id \
+         WHERE p.id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&engine.pool)
+    .await?;
+    let Some((name, instructions, updated_at, memory, memory_mode, owner_id, owner_name)) = row
+    else {
+        return Ok(None);
+    };
+    let members = members(&engine.pool, id).await?;
     let settings = settings(&engine.pool, id)
         .await?
         .unwrap_or_else(|| Settings::from((String::new(), None, true, false, String::new())));
@@ -381,12 +500,19 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
         used: usage,
         in_context: given,
         searched,
+        role,
+        owner: Member {
+            id: owner_id,
+            name: owner_name,
+            role: "owner".into(),
+        },
+        members,
     }))
 }
 
 const FILE_COLUMNS: &str = "pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
      pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code, \
-     pf.description, pf.enabled";
+     pf.description, pf.enabled, pf.origin, pf.origin_url, pf.fetched_at";
 
 /// How many characters of files `model` is given whole: a quarter of its
 /// window at about three characters a token, within the two limits above.
@@ -434,6 +560,9 @@ struct FileRow {
     error_code: Option<String>,
     description: String,
     enabled: i64,
+    origin: Option<String>,
+    origin_url: Option<String>,
+    fetched_at: Option<String>,
 }
 
 fn shown(
@@ -459,6 +588,9 @@ fn shown(
         description: row.description,
         enabled: row.enabled != 0,
         versions,
+        origin: row.origin,
+        origin_url: row.origin_url,
+        fetched_at: row.fetched_at,
         in_context,
     }
 }
@@ -521,6 +653,12 @@ async fn update(
             "instructions are at most {MAX_INSTRUCTIONS_CHARS} characters"
         )));
     }
+    let needed = if name.is_some() {
+        Role::Owner
+    } else {
+        Role::Editor
+    };
+    allowed(&engine, &user, &id, needed).await?;
     let description = body.description.map(|d| d.trim().to_owned());
     if description
         .as_ref()
@@ -567,7 +705,7 @@ async fn update(
          web_search = coalesce(?, web_search), strict_grounding = coalesce(?, strict_grounding), \
          starters = coalesce(?, starters), memory = coalesce(?, memory), \
          memory_mode = coalesce(?, memory_mode), \
-         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND user_id = ?",
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
     )
     .bind(name)
     .bind(instructions)
@@ -580,7 +718,6 @@ async fn update(
     .bind(memory)
     .bind(body.memory_mode)
     .bind(&id)
-    .bind(&user)
     .execute(&engine.pool)
     .await
     .map_err(anyhow::Error::from)?;
@@ -604,8 +741,19 @@ async fn remove(
     Path(id): Path<String>,
     Query(removal): Query<Removal>,
 ) -> ApiResult<StatusCode> {
+    allowed(&engine, &user, &id, Role::Owner).await?;
     let held = held_files(&engine.pool, &id, None).await?;
     let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
+    let members: Vec<String> =
+        sqlx::query_scalar("SELECT user_id FROM project_members WHERE project_id = ?")
+            .bind(&id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(anyhow::Error::from)?;
+    // Members' chats are theirs; they leave the project rather than go with it.
+    for member in &members {
+        crate::filing::release(&mut tx, member, &id).await?;
+    }
     if removal.keep_chats {
         crate::filing::release(&mut tx, &user, &id).await?;
     }
@@ -620,6 +768,135 @@ async fn remove(
     }
     tx.commit().await.map_err(anyhow::Error::from)?;
     collect(&engine, &held).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct NewMember {
+    username: String,
+    role: Role,
+}
+
+fn member_role(role: Role) -> ApiResult<&'static str> {
+    match role {
+        Role::Editor => Ok("editor"),
+        Role::Viewer => Ok("viewer"),
+        Role::Owner => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "a member is an editor or a viewer",
+        )),
+    }
+}
+
+/// Shares the project with another account, by its username.
+async fn add_member(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<NewMember>,
+) -> ApiResult<(StatusCode, Json<Project>)> {
+    allowed(&engine, &user, &id, Role::Owner).await?;
+    let role = member_role(body.role)?;
+    let username = body.username.trim().trim_start_matches('@').to_lowercase();
+    let found: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(&username)
+        .fetch_optional(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let Some(member) = found else {
+        return Err(ApiError::coded(
+            StatusCode::NOT_FOUND,
+            "no_such_user",
+            "there is no account with that username",
+        ));
+    };
+    if member == user {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "is_owner",
+            "the project is already yours",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, ?) \
+         ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role",
+    )
+    .bind(&id)
+    .bind(&member)
+    .bind(role)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(load(&engine, &user, &id).await?.ok_or_else(not_found)?),
+    ))
+}
+
+#[derive(Deserialize)]
+struct MemberChange {
+    role: Role,
+}
+
+async fn change_member(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, member)): Path<(String, String)>,
+    Json(body): Json<MemberChange>,
+) -> ApiResult<Json<Project>> {
+    allowed(&engine, &user, &id, Role::Owner).await?;
+    let role = member_role(body.role)?;
+    let done =
+        sqlx::query("UPDATE project_members SET role = ? WHERE project_id = ? AND user_id = ?")
+            .bind(role)
+            .bind(&id)
+            .bind(&member)
+            .execute(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    if done.rows_affected() == 0 {
+        return Err(no_member());
+    }
+    Ok(Json(
+        load(&engine, &user, &id).await?.ok_or_else(not_found)?,
+    ))
+}
+
+fn no_member() -> ApiError {
+    ApiError::coded(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "no such member of the project",
+    )
+}
+
+/// The owner removes a member, or a member leaves. Their chats in the project
+/// stay theirs, outside it, so they no longer read its files.
+async fn remove_member(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, member)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    // A member leaving need not know their own id.
+    let member = if member == "me" { user.clone() } else { member };
+    let needed = if member == user {
+        Role::Viewer
+    } else {
+        Role::Owner
+    };
+    allowed(&engine, &user, &id, needed).await?;
+    let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
+    let done = sqlx::query("DELETE FROM project_members WHERE project_id = ? AND user_id = ?")
+        .bind(&id)
+        .bind(&member)
+        .execute(&mut *tx)
+        .await
+        .map_err(anyhow::Error::from)?;
+    if done.rows_affected() == 0 {
+        return Err(no_member());
+    }
+    crate::filing::release(&mut tx, &member, &id).await?;
+    tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -790,9 +1067,7 @@ async fn add_file(
     Path(id): Path<String>,
     Json(body): Json<NewFile>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let (name, sha256) = readable_upload(&engine, &user, &body.file).await?;
     let queued = immediate(&engine, async |conn| {
         // The same upload added twice is one file.
@@ -951,9 +1226,7 @@ async fn replace_file(
     Path((id, file)): Path<(String, String)>,
     Json(body): Json<NewFile>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let (_, sha256) = readable_upload(&engine, &user, &body.file).await?;
     let (dropped, replaced) = immediate(&engine, async |conn| {
         let taken: Option<i64> =
@@ -993,9 +1266,7 @@ async fn restore_file(
     Path((id, file)): Path<(String, String)>,
     Json(body): Json<Restore>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let (dropped, restored) = immediate(&engine, async |conn| {
         let known: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM project_file_versions WHERE project_id = ? AND current = ? AND file_id = ?",
@@ -1038,9 +1309,7 @@ async fn change_file(
     Path((id, file)): Path<(String, String)>,
     Json(body): Json<FileChange>,
 ) -> ApiResult<Json<ProjectFile>> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let name = body.name.as_deref().map(clean_file_name).transpose()?;
     let description = body
         .description
@@ -1112,9 +1381,7 @@ async fn preview(
     Path((id, file)): Path<(String, String)>,
     Query(at): Query<At>,
 ) -> ApiResult<Json<Preview>> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Viewer).await?;
     let row: Option<(String, String, String)> = sqlx::query_as(
         "SELECT name, text, status FROM project_files WHERE project_id = ? AND file_id = ?",
     )
@@ -1208,9 +1475,7 @@ async fn add_note(
     Path(id): Path<String>,
     Json(note): Json<Note>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let file = store_note(&engine, &user, &note).await?;
     add_file(
         State(engine),
@@ -1231,9 +1496,7 @@ async fn edit_note(
     Path((id, file)): Path<(String, String)>,
     Json(note): Json<Note>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let new = store_note(&engine, &user, &note).await?;
     replace_file(
         State(engine),
@@ -1254,9 +1517,7 @@ async fn save_answer(
     Path(id): Path<String>,
     Json(body): Json<Answer>,
 ) -> ApiResult<(StatusCode, Json<Vec<ProjectFile>>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let Some(files) = &engine.files else {
         return Err(unavailable());
     };
@@ -1350,14 +1611,141 @@ async fn free_name(
     Ok(candidate)
 }
 
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+pub(crate) async fn has_origin(
+    pool: &SqlitePool,
+    project: &str,
+    link: &str,
+) -> anyhow::Result<bool> {
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM project_files WHERE project_id = ? AND origin_url = ?")
+            .bind(project)
+            .bind(link)
+            .fetch_optional(pool)
+            .await?;
+    Ok(found.is_some())
+}
+
+/// The link a file was fetched from, and the hash of what came back.
+pub(crate) async fn origin_of(
+    pool: &SqlitePool,
+    project: &str,
+    file: &str,
+) -> ApiResult<Option<(String, Option<String>)>> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT origin_url, sha256 FROM project_files WHERE project_id = ? AND file_id = ?",
+    )
+    .bind(project)
+    .bind(file)
+    .fetch_optional(pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let Some((link, sha256)) = row else {
+        return Err(no_file());
+    };
+    Ok(link.map(|link| (link, sha256)))
+}
+
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+/// Queues an upload fetched from `link` as a new file of the project.
+pub(crate) async fn add_fetched(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    upload: &str,
+    origin: &str,
+    link: &str,
+) -> ApiResult<ProjectFile> {
+    let (name, sha256) = readable_upload(engine, user, upload).await?;
+    let added = immediate(engine, async |conn| {
+        let name = free_name(conn, project, &name).await?;
+        insert_file(conn, project, upload, &name, &sha256).await?;
+        sqlx::query(&format!(
+            "UPDATE project_files SET origin = ?, origin_url = ?, fetched_at = {NOW} \
+             WHERE project_id = ? AND file_id = ?"
+        ))
+        .bind(origin)
+        .bind(link)
+        .bind(project)
+        .bind(upload)
+        .execute(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        file_in(conn, engine, project, upload)
+            .await?
+            .ok_or_else(no_file)
+    })
+    .await?;
+    crate::ingest::poke();
+    Ok(added)
+}
+
+/// A fetch that brought back what the file already holds.
+pub(crate) async fn fetched_again(
+    engine: &Engine,
+    project: &str,
+    file: &str,
+) -> ApiResult<ProjectFile> {
+    let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+    sqlx::query(&format!(
+        "UPDATE project_files SET fetched_at = {NOW} WHERE project_id = ? AND file_id = ?"
+    ))
+    .bind(project)
+    .bind(file)
+    .execute(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    file_in(&mut conn, engine, project, file)
+        .await?
+        .ok_or_else(no_file)
+}
+
+/// A fetch that changed: the new upload takes the file's place, as a
+/// replacement would.
+pub(crate) async fn refetched(
+    engine: &Engine,
+    project: &str,
+    current: &str,
+    upload: &str,
+    sha256: &str,
+) -> ApiResult<ProjectFile> {
+    let (dropped, replaced) = immediate(engine, async |conn| {
+        let dropped = swap(conn, project, current, upload, Some(sha256)).await?;
+        sqlx::query(&format!(
+            "UPDATE project_files SET fetched_at = {NOW} WHERE project_id = ? AND file_id = ?"
+        ))
+        .bind(project)
+        .bind(upload)
+        .execute(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        let replaced = file_in(conn, engine, project, upload)
+            .await?
+            .ok_or_else(no_file)?;
+        Ok((dropped, replaced))
+    })
+    .await?;
+    collect(engine, &dropped).await;
+    crate::ingest::poke();
+    Ok(replaced)
+}
+
 async fn retry_file(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
     Path((id, file)): Path<(String, String)>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let done = sqlx::query(
         "UPDATE project_files SET status = 'queued', progress = 0, read_pages = 0, pages = NULL, \
          empty_pages = 0, ocr_pages = 0, text = '', error = NULL, error_code = NULL \
@@ -1462,9 +1850,7 @@ async fn remove_file(
     CurrentUser(user): CurrentUser,
     Path((id, file)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let held = held_files(&engine.pool, &id, Some(&file)).await?;
     let done = sqlx::query("DELETE FROM project_files WHERE project_id = ? AND file_id = ?")
         .bind(&id)
@@ -1496,9 +1882,7 @@ async fn cited_text(
     Path((id, file)): Path<(String, String)>,
     Query(cited): Query<Cited>,
 ) -> ApiResult<axum::response::Response> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Viewer).await?;
     let name: Option<String> =
         sqlx::query_scalar("SELECT name FROM project_files WHERE project_id = ? AND file_id = ?")
             .bind(&id)
@@ -1638,6 +2022,11 @@ pub async fn context(
     .bind(project)
     .fetch_all(pool)
     .await?;
+    let shared: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = ?)")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
     let notes: Vec<(String, String)> = sqlx::query_as(
         "SELECT name, description FROM project_files \
          WHERE project_id = ? AND status = 'ready' AND enabled = 1 AND description != '' \
@@ -1675,7 +2064,8 @@ pub async fn context(
         web_search,
         strict,
         memory,
-        project_only: memory_mode == PROJECT_ONLY,
+        // Members share the project's note, so their own notes stay out of it.
+        project_only: memory_mode == PROJECT_ONLY || shared,
     }))
 }
 
@@ -2051,6 +2441,8 @@ pub struct Found {
     pub text: String,
     /// From 0 to 1, after keyword and embedding fusion and the rerank.
     pub score: f32,
+    /// The page it was fetched from, for a file added from a link.
+    pub origin_url: Option<String>,
 }
 
 /// How much of the following passage comes with a hit, as an article often
@@ -2068,7 +2460,7 @@ pub async fn search(
     for hit in hits {
         let row: Option<PassageRow> = sqlx::query_as(
             "SELECT project_passages.file_id, pf.name, f.media_type, project_passages.page, \
-               l.label, project_passages.text \
+               l.label, project_passages.text, pf.origin_url \
              FROM project_passages JOIN project_files pf \
                ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
              JOIN files f ON f.id = pf.file_id \
@@ -2088,6 +2480,7 @@ pub async fn search(
             page,
             label,
             text,
+            origin_url,
         }) = row
         else {
             continue;
@@ -2123,6 +2516,7 @@ pub async fn search(
             ocr,
             text,
             score: hit.score,
+            origin_url,
         });
     }
     Ok(found)
@@ -2136,6 +2530,7 @@ struct PassageRow {
     page: Option<i64>,
     label: Option<String>,
     text: String,
+    origin_url: Option<String>,
 }
 
 fn strip_ocr(text: String) -> (bool, String) {

@@ -27,12 +27,13 @@ type Props = {
   onContinue?: () => void;
   onSplit?: (replyId: string) => void;
   onBranch?: (replyId: string) => void;
+  onOpenDocument?: (turn: Turn) => void;
 };
 
-export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch }: Props) {
+export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -67,7 +68,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const study = useMemo(
@@ -141,6 +142,11 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
                   <SaveAsWord turn={turn} />
                   <SaveAsMarkdown turn={turn} />
                 </>
+              )}
+              {onOpenDocument && turn.parts.some((p) => p.kind === "text" && p.text.trim()) && (
+                <button type="button" onClick={() => onOpenDocument(turn)} title={t.openDocumentHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
+                  {t.openDocument}
+                </button>
               )}
               {onBranch && (
                 <button type="button" onClick={() => onBranch(turn.messageId!)} title={t.branchHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
