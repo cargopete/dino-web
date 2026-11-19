@@ -109,11 +109,33 @@ const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word 
      keep names, brands, URLs, numbers and Markdown exactly. Reply with the corrected lines only, \
      one per line, in the same order, with no commentary.";
 
+/// A system prompt whose first `stable` bytes, the project's files, change far
+/// less often than the date and memory after them, so they are cached apart.
+pub struct SystemPrompt {
+    pub text: String,
+    pub stable: usize,
+}
+
+impl SystemPrompt {
+    fn push_str(&mut self, more: &str) {
+        self.text.push_str(more);
+    }
+}
+
+impl From<&str> for SystemPrompt {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            stable: 0,
+        }
+    }
+}
+
 pub trait SessionFactory: Send + Sync {
     fn create(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError>;
 
@@ -122,7 +144,7 @@ pub trait SessionFactory: Send + Sync {
     fn create_for_call(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         self.create(model, system_prompt, tools)
@@ -1417,6 +1439,8 @@ impl Engine {
         });
         if ask.call {
             prompt.push_str(CALL_RULE);
+        } else if ask.chat.socratic {
+            prompt.push_str(SOCRATIC_RULE);
         }
         if !self.ghost && !project.as_ref().is_some_and(|p| p.project_only) {
             let family = db::family_note(&self.accounts).await?;
@@ -4471,7 +4495,24 @@ fn spreadsheet_definition() -> ToolDefinition {
 }
 
 /// `memory` is None in a ghost chat, where nothing is known of the person.
+/// A project's files come first, ahead of the date and memory, so a new day or
+/// an `update_memory` does not re-bill them.
 fn system_prompt(
+    lang: Lang,
+    model: &str,
+    (account, memory): (Option<&str>, Option<&str>),
+    sensitive: bool,
+    project: Option<&crate::projects::Context>,
+) -> SystemPrompt {
+    let head = project.map(project_head).unwrap_or_default();
+    let rest = system_rules(lang, model, (account, memory), sensitive, project);
+    SystemPrompt {
+        stable: head.len(),
+        text: head + &rest,
+    }
+}
+
+fn system_rules(
     lang: Lang,
     model: &str,
     (account, memory): (Option<&str>, Option<&str>),
@@ -4589,32 +4630,46 @@ fn notes_rule(notes: &[(String, String)]) -> String {
     )
 }
 
-fn project_rule(project: &crate::projects::Context) -> String {
+/// The part of a project's prompt that changes only when its files,
+/// instructions or settings do.
+fn project_head(project: &crate::projects::Context) -> String {
     use std::fmt::Write as _;
 
-    let mut rule = format!("This chat is in the person's project \"{}\".", project.name);
+    let mut head = format!("This chat is in the person's project \"{}\".", project.name);
     let instructions = project.instructions.trim();
     if !instructions.is_empty() {
         let _ = write!(
-            rule,
+            head,
             " Their instructions for every chat in it, which you follow:\n<instructions>\n{instructions}\n</instructions>"
         );
     }
+    if !project.whole.is_empty() {
+        head.push_str(&whole_files(&project.whole, grounding(project).1));
+    }
+    head.push_str("\n\n");
+    head
+}
+
+fn project_rule(project: &crate::projects::Context) -> String {
+    use std::fmt::Write as _;
+
+    let mut rule = format!(
+        "This chat is in the project \"{}\" described at the start.",
+        project.name
+    );
     rule.push_str(&project_memory(project));
     let (offline, fallback) = grounding(project);
     rule.push_str(offline);
     if !project.has_ready() {
         rule.push_str(if project.pending.is_empty() {
             "\n\nThe project has no files yet. If asked about its files or documents, say \
-             that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files, and photos \
+             that none have been added, and that PDF, Word, PowerPoint, Excel, CSV, OpenDocument, EPUB, \
+             RTF, text, Markdown and HTML files, pasted text, and photos \
              of handouts or a whiteboard, can be added on the project's page, which opens from its name."
         } else {
             "\n\nThe project's files are not ready to read yet. If asked about them, say they \
              are still being read, and do not treat them as empty."
         });
-    }
-    if !project.whole.is_empty() {
-        rule.push_str(&whole_files(&project.whole, fallback));
     }
     if project.searchable() {
         let listed: Vec<String> = project
@@ -4705,8 +4760,9 @@ const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz
      when it has one, and its page. Write them in the person's language even when the file \
      is in another. A quiz is {\"title\": \"...\", \"questions\": [{\"q\": \"...\", \
      \"options\": [\"...\", \"...\", \"...\", \"...\"], \"answer\": 2, \"explain\": \"...\", \
-     \"source\": 3, \"page\": 41}]}, where answer is the index of the right option, counted \
-     from 0; for a short-answer question leave out options and give answer as the model \
+     \"source\": 3, \"page\": 41, \"topic\": \"...\"}]}, where answer is the index of the right \
+     option, counted from 0, and topic names in two to five words the idea the question \
+     tests, the same words for questions on the same idea; for a short-answer question leave out options and give answer as the model \
      answer's text. Ask ten questions unless told otherwise, mostly multiple choice with four \
      plausible options and the right one in varying places, and test understanding, not \
      wording. The explanation says in a sentence or two why the answer is right. Flashcards \
@@ -4717,6 +4773,20 @@ const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz
      its page, and name the topics to go over again. A study guide is an ordinary reply in \
      Markdown: the key ideas, terms with their definitions, a worked example where the file \
      has one, and a short summary, each point citing its page.";
+
+const SOCRATIC_RULE: &str = "\n\nThis chat is in Socratic mode: the person is learning, \
+     and you tutor them rather than answer for them. Do not give the answer, the solution or \
+     the finished working, even when asked outright; say once, kindly, that this chat is for \
+     working it out together, and that they can switch Socratic off for a straight answer. \
+     Find what they already know, then ask one guiding question at a time, short and \
+     answerable, that moves them a step towards the answer, and wait for their reply. When \
+     they answer, say plainly whether it is right; if it is not, ask a smaller question or \
+     point to the idea they are missing, without correcting it for them. Ground each \
+     question in the project's files where there are any: search or read the passage first, \
+     and point them to its page so they can read it themselves, citing it as usual. When \
+     they reach the answer, confirm it, sum up the idea in a sentence or two, and offer a \
+     harder question on the same idea. Quizzes and flashcards, when asked for, are made as \
+     usual.";
 
 /// The project's note and how to keep it.
 fn project_memory(project: &crate::projects::Context) -> String {
@@ -5129,8 +5199,8 @@ pub(crate) mod tests {
 
     #[test]
     fn prices_lead_in_euro_only_in_bulgarian() {
-        let bg = system_prompt(Lang::Bg, "m", (None, None), false, None);
-        let en = system_prompt(Lang::En, "m", (None, None), false, None);
+        let bg = system_rules(Lang::Bg, "m", (None, None), false, None);
+        let en = system_rules(Lang::En, "m", (None, None), false, None);
         assert!(bg.contains("1 € = 1.95583 лв."));
         assert!(!en.contains("1.95583"));
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
@@ -5263,16 +5333,16 @@ pub(crate) mod tests {
 
     #[test]
     fn the_account_name_is_given_except_in_a_ghost_chat() {
-        let known = system_prompt(Lang::En, "kimi", (Some("a40"), Some("")), false, None);
+        let known = system_rules(Lang::En, "kimi", (Some("a40"), Some("")), false, None);
         assert!(known.contains("signed in as \"a40\""));
         assert!(known.contains("for his family and friends"));
-        let ghost = system_prompt(Lang::En, "kimi", (Some("a40"), None), false, None);
+        let ghost = system_rules(Lang::En, "kimi", (Some("a40"), None), false, None);
         assert!(!ghost.contains("a40"));
     }
 
     #[test]
     fn the_10_nov_rules_are_in_the_prompt() {
-        let bg = system_prompt(Lang::Bg, "kimi", (None, None), false, None);
+        let bg = system_rules(Lang::Bg, "kimi", (None, None), false, None);
         for rule in [
             "work it out step by step",
             "never name a shop or site you did not see",
@@ -5291,7 +5361,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_report_is_written_in_the_reply_not_only_in_a_file() {
-        let prompt = system_prompt(Lang::En, "kimi", (None, None), false, None);
+        let prompt = system_rules(Lang::En, "kimi", (None, None), false, None);
         assert!(prompt.contains("goes in full in the reply"));
         assert!(prompt.contains("even when it is asked for as a Word document"));
         let make = &document_definitions()[0].description;
@@ -5300,7 +5370,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_prompt_names_the_maths_delimiters_that_render() {
-        let prompt = system_prompt(Lang::En, "kimi", (None, None), false, None);
+        let prompt = system_rules(Lang::En, "kimi", (None, None), false, None);
         assert!(prompt.contains("write $...$ inside a sentence and $$...$$"));
         assert!(prompt.contains(r"\(...\) and \[...\] work too"));
         assert!(prompt.contains("```mermaid"));

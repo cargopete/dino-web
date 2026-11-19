@@ -34,9 +34,11 @@ type Props = {
   // Uploads for a ghost chat go to its own store, so they are deleted with it.
   mode: Mode;
   onCall?: () => void;
+  // Offered in a project's kept chats.
+  socratic?: { on: boolean; toggle: () => void };
 };
 
-export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onCall }: Props) {
+export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onCall, socratic }: Props) {
   const ghost = mode !== "kept";
   const sensitive = mode === "sensitive";
   const [text, setText] = useState("");
@@ -350,6 +352,17 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
               className={`rounded-[6px] px-2 py-1 font-mono text-[0.7rem] tracking-[0.06em] uppercase transition ${research ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
             >
               {t.research}
+            </button>
+          )}
+          {socratic && (
+            <button
+              type="button"
+              onClick={socratic.toggle}
+              aria-pressed={socratic.on}
+              title={t.socraticHint}
+              className={`rounded-[6px] px-2 py-1 font-mono text-[0.7rem] tracking-[0.06em] uppercase transition ${socratic.on ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
+            >
+              {t.socratic}
             </button>
           )}
           {models.current && (
