@@ -63,6 +63,8 @@ const TONE: Record<FileKind, string> = {
   TXT: "bg-inset text-muted",
   MD: "bg-inset text-muted",
   HTML: "bg-inset text-muted",
+  DOC: "bg-wash-blue text-accent",
+  PPT: "bg-wash-rust text-rust",
 };
 
 // Any other kind, such as a file a sensitive chat read in the browser, is neutral.

@@ -50,4 +50,13 @@ sudo apt-get install -y libreoffice-impress libreoffice-writer fonts-liberation 
 
 `fonts-liberation` matches Arial's widths, which the slide layout is measured
 in, and has Cyrillic. Without LibreOffice the original file is still offered
-and the trace notes why there is no PDF.
+and the trace notes why there is no PDF. LibreOffice also reads old `.doc` and
+`.ppt` project files, which are converted to their modern form first.
+
+Lecture recordings added to a project are cut into ten-minute pieces with
+ffmpeg and transcribed with ElevenLabs Scribe (`ELEVENLABS_API_KEY`, the key
+dictation uses):
+
+```sh
+sudo apt-get install -y ffmpeg
+```

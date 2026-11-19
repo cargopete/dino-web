@@ -308,6 +308,26 @@ def check_structure(tmp):
     assert "| Q2 | 520 |" in text, text
 
 
+def check_legacy(tmp):
+    """Word 97 and PowerPoint 97 files, made from the structured ones by LibreOffice."""
+    import shutil
+
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        print("skipped .doc and .ppt: LibreOffice is not installed")
+        return
+    for modern, old in (("structured.docx", "doc"), ("structured.pptx", "ppt")):
+        subprocess.run(
+            [soffice, f"-env:UserInstallation=file://{tmp}/profile", "--headless",
+             "--convert-to", old, "--outdir", str(tmp / "legacy"), str(tmp / modern)],
+            capture_output=True, check=True, timeout=120,
+        )
+    text = run_extract(tmp / "legacy" / "structured.doc", "application/msword", ocr=False)
+    assert "## Lease" in text and "| Month | Rent |" in text, text
+    text = run_extract(tmp / "legacy" / "structured.ppt", "application/vnd.ms-powerpoint")
+    assert text.startswith("[file pages=") and "Rent in 2027" in text, text
+
+
 def run_extract(path, media_type="application/pdf", ocr=True):
     proc = subprocess.run(
         [sys.executable, str(EXTRACT), str(path), media_type, *(["ocr"] if ocr else [])],
@@ -369,6 +389,7 @@ def check():
         assert marks[29] == "[page 30: p. 20]", marks
 
         check_structure(tmp)
+        check_legacy(tmp)
         check_formats(tmp)
         check_photo(tmp)
     print("extract.py: mixed PDF, OCR accuracy, 40-page textbook, printed page numbers and structure ok")

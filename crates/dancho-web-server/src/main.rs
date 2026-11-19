@@ -21,6 +21,7 @@ mod prices;
 mod projects;
 mod queue;
 mod quotes;
+mod recording;
 mod reply_text;
 mod report;
 mod retrieve;

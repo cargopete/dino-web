@@ -30,6 +30,10 @@ EPUB = "application/epub+zip"
 ODT = "application/vnd.oasis.opendocument.text"
 ODP = "application/vnd.oasis.opendocument.presentation"
 RTF = "application/rtf"
+DOC = "application/msword"
+PPT = "application/vnd.ms-powerpoint"
+# LibreOffice opening a legacy file; a cold start alone takes a few seconds.
+OFFICE_SECONDS = 50
 # A text file above this is a dump or a log, not something to read.
 MAX_TEXT_BYTES = 50_000_000
 # The first line of a figure's caption, as textbooks in English and Bulgarian print it.
@@ -1148,6 +1152,42 @@ def rtf(path):
     return "\n".join(line for line in lines if line)
 
 
+def legacy(path, kind, read, ocr):
+    """A Word 97 or PowerPoint 97 file, converted by LibreOffice to its modern
+    form and read as that."""
+    import os
+    import shutil
+    import tempfile
+
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        sys.exit("old Word and PowerPoint files need LibreOffice on the server")
+    with tempfile.TemporaryDirectory(prefix="dancho-read-") as work:
+        # Its import filter goes by extension, and two conversions sharing a
+        # profile wait on each other's lock.
+        source = os.path.join(work, f"in.{kind[:-1]}")
+        shutil.copyfile(path, source)
+        command = [
+            soffice,
+            "-env:UserInstallation=file://" + os.path.join(work, "profile"),
+            "--headless",
+            "--convert-to",
+            kind,
+            "--outdir",
+            work,
+            source,
+        ]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=OFFICE_SECONDS, check=False)
+        except subprocess.TimeoutExpired:
+            sys.exit("LibreOffice took too long to open the file")
+        made = os.path.join(work, f"in.{kind}")
+        if not os.path.exists(made):
+            said = (done.stderr or done.stdout).strip().splitlines()
+            sys.exit(f"LibreOffice could not open the file: {said[-1] if said else f'exit {done.returncode}'}")
+        return read(made, ocr=ocr)
+
+
 def main():
     path, media_type = sys.argv[1], sys.argv[2]
     # `ocr` is the project ingest. A file sent in a chat is read without it,
@@ -1181,7 +1221,10 @@ def main():
         text = odp(path, ocr=ocr)
     elif media_type == RTF:
         text = rtf(path)
-
+    elif media_type == DOC:
+        text = legacy(path, "docx", docx, ocr)
+    elif media_type == PPT:
+        text = legacy(path, "pptx", pptx, ocr)
     else:
         sys.exit(f"cannot read {media_type}")
     sys.stdout.write(text)
