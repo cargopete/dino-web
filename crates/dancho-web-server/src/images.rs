@@ -486,6 +486,9 @@ pub async fn sniff_file(
             if buf[..n].starts_with(b"%PDF-") {
                 return Ok(Some(PDF));
             }
+            if let Some(kind) = sniff_head(&buf[..n]) {
+                return Ok(Some(kind));
+            }
         }
         let mut window = std::mem::take(&mut overlap);
         window.extend_from_slice(&buf[..n]);
@@ -530,7 +533,40 @@ pub async fn sniff_file(
     if !saw_nul && ext.as_deref() == Some("xls") {
         return Ok(Some(crate::docs::XLS));
     }
+    if !saw_nul && let Some(kind) = text_by_name(ext.as_deref()) {
+        return Ok(Some(kind));
+    }
     Ok(None)
+}
+
+/// Kinds that say what they are in their first bytes: an `OpenDocument` file
+/// or an e-book opens with its type, stored uncompressed, and RTF with `{\rtf`.
+fn sniff_head(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"{\\rtf") {
+        return Some(crate::docs::RTF);
+    }
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return None;
+    }
+    let typed = bytes.get(30..)?.strip_prefix(b"mimetype")?;
+    [
+        crate::docs::ODS,
+        crate::docs::ODT,
+        crate::docs::ODP,
+        crate::docs::EPUB,
+    ]
+    .into_iter()
+    .find(|kind| typed.starts_with(kind.as_bytes()))
+}
+
+/// Plain text has no signature, so its name says what it is.
+fn text_by_name(ext: Option<&str>) -> Option<&'static str> {
+    match ext? {
+        "txt" | "text" => Some(crate::docs::TXT),
+        "md" | "markdown" => Some(crate::docs::MD),
+        "html" | "htm" => Some(crate::docs::HTML),
+        _ => None,
+    }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -553,13 +589,10 @@ pub fn sniff_document(bytes: &[u8], name: &str) -> Option<&'static str> {
     if bytes.starts_with(b"%PDF-") {
         return Some(PDF);
     }
+    if let Some(kind) = sniff_head(bytes) {
+        return Some(kind);
+    }
     if bytes.starts_with(b"PK\x03\x04") {
-        // An OpenDocument zip opens with its type, stored uncompressed.
-        if bytes.get(30..).is_some_and(|b| {
-            b.starts_with(b"mimetypeapplication/vnd.oasis.opendocument.spreadsheet")
-        }) {
-            return Some(crate::docs::ODS);
-        }
         return if holds(b"word/document.xml") {
             Some(crate::docs::DOCX)
         } else if holds(b"ppt/presentation.xml") {
@@ -581,6 +614,9 @@ pub fn sniff_document(bytes: &[u8], name: &str) -> Option<&'static str> {
     let text = !bytes.contains(&0);
     if ext.as_deref() == Some("csv") {
         return text.then_some(crate::docs::CSV);
+    }
+    if let Some(kind) = text_by_name(ext.as_deref()) {
+        return text.then_some(kind);
     }
     // Banks and accounting programs save HTML or XML tables as .xls, which Excel opens.
     (ext.as_deref() == Some("xls") && text).then_some(crate::docs::XLS)
@@ -628,7 +664,16 @@ mod tests {
             Some(CSV)
         );
         assert_eq!(sniff_document(b"a,b\0", "a.csv"), None);
-        assert_eq!(sniff_document(b"a,b\n", "a.txt"), None);
+        assert_eq!(sniff_document(b"a,b\n", "a.txt"), Some(crate::docs::TXT));
+        assert_eq!(
+            sniff_document("# Бележки".as_bytes(), "a.MD"),
+            Some(crate::docs::MD)
+        );
+        assert_eq!(sniff_document(b"a\0b", "a.txt"), None);
+        assert_eq!(
+            sniff_document(b"{\\rtf1\\ansi x}", "a.rtf"),
+            Some(crate::docs::RTF)
+        );
         assert_eq!(sniff_document(b"\xD0\xCF\x11\xE0 old .doc", "a.doc"), None);
     }
 
@@ -660,12 +705,23 @@ mod tests {
             bytes
         };
         assert_eq!(sniff_document(&zip("spreadsheet"), "a.ods"), Some(ODS));
-        assert_eq!(sniff_document(&zip("text"), "a.odt"), None);
+        assert_eq!(
+            sniff_document(&zip("text"), "a.odt"),
+            Some(crate::docs::ODT)
+        );
+        assert_eq!(
+            sniff_document(&zip("presentation"), "a.odp"),
+            Some(crate::docs::ODP)
+        );
+        let mut epub = b"PK\x03\x04".to_vec();
+        epub.extend([0; 26]);
+        epub.extend(b"mimetypeapplication/epub+zipPK");
+        assert_eq!(sniff_document(&epub, "book.epub"), Some(crate::docs::EPUB));
         assert_eq!(
             sniff_document(b"<html><table><tr><td>1</td></tr></table>", "Bank.XLS"),
             Some(XLS)
         );
-        assert_eq!(sniff_document(b"<html>", "a.htm"), None);
+        assert_eq!(sniff_document(b"<html>", "a.htm"), Some(crate::docs::HTML));
         assert_eq!(sniff_document(b"a\0b", "a.xls"), None);
     }
 }
