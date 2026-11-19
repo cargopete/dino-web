@@ -656,17 +656,30 @@ async fn consent(
 }
 
 /// Removes the account and, through the foreign keys, every chat, message,
-/// trace, piece of feedback, session and count that belonged to it.
+/// trace, piece of feedback, session and count that belonged to it, and the
+/// files it had on disk.
 async fn delete_account(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
 ) -> Result<Response, ApiError> {
     let settings = password_auth(&engine)?;
+    let files: Vec<String> = sqlx::query_scalar("SELECT id FROM files WHERE user_id = ?")
+        .bind(&user)
+        .fetch_all(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
     sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(&user)
         .execute(&engine.pool)
         .await
         .map_err(anyhow::Error::from)?;
+    if let Some(store) = &engine.files {
+        for id in files {
+            if let Err(error) = store.remove(&id).await {
+                tracing::warn!(file = %id, "a deleted account's file stayed on disk: {error:#}");
+            }
+        }
+    }
     engine.forget_ghosts(&user).await?;
     tracing::info!(user = %user, "account deleted");
     let cleared = set_cookie(settings, "", 0);

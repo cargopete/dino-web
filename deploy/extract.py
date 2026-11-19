@@ -98,24 +98,98 @@ def ocr_langs():
     return _LANGS
 
 
+def kill_tree(pid):
+    """Kills `pid` and every process still listed as its child. A timed-out
+    page must not leave tesseract or soffice.bin writing into the temp dir."""
+    import os
+    import signal
+
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children") as children:
+            kids = children.read().split()
+    except OSError:
+        kids = []
+    for kid in kids:
+        try:
+            kill_tree(int(kid))
+        except ValueError:
+            continue
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def run_bounded(command, *, timeout, cwd=None, env=None, input=None):
+    """Runs `command`. On a timeout, or if this process is interrupted while it
+    is still going, its children are killed too. Returns (code, stdout, stderr)
+    as bytes."""
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        env=env,
+        # Its own session, so killing the tree does not include us.
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(input=input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc.pid)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        if proc.poll() is None:
+            kill_tree(proc.pid)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+    return proc.returncode, out, err
+
+
 def ocr_bytes(blob):
-    """Text in a page image, or empty when OCR is missing, slow or useless."""
+    """Text in a page image, or empty when OCR is missing, slow or useless.
+
+    The image is a file in a directory this function removes, not a pipe.
+    Tesseract copies a pipe to its own temp file, and a page that runs long
+    enough to be killed leaves that file behind: a scanned book is tens of
+    megabytes a page, which is how the disk filled up.
+    """
     langs = ocr_langs()
     if not langs or not blob:
         return ""
+    import os
+    import tempfile
+
     try:
-        proc = subprocess.run(
-            ["tesseract", "stdin", "stdout", "-l", langs, "--psm", "6"],
-            input=blob,
-            capture_output=True,
-            timeout=PAGE_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        with tempfile.TemporaryDirectory(prefix="dancho-ocr-") as work:
+            image = os.path.join(work, "page.png")
+            with open(image, "wb") as handle:
+                handle.write(blob)
+            env = os.environ.copy()
+            env["TMPDIR"] = work
+            env["TEMP"] = work
+            env["TMP"] = work
+            try:
+                code, out, _err = run_bounded(
+                    ["tesseract", image, "stdout", "-l", langs, "--psm", "6"],
+                    timeout=PAGE_SECONDS,
+                    cwd=work,
+                    env=env,
+                )
+            except subprocess.TimeoutExpired:
+                return ""
+            if code != 0:
+                return ""
+            return out.decode("utf-8", "replace").strip()
+    except OSError:
         return ""
-    if proc.returncode != 0:
-        return ""
-    return proc.stdout.decode("utf-8", "replace").strip()
 
 
 def from_images(text, blobs):
@@ -1065,12 +1139,13 @@ def render(path, media_type, out_dir, pages):
             # LibreOffice picks its import filter by extension, and a stored file has none.
             deck = os.path.join(tmp, "in.pptx" if media_type == PPTX else "in.ppt")
             shutil.copyfile(path, deck)
-            subprocess.run(
-                [soffice, "-env:UserInstallation=file://" + os.path.join(tmp, "profile"), "--headless", "--convert-to", "pdf", "--outdir", tmp, deck],
-                capture_output=True,
-                timeout=240,
-                check=False,
-            )
+            try:
+                run_bounded(
+                    [soffice, "-env:UserInstallation=file://" + os.path.join(tmp, "profile"), "--headless", "--convert-to", "pdf", "--outdir", tmp, deck],
+                    timeout=240,
+                )
+            except subprocess.TimeoutExpired:
+                sys.exit("LibreOffice took too long to draw the slides")
             source = os.path.join(tmp, "in.pdf")
             if not os.path.exists(source):
                 sys.exit("the deck could not be turned into pages")
@@ -1420,13 +1495,13 @@ def legacy(path, kind, read, ocr):
             source,
         ]
         try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=OFFICE_SECONDS, check=False)
+            code, out, err = run_bounded(command, timeout=OFFICE_SECONDS)
         except subprocess.TimeoutExpired:
             sys.exit("LibreOffice took too long to open the file")
         made = os.path.join(work, f"in.{kind}")
         if not os.path.exists(made):
-            said = (done.stderr or done.stdout).strip().splitlines()
-            sys.exit(f"LibreOffice could not open the file: {said[-1] if said else f'exit {done.returncode}'}")
+            said = (err or out).decode("utf-8", "replace").strip().splitlines()
+            sys.exit(f"LibreOffice could not open the file: {said[-1] if said else f'exit {code}'}")
         return read(made, ocr=ocr)
 
 

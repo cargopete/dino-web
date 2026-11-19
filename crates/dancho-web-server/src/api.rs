@@ -166,8 +166,53 @@ impl From<anyhow::Error> for ApiError {
 
 type ApiResult<T> = Result<T, ApiError>;
 
-async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "ok": true, "version": crate::VERSION, "commit": crate::COMMIT }))
+async fn health(State(engine): State<Engine>) -> Json<serde_json::Value> {
+    Json(health_body(&engine))
+}
+
+fn health_body(engine: &Engine) -> serde_json::Value {
+    let data = match &engine.files {
+        Some(files) => files.root().to_path_buf(),
+        None => std::env::temp_dir(),
+    };
+    let temp = std::env::temp_dir();
+    let data_usage = crate::disk::usage(&data);
+    let temp_usage = crate::disk::usage(&temp).filter(|temp_usage| {
+        data_usage.is_none_or(|data_usage| !data_usage.same_device(*temp_usage))
+    });
+    let mut body = json!({
+        "ok": true,
+        "version": crate::VERSION,
+        "commit": crate::COMMIT,
+    });
+    if let Some(usage) = data_usage {
+        body["disk"] = disk_json(usage);
+    }
+    if let Some(usage) = temp_usage {
+        body["temp"] = disk_json(usage);
+    }
+    let warning = [
+        data_usage.map(|u| (u, false)),
+        temp_usage.map(|u| (u, true)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|(usage, temporary)| crate::disk::warning(usage.used_percent, temporary))
+    .collect::<Vec<_>>()
+    .join("; ");
+    if !warning.is_empty() {
+        body["warning"] = json!(warning);
+    }
+    body
+}
+
+fn disk_json(usage: crate::disk::Usage) -> serde_json::Value {
+    json!({
+        "free_bytes": usage.free_bytes,
+        "used_bytes": usage.used_bytes,
+        "total_bytes": usage.total_bytes,
+        "used_percent": usage.used_percent,
+    })
 }
 
 async fn list_chats(
@@ -350,7 +395,14 @@ async fn delete_chat(
 ) -> ApiResult<StatusCode> {
     let engine = place(&engine, &id)?;
     if !engine.ghost {
+        let held = match &engine.files {
+            Some(files) => files.chat_files(&id).await?,
+            None => Vec::new(),
+        };
         return if db::delete_chat(&engine.pool, &user, &id).await? {
+            if let Some(files) = &engine.files {
+                files.drop_unused(&held).await?;
+            }
             Ok(StatusCode::NO_CONTENT)
         } else {
             Err(ApiError::not_found())
@@ -1087,7 +1139,12 @@ async fn pdf(
         return Err(ApiError::bad_request("send a .docx"));
     }
     let pdf = docgen.pdf_of_docx(&body).await.map_err(|error| {
-        ApiError::coded(StatusCode::BAD_GATEWAY, "failed", format!("{error:#}"))
+        let detail = format!("{error:#}");
+        let shown = crate::docs::for_student(&detail);
+        if shown != detail {
+            tracing::error!("pdf failed: {detail}");
+        }
+        ApiError::coded(StatusCode::BAD_GATEWAY, "failed", shown)
     })?;
     Ok((
         [

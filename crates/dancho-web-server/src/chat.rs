@@ -4654,11 +4654,21 @@ impl Engine {
             .await?;
         built["kind"] = json!(kind);
         built["pdf"] = json!(kind != "xlsx");
-        let made = docgen.build(&built).await.map_err(|e| e.to_string())?;
+        let made = docgen
+            .build(&built)
+            .await
+            .map_err(|e| crate::docs::for_student(&e.to_string()))?;
         let saved = files
             .save(user, "generated", media_type, &made.bytes, Some(&title))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                let detail = e.to_string();
+                let shown = crate::docs::for_student(&detail);
+                if shown != detail {
+                    tracing::error!("saving a generated file failed: {detail}");
+                }
+                shown
+            })?;
         let (pdf, pdf_error) = match made.pdf {
             Some(Ok(bytes)) => match files
                 .save(user, "generated", crate::images::PDF, &bytes, Some(&title))

@@ -4117,6 +4117,16 @@ async fn health_names_the_release_and_commit() {
     let release = std::fs::read_to_string("../../VERSION").unwrap();
     assert_eq!(health["version"], release.trim());
     assert!(!health["commit"].as_str().unwrap().is_empty());
+    let percent = health["disk"]["used_percent"].as_u64().unwrap();
+    assert!(percent <= 100, "{health}");
+    assert!(
+        health["disk"]["free_bytes"].as_u64().unwrap()
+            <= health["disk"]["total_bytes"].as_u64().unwrap()
+    );
+    if let Some(warning) = health.get("warning") {
+        assert!(warning.as_str().unwrap().contains("full"), "{warning}");
+        assert!(percent >= 85, "{health}");
+    }
 }
 
 /// A model that says one thing and then thinks forever.

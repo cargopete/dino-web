@@ -53,55 +53,50 @@ impl DocGen {
     /// Runs the generator on `spec` and returns the file's bytes, and a PDF of
     /// it when `spec` asks for one.
     pub async fn build(&self, spec: &Value) -> anyhow::Result<Built> {
-        let out: PathBuf = std::env::temp_dir().join(format!("dancho-doc-{}", crate::db::new_id()));
-        let mut pdf_out = out.clone().into_os_string();
-        pdf_out.push(".pdf");
-        let pdf_out = PathBuf::from(pdf_out);
-        let mut child = tokio::process::Command::new(&self.program)
+        let scratch = ScratchDir::new("dancho-doc-")?;
+        let out = scratch.path.join("out");
+        let pdf_out = scratch.path.join("out.pdf");
+        let mut child = scratch
+            .command(&self.program)
             .args(&self.args)
             .arg(&out)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
             .context("the document generator could not be started")?;
         let mut stdin = child.stdin.take().context("no stdin for the generator")?;
-        stdin.write_all(spec.to_string().as_bytes()).await?;
+        let wrote = stdin.write_all(spec.to_string().as_bytes()).await;
         drop(stdin);
-        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
-            .await
-            .context("the document took too long to build")??;
-        let said = String::from_utf8_lossy(&output.stderr);
-        let result = async {
-            if !output.status.success() {
-                let last = said.lines().last().unwrap_or("no message");
-                bail!("the document could not be built: {last}");
-            }
-            if tokio::fs::metadata(&out).await?.len() > MAX_BYTES {
-                bail!("the document came out larger than expected");
-            }
-            let bytes = tokio::fs::read(&out).await?;
-            let pdf = if spec["pdf"].as_bool() == Some(true) {
-                Some(match tokio::fs::read(&pdf_out).await {
-                    Ok(pdf) if pdf.len() as u64 <= MAX_BYTES => Ok(pdf),
-                    Ok(_) => Err("the PDF came out larger than expected".to_owned()),
-                    Err(_) => Err(said
-                        .lines()
-                        .rev()
-                        .find_map(|line| line.strip_prefix("pdf failed: "))
-                        .unwrap_or("no PDF was written")
-                        .to_owned()),
-                })
-            } else {
-                None
-            };
-            Ok(Built { bytes, pdf })
+        let output = wait_child(child, TIMEOUT, "the document took too long to build").await?;
+        let mut said = String::from_utf8_lossy(&output.stderr).into_owned();
+        if let Err(error) = &wrote {
+            said.push('\n');
+            said.push_str(&error.to_string());
         }
-        .await;
-        let _ = tokio::fs::remove_file(&out).await;
-        let _ = tokio::fs::remove_file(&pdf_out).await;
-        result
+        if wrote.is_err() || !output.status.success() {
+            return Err(build_error(&said));
+        }
+        if tokio::fs::metadata(&out).await?.len() > MAX_BYTES {
+            bail!("the document came out larger than expected");
+        }
+        let bytes = tokio::fs::read(&out).await?;
+        let pdf = if spec["pdf"].as_bool() == Some(true) {
+            Some(match tokio::fs::read(&pdf_out).await {
+                Ok(pdf) if pdf.len() as u64 <= MAX_BYTES => Ok(pdf),
+                Ok(_) => Err("the PDF came out larger than expected".to_owned()),
+                Err(_) => Err(said
+                    .lines()
+                    .rev()
+                    .find_map(|line| line.strip_prefix("pdf failed: "))
+                    .unwrap_or("no PDF was written")
+                    .to_owned()),
+            })
+        } else {
+            None
+        };
+        // `scratch` drops here, directory and both files with it.
+        Ok(Built { bytes, pdf })
     }
 }
 
@@ -111,46 +106,45 @@ impl DocGen {
         // Each conversion is a whole LibreOffice process; a queue of them should not starve chat.
         static CONVERSIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let _turn = CONVERSIONS.acquire().await?;
-        let stem = std::env::temp_dir().join(format!("dancho-pdf-{}", crate::db::new_id()));
-        let source = stem.with_extension("docx");
-        let out = stem.with_extension("pdf");
+        let scratch = ScratchDir::new("dancho-pdf-")?;
+        let source = scratch.path.join("in.docx");
+        let out = scratch.path.join("in.pdf");
         tokio::fs::write(&source, docx).await?;
-        let result = async {
-            let mut child = tokio::process::Command::new(&self.program)
-                .args(&self.args)
-                .arg(&out)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .context("the document generator could not be started")?;
-            let mut stdin = child.stdin.take().context("no stdin for the generator")?;
-            let spec = serde_json::json!({ "kind": "pdf", "source": source });
-            stdin.write_all(spec.to_string().as_bytes()).await?;
-            drop(stdin);
-            let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
-                .await
-                .context("the PDF took too long to make")??;
-            match tokio::fs::read(&out).await {
-                Ok(pdf) if pdf.len() as u64 <= MAX_BYTES => Ok(pdf),
-                Ok(_) => bail!("the PDF came out larger than expected"),
-                Err(_) => {
-                    let said = String::from_utf8_lossy(&output.stderr);
-                    bail!(
-                        "{}",
-                        said.lines()
-                            .rev()
-                            .find_map(|line| line.strip_prefix("pdf failed: "))
-                            .unwrap_or("no PDF was written")
-                    )
+        let mut child = scratch
+            .command(&self.program)
+            .args(&self.args)
+            .arg(&out)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("the document generator could not be started")?;
+        let mut stdin = child.stdin.take().context("no stdin for the generator")?;
+        let spec = serde_json::json!({ "kind": "pdf", "source": source });
+        let wrote = stdin.write_all(spec.to_string().as_bytes()).await;
+        drop(stdin);
+        let output = wait_child(child, TIMEOUT, "the PDF took too long to make").await?;
+        if let Err(error) = &wrote {
+            let said = format!("{}\n{error}", String::from_utf8_lossy(&output.stderr));
+            return Err(build_error(&said));
+        }
+        match tokio::fs::read(&out).await {
+            Ok(pdf) if pdf.len() as u64 <= MAX_BYTES => Ok(pdf),
+            Ok(_) => bail!("the PDF came out larger than expected"),
+            Err(_) => {
+                let said = String::from_utf8_lossy(&output.stderr);
+                if os_error(&said) {
+                    return Err(build_error(&said));
                 }
+                bail!(
+                    "{}",
+                    said.lines()
+                        .rev()
+                        .find_map(|line| line.strip_prefix("pdf failed: "))
+                        .unwrap_or("no PDF was written")
+                )
             }
         }
-        .await;
-        let _ = tokio::fs::remove_file(&source).await;
-        let _ = tokio::fs::remove_file(&out).await;
-        result
     }
 }
 
@@ -194,19 +188,18 @@ impl Extractor {
         media_type: &str,
         limit: usize,
     ) -> anyhow::Result<(String, bool)> {
-        let child = tokio::process::Command::new(&self.program)
+        let scratch = ScratchDir::new("dancho-read-")?;
+        let child = scratch
+            .command(&self.program)
             .args(&self.args)
             .arg(path)
             .arg(media_type)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
             .context("the file reader could not be started")?;
-        let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
-            .await
-            .context("reading the file took too long")??;
+        let output = wait_child(child, TIMEOUT, "reading the file took too long").await?;
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
             bail!(
@@ -227,55 +220,48 @@ impl Extractor {
         media_type: &str,
         pages: &[i64],
     ) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {
-        let dir = std::env::temp_dir().join(format!("dancho-look-{}", crate::db::new_id()));
-        tokio::fs::create_dir_all(&dir).await?;
+        let scratch = ScratchDir::new("dancho-look-")?;
         let listed = pages
             .iter()
             .map(i64::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let result = async {
-            let child = tokio::process::Command::new(&self.program)
-                .args(&self.args)
-                .arg(path)
-                .arg(media_type)
-                .arg("render")
-                .arg(&dir)
-                .arg(&listed)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .context("the page renderer could not be started")?;
-            let output = tokio::time::timeout(RENDER_TIMEOUT, child.wait_with_output())
-                .await
-                .context("drawing the pages took too long")??;
-            if !output.status.success() {
-                let said = String::from_utf8_lossy(&output.stderr);
-                bail!(
-                    "{}",
-                    said.lines()
-                        .last()
-                        .unwrap_or("the pages could not be drawn")
-                );
-            }
-            let mut drawn = Vec::new();
-            for &page in pages {
-                for extension in ["png", "jpg"] {
-                    if let Ok(image) =
-                        tokio::fs::read(dir.join(format!("{page}.{extension}"))).await
-                    {
-                        drawn.push((page, image));
-                        break;
-                    }
+        let child = scratch
+            .command(&self.program)
+            .args(&self.args)
+            .arg(path)
+            .arg(media_type)
+            .arg("render")
+            .arg(&scratch.path)
+            .arg(&listed)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("the page renderer could not be started")?;
+        let output = wait_child(child, RENDER_TIMEOUT, "drawing the pages took too long").await?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "{}",
+                said.lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("the pages could not be drawn")
+            );
+        }
+        let mut drawn = Vec::new();
+        for &page in pages {
+            for extension in ["png", "jpg"] {
+                if let Ok(image) =
+                    tokio::fs::read(scratch.path.join(format!("{page}.{extension}"))).await
+                {
+                    drawn.push((page, image));
+                    break;
                 }
             }
-            Ok(drawn)
         }
-        .await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        result
+        Ok(drawn)
     }
 
     /// Reads the file page by page. `on_page` sees each page as it is printed;
@@ -292,7 +278,11 @@ impl Extractor {
         F: FnMut(PageUpdate) -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<bool>>,
     {
-        let mut child = tokio::process::Command::new(&self.program)
+        // Page images and a LibreOffice profile stay in here, and go when the
+        // read does, including when a page's OCR is killed for taking too long.
+        let scratch = ScratchDir::new("dancho-pages-")?;
+        let mut child = scratch
+            .command(&self.program)
             .args(&self.args)
             .arg(path)
             .arg(media_type)
@@ -300,9 +290,9 @@ impl Extractor {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
             .context("the file reader could not be started")?;
+        let reader = child.id();
         let stdout = child
             .stdout
             .take()
@@ -319,9 +309,13 @@ impl Extractor {
         let mut lines = tokio::io::BufReader::new(stdout).lines();
         let mut parser = PageParser::default();
         let mut stopped = false;
+        // Last, so a cancelled read kills the tree before the pipes close and
+        // the child is reaped.
+        let mut tree = TreeKill::new(reader);
         loop {
             let line = match tokio::time::timeout(idle, lines.next_line()).await {
                 Err(_elapsed) => {
+                    tree.kill();
                     let _ = child.start_kill();
                     let _ = child.wait().await;
                     let _ = errors.await;
@@ -341,9 +335,12 @@ impl Extractor {
             let _ = on_page(update).await?;
         }
         if stopped {
+            tree.kill();
             let _ = child.start_kill();
         }
-        let status = child.wait().await.context("the file reader stopped")?;
+        let status = child.wait().await;
+        tree.disarm();
+        let status = status.context("the file reader stopped")?;
         let said = errors.await.unwrap_or_default();
         if stopped {
             return Ok(());
@@ -359,6 +356,194 @@ impl Extractor {
         }
         Ok(())
     }
+}
+
+/// What a student is told when a build hits an OS error such as a full disk.
+/// The raw text stays in the log.
+pub const BUILD_FAILED: &str = "The file couldn't be built. Please try again.";
+
+/// Scratch left by a killed build or OCR. Young directories are a job that is
+/// still running: a long book can take hours to read.
+pub const SCRATCH_TTL: Duration = Duration::from_hours(12);
+
+/// `detail` is a Python traceback or an `io::Error` display. Students see
+/// [`BUILD_FAILED`] instead of either.
+pub fn for_student(detail: &str) -> String {
+    if os_error(detail) {
+        BUILD_FAILED.to_owned()
+    } else {
+        detail.to_owned()
+    }
+}
+
+fn os_error(detail: &str) -> bool {
+    let detail = detail.to_ascii_lowercase();
+    detail.contains("no space left")
+        || detail.contains("os error")
+        || detail.contains("errno")
+        || detail.contains("oserror")
+        || detail.contains("disk quota exceeded")
+}
+
+fn build_error(stderr: &str) -> anyhow::Error {
+    let stderr = stderr.trim();
+    if !stderr.is_empty() {
+        tracing::error!("document build failed: {stderr}");
+    }
+    if os_error(stderr) {
+        anyhow::anyhow!(BUILD_FAILED)
+    } else {
+        let last = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no message");
+        anyhow::anyhow!("the document could not be built: {last}")
+    }
+}
+
+/// A directory under the temp dir that a document or OCR job may fill.
+/// Dropping it removes the directory. Jobs point `TMPDIR` here, so a page
+/// image tesseract spills, or a `LibreOffice` profile, does not outlive the job.
+struct ScratchDir {
+    path: PathBuf,
+}
+
+impl ScratchDir {
+    fn new(prefix: &str) -> anyhow::Result<Self> {
+        let path = std::env::temp_dir().join(format!("{prefix}{}", crate::db::new_id()));
+        std::fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
+        Ok(Self { path })
+    }
+
+    fn command(&self, program: &str) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(program);
+        command
+            .env("TMPDIR", &self.path)
+            .env("TEMP", &self.path)
+            .env("TMP", &self.path)
+            .env("XDG_CACHE_HOME", &self.path)
+            .kill_on_drop(true);
+        command
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Kills `pid` and every process still under it. `LibreOffice`'s `soffice.bin`
+/// keeps writing after the launcher is killed; signalling the one pid leaves it.
+struct TreeKill {
+    pid: Option<u32>,
+}
+
+impl TreeKill {
+    fn new(pid: Option<u32>) -> Self {
+        Self { pid }
+    }
+
+    fn disarm(&mut self) {
+        self.pid = None;
+    }
+
+    fn kill(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_tree(pid);
+        }
+    }
+}
+
+impl Drop for TreeKill {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn kill_tree(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
+    // Linux lists a process's children here until the parent is reaped, which
+    // is still true while we hold the `Child`.
+    let children =
+        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    for word in children.split_whitespace() {
+        if let Ok(child) = word.parse::<u32>() {
+            kill_tree(child);
+        }
+    }
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", "--", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Waits for `child`. On timeout the whole process tree is killed before the
+/// child is reaped, so its pid cannot be reused and then signalled.
+async fn wait_child(
+    child: tokio::process::Child,
+    timeout: Duration,
+    too_long: &'static str,
+) -> anyhow::Result<std::process::Output> {
+    let pid = child.id();
+    let wait = child.wait_with_output();
+    tokio::pin!(wait);
+    // After `wait`, so cancelling this function kills the tree while the child
+    // is still unreaped and its children are still listed under it.
+    let mut tree = TreeKill::new(pid);
+    tokio::select! {
+        biased;
+        output = &mut wait => {
+            tree.disarm();
+            output.context("the program stopped")
+        }
+        () = tokio::time::sleep(timeout) => {
+            tree.kill();
+            bail!("{too_long}");
+        }
+    }
+}
+
+/// Removes `dancho-*` files and directories in `dir` that have not been
+/// touched for `min_age`. A job's own [`ScratchDir`] cleans up as it finishes;
+/// this is for one the process did not get to drop.
+pub fn sweep_scratch(dir: &std::path::Path, min_age: Duration) -> std::io::Result<usize> {
+    let mut removed = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("dancho-") {
+            continue;
+        }
+        let path = entry.path();
+        // `DirEntry::metadata` follows links. A link named `dancho-*` must not
+        // take its target with it.
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let age = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .unwrap_or_default();
+        if age < min_age {
+            continue;
+        }
+        let gone = if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            std::fs::remove_file(&path)
+        } else {
+            std::fs::remove_dir_all(&path)
+        };
+        if gone.is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 /// One page, slide or sheet as the reader prints it, or the whole file when it
@@ -650,5 +835,73 @@ mod tests {
         );
         assert_eq!(filename("../../etc", PPTX), "etc.pptx");
         assert_eq!(filename("", DOCX), "dancho.docx");
+    }
+
+    #[test]
+    fn an_os_error_is_not_what_a_student_sees() {
+        let shown = for_student(
+            "the document could not be built: OSError: [Errno 28] No space left on device",
+        );
+        assert_eq!(shown, BUILD_FAILED);
+        assert!(!shown.to_ascii_lowercase().contains("oserror"));
+        assert!(!shown.contains("Errno"));
+        assert_eq!(
+            for_student("the document came out larger than expected"),
+            "the document came out larger than expected"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_disk_is_logged_and_told_as_a_retry() {
+        let dir = std::env::temp_dir().join(format!("dancho-docgen-{}", crate::db::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("tmpdir");
+        let script = dir.join("docgen.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "cat >/dev/null\nprintf '%s\\n' \"$TMPDIR\" > {note}\nprintf 'x' > \"$TMPDIR/leak\"\n\
+                 echo 'OSError: [Errno 28] No space left on device' >&2\nexit 1\n",
+                note = note.display()
+            ),
+        )
+        .unwrap();
+        let docgen = DocGen::parse(&format!("sh {}", script.display())).unwrap();
+        let Err(error) = docgen
+            .build(&serde_json::json!({"kind": "docx", "title": "T"}))
+            .await
+        else {
+            panic!("the build was supposed to fail");
+        };
+        let shown = error.to_string();
+        assert_eq!(shown, BUILD_FAILED, "{shown}");
+        let scratch = std::fs::read_to_string(&note).unwrap();
+        assert!(!std::path::Path::new(scratch.trim()).exists(), "{scratch}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scratch_older_than_the_ttl_is_removed_and_a_live_job_is_not() {
+        let root = std::env::temp_dir().join(format!("dancho-sweep-root-{}", crate::db::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("dancho-ocr-old");
+        let young = root.join("dancho-ocr-young");
+        let other = root.join("keep-me");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("page.png"), vec![1, 2, 3, 4]).unwrap();
+        std::fs::create_dir(&young).unwrap();
+        std::fs::write(young.join("page.png"), b"y").unwrap();
+        std::fs::write(&other, b"keep").unwrap();
+        let ago = std::time::SystemTime::now() - SCRATCH_TTL - Duration::from_secs(60);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(ago)
+            .unwrap();
+        let removed = sweep_scratch(&root, SCRATCH_TTL).unwrap();
+        assert_eq!(removed, 1, "only the old scratch directory");
+        assert!(!old.exists());
+        assert!(young.exists());
+        assert!(other.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

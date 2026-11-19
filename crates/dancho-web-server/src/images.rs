@@ -22,6 +22,11 @@ pub const MAX_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_PROJECT_FILE_BYTES: usize = 512 * 1024 * 1024;
 /// Disk for one account. A few textbooks, not an unbounded dump.
 pub const MAX_ACCOUNT_BYTES: i64 = 4 * 1024 * 1024 * 1024;
+/// A made document, deck, spreadsheet or picture stays available to download
+/// for this long. A project that took the file in keeps its own copy.
+pub const GENERATED_TTL_DAYS: i64 = 14;
+/// Generated downloads for one account, past which the oldest go.
+pub const GENERATED_CAP_BYTES: i64 = 1024 * 1024 * 1024;
 pub const PDF: &str = "application/pdf";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -88,6 +93,11 @@ impl Store {
     /// Where a file sits on disk, for the document generator to read.
     pub fn path(&self, id: &str) -> PathBuf {
         self.dir.join(id)
+    }
+
+    /// The directory the files share, for the disk check on `/api/health`.
+    pub fn root(&self) -> &std::path::Path {
+        &self.dir
     }
 
     pub fn url(&self, id: &str) -> String {
@@ -317,6 +327,175 @@ impl Store {
             self.remove(id).await?;
         }
         Ok(ids.len())
+    }
+
+    /// Files a chat is showing, including the PDF beside a made document.
+    pub async fn chat_files(&self, chat: &str) -> anyhow::Result<Vec<String>> {
+        sqlx::query_scalar(
+            "WITH shown AS (SELECT mi.file_id AS id FROM message_images mi \
+             JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ?) \
+             SELECT id FROM shown \
+             UNION \
+             SELECT d.pdf_id FROM made_documents d \
+             WHERE d.file_id IN (SELECT id FROM shown) AND d.pdf_id IS NOT NULL",
+        )
+        .bind(chat)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Deletes `ids` once no chat, project or kept version still uses them.
+    pub async fn drop_unused(&self, ids: &[String]) -> anyhow::Result<usize> {
+        let mut removed = 0;
+        for id in ids {
+            if self.drop_one_unused(id).await? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn drop_one_unused(&self, id: &str) -> anyhow::Result<bool> {
+        let gone = sqlx::query(
+            "DELETE FROM files WHERE id = ? \
+             AND NOT EXISTS (SELECT 1 FROM message_images WHERE file_id = ?) \
+             AND NOT EXISTS (SELECT 1 FROM project_files WHERE file_id = ?) \
+             AND NOT EXISTS (SELECT 1 FROM project_file_versions WHERE file_id = ?) \
+             AND NOT EXISTS ( \
+                 SELECT 1 FROM made_documents d \
+                 JOIN message_images mi ON mi.file_id = d.file_id \
+                 WHERE d.pdf_id = ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        if gone.rows_affected() == 0 {
+            return Ok(false);
+        }
+        self.remove(id).await?;
+        Ok(true)
+    }
+
+    /// Drops generated downloads past `ttl_days`, then the oldest until the
+    /// account is within `cap_bytes`. When the disk is past the health warning,
+    /// keeps dropping the oldest until it is not, or until only project files
+    /// remain.
+    pub async fn sweep_generated(&self, ttl_days: i64, cap_bytes: i64) -> anyhow::Result<usize> {
+        let mut removed = 0;
+        let expired: Vec<String> = sqlx::query_scalar(
+            "SELECT f.id FROM files f \
+             WHERE f.kind = 'generated' \
+             AND f.created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ? || ' days') \
+             AND NOT EXISTS (SELECT 1 FROM project_files p WHERE p.file_id = f.id) \
+             AND NOT EXISTS (SELECT 1 FROM project_file_versions v WHERE v.file_id = f.id)",
+        )
+        .bind(ttl_days)
+        .fetch_all(&self.pool)
+        .await?;
+        for id in expired {
+            if self.delete_generated(&id).await? {
+                removed += 1;
+            }
+        }
+        removed += self.enforce_generated_cap(cap_bytes).await?;
+        removed += self.relieve_disk().await?;
+        Ok(removed)
+    }
+
+    async fn delete_generated(&self, id: &str) -> anyhow::Result<bool> {
+        let pdf: Option<String> =
+            sqlx::query_scalar("SELECT pdf_id FROM made_documents WHERE file_id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let gone = sqlx::query(
+            "DELETE FROM files WHERE id = ? AND kind = 'generated' \
+             AND NOT EXISTS (SELECT 1 FROM project_files WHERE file_id = ?) \
+             AND NOT EXISTS (SELECT 1 FROM project_file_versions WHERE file_id = ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        if gone.rows_affected() == 0 {
+            return Ok(false);
+        }
+        self.remove(id).await?;
+        if let Some(pdf) = pdf {
+            let _ = self.drop_one_unused(&pdf).await?;
+        }
+        Ok(true)
+    }
+
+    async fn enforce_generated_cap(&self, cap: i64) -> anyhow::Result<usize> {
+        let users: Vec<String> = sqlx::query_scalar(
+            "SELECT user_id FROM files WHERE kind = 'generated' GROUP BY user_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut removed = 0;
+        for user in users {
+            let rows: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT f.id, f.bytes FROM files f \
+                 WHERE f.user_id = ? AND f.kind = 'generated' \
+                 AND NOT EXISTS (SELECT 1 FROM project_files p WHERE p.file_id = f.id) \
+                 AND NOT EXISTS (SELECT 1 FROM project_file_versions v WHERE v.file_id = f.id) \
+                 ORDER BY f.created_at ASC",
+            )
+            .bind(&user)
+            .fetch_all(&self.pool)
+            .await?;
+            let mut total: i64 = rows.iter().map(|(_, bytes)| *bytes).sum();
+            for (id, bytes) in rows {
+                if total <= cap {
+                    break;
+                }
+                if self.delete_generated(&id).await? {
+                    total -= bytes;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn relieve_disk(&self) -> anyhow::Result<usize> {
+        let mut removed = 0;
+        for _ in 0..10_000 {
+            let Some(usage) = crate::disk::usage(&self.dir) else {
+                break;
+            };
+            if !usage.warns() {
+                break;
+            }
+            if removed == 0 {
+                tracing::warn!(
+                    percent = usage.used_percent,
+                    "disk is nearly full; dropping oldest generated files"
+                );
+            }
+            let oldest: Option<String> = sqlx::query_scalar(
+                "SELECT f.id FROM files f \
+                 WHERE f.kind = 'generated' \
+                 AND NOT EXISTS (SELECT 1 FROM project_files p WHERE p.file_id = f.id) \
+                 AND NOT EXISTS (SELECT 1 FROM project_file_versions v WHERE v.file_id = f.id) \
+                 ORDER BY f.created_at ASC LIMIT 1",
+            )
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(id) = oldest else { break };
+            if !self.delete_generated(&id).await? {
+                break;
+            }
+            removed += 1;
+        }
+        Ok(removed)
     }
 }
 
@@ -800,5 +979,125 @@ mod tests {
         assert_eq!(sniff_document(b"\0\0\0\x18ftypheic\0\0", "a.heic"), None);
         assert_eq!(sniff(b"\xFF\xD8\xFF\xE0"), Some("image/jpeg"));
         assert!(is_recording("audio/ogg") && !is_recording("text/plain"));
+    }
+
+    async fn temp_files() -> (std::path::PathBuf, sqlx::SqlitePool, Store) {
+        let root = std::env::temp_dir().join(format!("dancho-files-{}", crate::db::new_id()));
+        let db = root.join("t.sqlite");
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = crate::db::open(db.to_str().unwrap()).await.unwrap();
+        let store = Store::new(root.join("files"), pool.clone(), None).unwrap();
+        (root, pool, store)
+    }
+
+    #[tokio::test]
+    async fn generated_downloads_expire_unless_a_project_kept_them() {
+        let (root, pool, store) = temp_files().await;
+        let user = crate::db::LOCAL_USER;
+        let old = store
+            .save(
+                user,
+                "generated",
+                "application/pdf",
+                b"old-pdf",
+                Some("Old"),
+            )
+            .await
+            .unwrap();
+        let kept = store
+            .save(
+                user,
+                "generated",
+                crate::docs::DOCX,
+                b"kept-doc",
+                Some("Kept"),
+            )
+            .await
+            .unwrap();
+        let in_project = store
+            .save(user, "generated", "application/pdf", b"book", Some("Book"))
+            .await
+            .unwrap();
+        for id in [&old.id, &in_project.id] {
+            sqlx::query(
+                "UPDATE files SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days') WHERE id = ?",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("INSERT INTO projects (id, user_id, name) VALUES ('p', ?, 'Course')")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO project_files (project_id, file_id, name, text) VALUES ('p', ?, 'Book.pdf', '')",
+        )
+        .bind(&in_project.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let removed = store
+            .sweep_generated(GENERATED_TTL_DAYS, GENERATED_CAP_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert!(!store.path(&old.id).exists());
+        assert!(store.path(&kept.id).exists());
+        assert!(store.path(&in_project.id).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn generated_downloads_stay_under_the_cap_and_leave_with_the_chat() {
+        let (root, pool, store) = temp_files().await;
+        let user = crate::db::LOCAL_USER;
+        let mut made = Vec::new();
+        for index in 0..3 {
+            let file = store
+                .save(user, "generated", crate::docs::DOCX, &[b'x'; 40], Some("T"))
+                .await
+                .unwrap();
+            sqlx::query("UPDATE files SET created_at = ? WHERE id = ?")
+                .bind(format!("2026-02-0{}T00:00:00.000Z", index + 1))
+                .bind(&file.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            made.push(file);
+        }
+        assert!(store.sweep_generated(1_000, 50).await.unwrap() >= 2);
+        assert!(!store.path(&made[0].id).exists());
+        assert!(store.path(&made[2].id).exists());
+
+        sqlx::query("INSERT INTO chats (id, user_id, title) VALUES ('c', ?, 'Chat')")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, chat_id, role, content) VALUES ('m', 'c', 'assistant', 'here')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO message_images (message_id, file_id, position) VALUES ('m', ?, 0)",
+        )
+        .bind(&made[2].id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let linked = store.chat_files("c").await.unwrap();
+        assert_eq!(linked, vec![made[2].id.clone()]);
+        sqlx::query("DELETE FROM chats WHERE id = 'c'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(store.drop_unused(&linked).await.unwrap(), 1);
+        assert!(!store.path(&made[2].id).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

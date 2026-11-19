@@ -9,6 +9,7 @@ mod config;
 mod cover;
 mod db;
 mod diary;
+mod disk;
 mod docs;
 mod figures;
 mod filing;
@@ -238,6 +239,7 @@ async fn main() -> anyhow::Result<()> {
         offer,
     );
     tokio::spawn(sweep_ghosts(engine.clone()));
+    tokio::spawn(sweep_disk(engine.clone()));
     embed_pending(&engine);
     let app = api::router(engine.clone())
         .layer(tower::util::option_layer(cors))
@@ -464,6 +466,43 @@ async fn sweep_ghosts(engine: Engine) {
 
 const GHOST_SWEEP: std::time::Duration = std::time::Duration::from_secs(600);
 const GHOST_IDLE: time::Duration = time::Duration::hours(24);
+/// Orphan bytes are removed only once they cannot be a save that has not
+/// inserted its row yet.
+const ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Temp files a killed OCR or document build left behind, generated downloads
+/// past their time or size, and uploads nobody finished.
+async fn sweep_disk(engine: Engine) {
+    let mut every = tokio::time::interval(GHOST_SWEEP);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        match docs::sweep_scratch(&std::env::temp_dir(), docs::SCRATCH_TTL) {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "removed scratch left by an earlier job"),
+            Err(error) => tracing::error!("sweeping scratch: {error}"),
+        }
+        let Some(files) = &engine.files else {
+            continue;
+        };
+        if let Err(error) = files.sweep(ORPHAN_AGE).await {
+            tracing::error!("sweeping orphan files: {error:#}");
+        }
+        match files.sweep_incomplete().await {
+            Ok(0) => {}
+            Ok(dropped) => tracing::info!(dropped, "removed unfinished uploads"),
+            Err(error) => tracing::error!("sweeping unfinished uploads: {error:#}"),
+        }
+        match files
+            .sweep_generated(images::GENERATED_TTL_DAYS, images::GENERATED_CAP_BYTES)
+            .await
+        {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "removed old generated files"),
+            Err(error) => tracing::error!("sweeping generated files: {error:#}"),
+        }
+    }
+}
 
 /// systemd's `TimeoutStopSec` must be longer, or it kills the process first.
 const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);

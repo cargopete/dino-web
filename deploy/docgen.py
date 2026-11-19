@@ -273,6 +273,59 @@ def xlsx(spec, out):
     book.save(out)
 
 
+def kill_tree(pid):
+    """Kills `pid` and every process still listed as its child. soffice.bin
+    keeps the profile open after the launcher has been killed."""
+    import os
+    import signal
+
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children") as children:
+            kids = children.read().split()
+    except OSError:
+        kids = []
+    for kid in kids:
+        try:
+            kill_tree(int(kid))
+        except ValueError:
+            continue
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def run_bounded(command, *, timeout):
+    """Runs `command` and kills its children when it runs long. Returns
+    (code, stdout, stderr) as bytes."""
+    import subprocess
+
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc.pid)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        if proc.poll() is None:
+            kill_tree(proc.pid)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+    return proc.returncode, out, err
+
+
 def to_pdf(out, kind, dest=None):
     """Writes a PDF of `out` to `dest`, by default beside it as `out`.pdf. A
     failure is printed, not raised: the file itself is made either way."""
@@ -301,14 +354,14 @@ def to_pdf(out, kind, dest=None):
             source,
         ]
         try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=40, check=False)
+            code, out_b, err_b = run_bounded(command, timeout=40)
         except subprocess.TimeoutExpired:
             print("pdf failed: LibreOffice took too long", file=sys.stderr)
             return
         made = os.path.join(work, "in.pdf")
         if not os.path.exists(made):
-            said = (done.stderr or done.stdout).strip().splitlines()
-            print(f"pdf failed: {said[-1] if said else f'exit {done.returncode}'}", file=sys.stderr)
+            said = (err_b or out_b).decode("utf-8", "replace").strip().splitlines()
+            print(f"pdf failed: {said[-1] if said else f'exit {code}'}", file=sys.stderr)
             return
         shutil.move(made, dest or out + ".pdf")
 
