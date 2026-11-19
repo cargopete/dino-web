@@ -28,12 +28,14 @@ type Props = {
   onSplit?: (replyId: string) => void;
   onBranch?: (replyId: string) => void;
   onOpenDocument?: (turn: Turn) => void;
+  // Starts the research a drafted plan sets out, as the person left it.
+  onResearch?: (plan: string[]) => void;
 };
 
-export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument }: Props) {
+export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -68,12 +70,12 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const study = useMemo(
-    () => ({ sources: turn.sources, project: ghost ? null : project, messageId: turn.messageId, onSend: latest ? onSend : undefined }),
-    [turn.sources, ghost, project, turn.messageId, latest, onSend],
+    () => ({ sources: turn.sources, project: ghost ? null : project, messageId: turn.messageId, onSend: latest ? onSend : undefined, onResearch: latest && !turn.streaming ? onResearch : undefined }),
+    [turn.sources, ghost, project, turn.messageId, latest, onSend, onResearch, turn.streaming],
   );
   const last = turn.parts.at(-1);
   const waiting = turn.streaming && (!last || last.kind !== "text");
@@ -101,6 +103,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
         </div>
       )}
       {turn.stopped && <p className="label mt-3 text-muted">{t.stopped}</p>}
+      {turn.cost && !turn.streaming && <p className="label mt-3 text-faint">{t.researchCost(turn.cost.usd, turn.cost.cap, turn.cost.billed)}</p>}
       {latest && turn.truncated && !turn.streaming && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <p className="label text-muted">{t.cutOff}</p>

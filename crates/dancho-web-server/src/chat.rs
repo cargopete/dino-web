@@ -277,7 +277,8 @@ struct Research {
 impl Draft {
     /// What this reply has cost so far, at list price.
     fn spent(&self) -> f64 {
-        let main = crate::prices::cost(&self.model, self.recorder.usage_so_far()).map_or(0.0, |c| c.usd);
+        let main =
+            crate::prices::cost(&self.model, self.recorder.usage_so_far()).map_or(0.0, |c| c.usd);
         main + self.research.side_usd
     }
     /// Nothing but thinking has reached the browser yet.
@@ -1230,6 +1231,16 @@ impl Engine {
                 let _ = tx.send(failure(message.clone())).await;
             }
             let _ = tx.send(Event::Done(reply)).await;
+            // Minutes have passed and the app may well be closed.
+            if research.cap.is_some() {
+                let (accounts, user, chat) = (self.accounts.clone(), user.clone(), chat.id.clone());
+                let asked: String = content.chars().take(120).collect();
+                let title = lang.research_ready();
+                tokio::spawn(async move {
+                    let url = format!("/#{chat}");
+                    crate::push::notify(&accounts, &user, (title, &asked, &url)).await;
+                });
+            }
         } else {
             self.save_trace(&asked_id, None, &trace).await?;
             if let Ending::Failed(message) = ending {
@@ -3221,7 +3232,11 @@ impl Engine {
         outcomes: Vec<(Outcome, std::time::Duration)>,
         draft: &mut Draft,
     ) -> Vec<(Outcome, std::time::Duration)> {
-        let Some(plan) = draft.research.plan.clone().filter(|_| draft.research.cap.is_some())
+        let Some(plan) = draft
+            .research
+            .plan
+            .clone()
+            .filter(|_| draft.research.cap.is_some())
         else {
             return outcomes;
         };
@@ -3241,16 +3256,17 @@ impl Engine {
                     return ((outcome, took), None);
                 };
                 let chars = source.chars().count();
-                let session = match self.sessions.create(cheap, NOTES_PROMPT.into(), Vec::new()) {
-                    Ok(session) => session,
-                    Err(_) => return ((outcome, took), None),
+                let Ok(session) = self.sessions.create(cheap, NOTES_PROMPT.into(), Vec::new())
+                else {
+                    return ((outcome, took), None);
                 };
                 let ask = format!("Sub-questions:\n{plan}\n\nSource:\n{source}");
                 let Ok((notes, usage)) = map_section_text(session, ask).await else {
                     return ((outcome, took), None);
                 };
-                let notes =
-                    format!("[Notes on this source for the plan; it is {chars} characters long.]\n{notes}");
+                let notes = format!(
+                    "[Notes on this source for the plan; it is {chars} characters long.]\n{notes}"
+                );
                 let outcome = match outcome {
                     Outcome::Tool(tools::Raw::Page(mut page)) => {
                         page.text = notes;
@@ -3312,7 +3328,9 @@ impl Engine {
                     })
                     .await;
             }
-            Err(error) => tracing::warn!(chat = %chat, "the report was not opened as a document: {error}"),
+            Err(error) => {
+                tracing::warn!(chat = %chat, "the report was not opened as a document: {error}");
+            }
         }
     }
 
@@ -4659,10 +4677,7 @@ pub fn plan_questions(list: &Value) -> Vec<String> {
 
 /// The planning reply: the plan as a block the browser shows for editing.
 fn plan_block(plan: &[String]) -> String {
-    format!(
-        "```research-plan\n{}\n```",
-        json!({ "questions": plan })
-    )
+    format!("```research-plan\n{}\n```", json!({ "questions": plan }))
 }
 
 fn research_plan(call: &ToolCall) -> Result<(String, String), String> {

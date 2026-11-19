@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { citation, countSoFar, latexSafe, parseDeck, parseQuiz, quizTopics, studyAsMarkdown } from "./study.ts";
+import { citation, countSoFar, latexSafe, parseDeck, parsePlan, parseQuiz, quizTopics, studyAsMarkdown } from "./study.ts";
 
 const labels = { answers: "Answers", page: (p: string) => `p. ${p}`, front: "Front", back: "Back" };
 
@@ -101,4 +101,9 @@ test("a quiz's topics are weak when any question on them is missed, known when a
   assert.equal(quiz.questions[0].topic, "Limits");
   assert.deepEqual(quizTopics(quiz, [true, false, true, false]), { weak: ["Limits", "What is a ring?"], strong: ["Series"] });
   assert.deepEqual(quizTopics(quiz, [true, true, true, true]).weak, []);
+});
+
+test("a research plan keeps its questions and survives a broken block", () => {
+  assert.deepEqual(parsePlan('{"questions":["One?"," ","Two?",3]}'), ["One?", "Two?"]);
+  assert.deepEqual(parsePlan("{not json"), []);
 });

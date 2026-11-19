@@ -19,7 +19,11 @@ export type Message = {
   suggestions?: string[];
   // The model hit its output limit. The text is incomplete.
   truncated?: boolean;
+  // A research reply: what it cost at list price, and the cap it ran under.
+  cost?: ReplyCost;
 };
+
+export type ReplyCost = { usd: number; cap: number; billed: boolean };
 
 // `pdf`: the same document or deck as a PDF, for a phone with no Office.
 export type FileRef = { id: string; url: string; name: string; media_type: string; pdf?: string };

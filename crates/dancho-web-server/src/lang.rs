@@ -145,6 +145,13 @@ impl Lang {
         }
     }
 
+    pub fn research_ready(self) -> &'static str {
+        match self {
+            Self::En => "Your research report is ready",
+            Self::Bg => "Докладът от проучването е готов",
+        }
+    }
+
     pub fn changed_document(self, title: &str) -> String {
         match self {
             Self::En => format!("changed «{title}»"),

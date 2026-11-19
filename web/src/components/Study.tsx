@@ -8,7 +8,7 @@ import type { Source } from "@/lib/types";
 import { Markdown } from "./Markdown";
 
 // What a reply's quiz or cards need from the turn around them.
-export type StudyScope = { sources: Source[]; project?: string | null; messageId?: string; onSend?: (text: string) => void };
+export type StudyScope = { sources: Source[]; project?: string | null; messageId?: string; onSend?: (text: string) => void; onResearch?: (plan: string[]) => void };
 
 export const StudyContext = createContext<StudyScope>({ sources: [] });
 

@@ -6,6 +6,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import { useI18n } from "@/lib/i18n";
 import { normaliseMath, plugins, rehypePositions } from "@/lib/markdown";
 import { STUDY_LANGUAGES, type StudyKind } from "@/lib/study";
+import { ResearchPlan } from "./ResearchPlan";
 import { StudyBlock } from "./Study";
 
 const components: Components = {
@@ -37,6 +38,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, inline
       pre({ node, children }) {
         const block = fenced(node);
         if (block?.lang === "mermaid" && !streaming) return <Mermaid source={block.source} />;
+        if (block?.lang === "research-plan") return <ResearchPlan source={block.source} streaming={streaming} />;
         if (block && (STUDY_LANGUAGES as readonly string[]).includes(block.lang))
           return <StudyBlock kind={block.lang as StudyKind} source={block.source} streaming={streaming} />;
         return <pre>{children}</pre>;

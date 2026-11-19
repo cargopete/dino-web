@@ -8,6 +8,7 @@ import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
 import { type DocumentWritten, useChats } from "@/lib/useChats";
 import { api } from "@/lib/api";
+import { notifyWhenDone } from "@/lib/push";
 import type { Turn } from "@/lib/thread";
 import type { ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
 import { ChatDocuments } from "./ChatDocuments";
@@ -52,6 +53,11 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
     void c.send(text, { model: models.current?.key, images, files, local, research, socratic: fresh || undefined, document: openDoc?.id });
   };
   const { t, chatTitle } = useI18n();
+  // The plan as the person left it; the notice question must come from this tap.
+  const startResearch = (plan: string[]) => {
+    void notifyWhenDone();
+    void c.send(t.researchStartAsk(plan), { model: models.current?.key, research: true, plan, document: openDoc?.id });
+  };
   const [drawer, setDrawer] = useState(false);
   const projects = useProjects();
   // A project just made, whose page opens with its name ready to type.
@@ -221,7 +227,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} project={activeProject} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} onOpenDocument={(turn) => void openReply(turn)} />
+          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} project={activeProject} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} onOpenDocument={(turn) => void openReply(turn)} onResearch={startResearch} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : c.projectNext ? (
