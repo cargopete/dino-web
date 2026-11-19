@@ -90,7 +90,7 @@ const MAX_GIVEN_FETCHES: usize = 4;
 const MAX_FARES: usize = 2;
 /// Enough to set a few towns side by side.
 const MAX_FORECASTS: usize = 4;
-/// Pages a reply may look at: each is a vision model's call.
+/// Pages a reply may look at: each is a vision model's call or a picture the reply model reads.
 const MAX_PAGE_VIEWS: usize = 4;
 /// After this long, a reply searches and reads no more and answers with what it
 /// has. Kimi otherwise kept researching for up to three and a half minutes.
@@ -252,6 +252,8 @@ struct Draft {
     project_searches: usize,
     project_reads: usize,
     page_views: usize,
+    /// The reply model takes pictures, so a page looked at is shown to it.
+    sees_pages: bool,
     /// Page reads that failed and were not counted.
     returned: usize,
     /// When searching and reading stop for this reply.
@@ -314,7 +316,10 @@ impl Draft {
         outcomes: &[(Outcome, std::time::Duration)],
     ) {
         for ((charge, ran), (outcome, _)) in charged.iter().zip(ran).zip(outcomes) {
-            let failed = matches!(outcome, Outcome::Tool(tools::Raw::Failed(_)));
+            let failed = matches!(
+                outcome,
+                Outcome::Tool(tools::Raw::Failed(_)) | Outcome::Page(tools::Raw::Failed(_), _)
+            );
             if !ran || !failed || self.returned >= MAX_RETURNED {
                 continue;
             }
@@ -1364,6 +1369,7 @@ impl Engine {
             project_searches: 0,
             project_reads: 0,
             page_views: 0,
+            sees_pages: false,
             returned: 0,
             deadline: Instant::now() + self.research_budget,
             timed_out: false,
@@ -1592,6 +1598,7 @@ impl Engine {
             project_searches: 0,
             project_reads: 0,
             page_views: 0,
+            sees_pages: false,
             returned: 0,
             deadline: Instant::now()
                 + if ask.research {
@@ -2004,6 +2011,7 @@ impl Engine {
         tx: &mpsc::Sender<Event>,
         draft: &mut Draft,
     ) -> Ending {
+        draft.sees_pages = session.profile().image_input;
         // What the model says before it searches is its plan, not the answer, so it
         // is shown while it works but not kept, unless the answer turns out empty.
         let mut narration = String::new();
@@ -2280,6 +2288,7 @@ impl Engine {
         let made: Vec<String> = draft.files.iter().map(|f| f.id.clone()).collect();
         let made = made.as_slice();
         let project = draft.project.as_deref();
+        let sees = draft.sees_pages;
         let sources = draft.sources.as_slice();
         let mut covered_early = Vec::with_capacity(calls.len());
         for (call, refused) in calls.iter().zip(&refused) {
@@ -2305,7 +2314,8 @@ impl Engine {
             } else if call.name == crate::projects::READ {
                 Outcome::Read(self.read_project_file(call, project).await)
             } else if call.name == crate::projects::VIEW {
-                Outcome::Tool(self.view_project_page(call, project, lang).await)
+                let (raw, picture) = self.view_project_page(call, project, sees, lang).await;
+                Outcome::Page(raw, picture)
             } else if call.name == crate::projects::OUTLINE {
                 Outcome::Read(match project.filter(|_| !self.ghost) {
                     Some(project) => {
@@ -2925,24 +2935,29 @@ impl Engine {
         }
     }
 
-    /// One page of a project file shown to the vision model, for the question
-    /// in hand. Its answer is a passage, cited like a search's.
+    /// One page of a project file for the question in hand: shown to the reply
+    /// model itself when it can (`model_sees`), or else to the vision model, whose
+    /// description it gets. Either way the answer is a passage, cited like a
+    /// search's.
     async fn view_project_page(
         &self,
         call: &ToolCall,
         project: Option<&str>,
+        model_sees: bool,
         lang: Lang,
-    ) -> tools::Raw {
+    ) -> (tools::Raw, Option<dancho_protocol::Image>) {
+        let failed = |message: String| (tools::Raw::Failed(message), None);
         let Some(project) = project.filter(|_| !self.ghost) else {
-            return tools::Raw::Failed("this chat is not in a project".into());
+            return failed("this chat is not in a project".into());
         };
-        let (Some(vision), Some(extractor), Some(files)) =
-            (&self.vision, &self.extractor, &self.files)
+        let vision = self.vision.as_ref().filter(|_| !model_sees);
+        let (Some(extractor), Some(files), true) =
+            (&self.extractor, &self.files, model_sees || vision.is_some())
         else {
-            return tools::Raw::Failed("pages cannot be looked at here".into());
+            return failed("pages cannot be looked at here".into());
         };
         let Some(asked) = call.arguments["page"].as_i64().filter(|n| *n > 0) else {
-            return tools::Raw::Failed("say which page".into());
+            return failed("say which page".into());
         };
         let question = call.arguments["question"]
             .as_str()
@@ -2952,10 +2967,12 @@ impl Engine {
         let name = call.arguments["name"].as_str().unwrap_or_default();
         let page = match crate::projects::page_to_view(&self.pool, project, name, asked).await {
             Ok(page) => page,
-            Err(message) => return tools::Raw::Failed(message),
+            Err(message) => return failed(message),
         };
-        if !crate::ingest::may_look(&self.pool, vision.limits).await {
-            return tools::Raw::Failed(
+        if let Some(vision) = vision
+            && !crate::ingest::may_look(&self.pool, vision.limits).await
+        {
+            return failed(
                 "no more pages can be looked at today; answer from the page's text".into(),
             );
         }
@@ -2965,45 +2982,54 @@ impl Engine {
             .await
         {
             Ok(mut drawn) if !drawn.is_empty() => drawn.swap_remove(0).1,
-            Ok(_) => return tools::Raw::Failed(format!("{} has no page {asked}", page.name)),
-            Err(error) => {
-                return tools::Raw::Failed(format!("the page could not be drawn: {error}"));
-            }
+            Ok(_) => return failed(format!("{} has no page {asked}", page.name)),
+            Err(error) => return failed(format!("the page could not be drawn: {error}")),
         };
-        let seen = match vision.answer(&png, question, &page.text).await {
-            Ok(seen) => seen,
-            Err(error) => {
-                return tools::Raw::Failed(format!("the page could not be looked at: {error}"));
-            }
-        };
-        crate::ingest::count_spend(&self.pool, seen.usd).await;
-        let shown = page
-            .label
-            .clone()
-            .unwrap_or_else(|| page.number.to_string());
         let marker = match &page.label {
             Some(label) => format!("[page {}: p. {label}]", page.number),
             None => format!("[page {}]", page.number),
         };
+        let (text, snippet, picture) = if let Some(vision) = vision {
+            let seen = match vision.answer(&png, question, &page.text).await {
+                Ok(seen) => seen,
+                Err(error) => return failed(format!("the page could not be looked at: {error}")),
+            };
+            crate::ingest::count_spend(&self.pool, seen.usd).await;
+            let text = format!(
+                "{marker}\nWhat the page shows, as looked at:\n{}",
+                seen.text
+            );
+            (text, seen.text, None)
+        } else {
+            let picture = dancho_protocol::Image {
+                media_type: crate::images::sniff(&png).unwrap_or("image/png").to_owned(),
+                data: base64::engine::general_purpose::STANDARD.encode(&png),
+            };
+            // A fallback model that cannot see still gets the page's text.
+            let text = format!("{marker}\n{}\n{PAGE_SHOWN}", page.text.trim_end());
+            (text, page.text.clone(), Some(picture))
+        };
+        let shown = page
+            .label
+            .clone()
+            .unwrap_or_else(|| page.number.to_string());
         let url = self.passage_link(
             project,
             (&page.file_id, &page.media_type, None),
             Some(page.number),
             0,
         );
-        tools::Raw::Passages(vec![tools::Passage {
+        let passage = tools::Passage {
             source: Source {
                 title: lang.page(&page.name, Some(&shown)),
                 url,
-                snippet: seen.text.chars().take(200).collect(),
+                snippet: snippet.chars().take(200).collect(),
                 ..Source::default()
             },
-            text: format!(
-                "{marker}\nWhat the page shows, as looked at:\n{}",
-                seen.text
-            ),
+            text,
             score: 1.0,
-        }])
+        };
+        (tools::Raw::Passages(vec![passage]), picture)
     }
 
     /// Notes on every section of one file. The job is owned so the await does
@@ -4142,6 +4168,9 @@ fn family_rule(note: &str) -> String {
 }
 
 const PHOTO_GONE: &str = "[A photo sent earlier, no longer shown.]";
+const PAGE_GONE: &str = "[The picture of this page, no longer shown.]";
+/// Follows the text of a page the reply model is shown.
+const PAGE_SHOWN: &str = "[The page itself is in the picture with this result.]";
 
 /// Takes the pixels out of all but the last `keep` messages with photos, so a
 /// chat of many photos does not send every one again with each question. The
@@ -4151,11 +4180,18 @@ fn drop_old_photos(payload: &mut Value, keep: usize) {
         return;
     };
     let is_photo = |part: &Value| matches!(part["type"].as_str(), Some("image" | "image_url"));
+    // Anthropic carries a page shown by a tool inside its result.
+    let holds_page = |part: &Value| {
+        part["type"] == "tool_result"
+            && part["content"]
+                .as_array()
+                .is_some_and(|inner| inner.iter().any(is_photo))
+    };
     let has_photos = |message: &Value| {
         message["images"].as_array().is_some_and(|i| !i.is_empty())
             || message["content"]
                 .as_array()
-                .is_some_and(|parts| parts.iter().any(is_photo))
+                .is_some_and(|parts| parts.iter().any(|p| is_photo(p) || holds_page(p)))
     };
     let mut seen = 0;
     for message in history.iter_mut().rev() {
@@ -4174,8 +4210,14 @@ fn drop_old_photos(payload: &mut Value, keep: usize) {
             text.push_str(PHOTO_GONE);
         }
         if let Some(parts) = message["content"].as_array_mut() {
-            for part in parts.iter_mut().filter(|p| is_photo(p)) {
-                *part = json!({ "type": "text", "text": PHOTO_GONE });
+            for part in parts.iter_mut() {
+                if is_photo(part) {
+                    *part = json!({ "type": "text", "text": PHOTO_GONE });
+                }
+                let inner = part.get_mut("content").and_then(Value::as_array_mut);
+                for inner in inner.into_iter().flatten().filter(|p| is_photo(p)) {
+                    *inner = json!({ "type": "text", "text": PAGE_GONE });
+                }
             }
         }
     }
@@ -4697,6 +4739,8 @@ fn refusal(
 
 enum Outcome {
     Tool(tools::Raw),
+    /// A page looked at, and its picture when the reply model is to see it.
+    Page(tools::Raw, Option<dancho_protocol::Image>),
     File(Result<FileRef, String>),
     Memory(Result<String, String>),
     Read(Result<(String, String), String>),
@@ -4734,6 +4778,11 @@ fn settle(
 ) -> (tools::Done, Option<Event>) {
     match outcome {
         Outcome::Tool(raw) => (tools::finish(raw, sources, lang), None),
+        Outcome::Page(raw, picture) => {
+            let mut done = tools::finish(raw, sources, lang);
+            done.output.images.extend(picture);
+            (done, None)
+        }
         Outcome::Memory(result) => {
             let (done, note) = memory_done(result, lang);
             (done, note.map(|memory| Event::Memory { memory }))
@@ -6155,6 +6204,20 @@ pub(crate) mod tests {
         drop_old_photos(&mut anthropic, 1);
         assert_eq!(anthropic[0]["content"][1]["text"], PHOTO_GONE);
         assert_eq!(anthropic[1]["content"][0], part);
+
+        let page = |id: &str| {
+            json!({ "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": id,
+                "content": [{ "type": "text", "text": "[page 3]" }, part.clone()],
+            }] })
+        };
+        let mut pages = json!([page("v1"), page("v2")]);
+        drop_old_photos(&mut pages, 1);
+        assert_eq!(
+            pages[0]["content"][0]["content"],
+            json!([{ "type": "text", "text": "[page 3]" }, { "type": "text", "text": PAGE_GONE }])
+        );
+        assert_eq!(pages[1]["content"][0]["content"][1], part);
     }
 
     #[test]
