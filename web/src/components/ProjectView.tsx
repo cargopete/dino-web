@@ -6,7 +6,8 @@ import { DOCUMENT_ACCEPT, kindOf, MAX_PROJECT_FILE_BYTES } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
 import type { ChatSummary, Project, ProjectFile, ProjectSummary } from "@/lib/types";
-import { ChatItem } from "./ChatItem";
+import { ChatItem, pinnedFirst } from "./ChatItem";
+import { ProjectSearch } from "./ProjectSearch";
 import { IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 4000;
@@ -43,12 +44,16 @@ type Props = {
   onOpenChat: (id: string) => void;
   onRenameChat: (id: string, title: string) => void;
   onDeleteChat: (id: string) => void;
+  projects: ProjectSummary[];
+  onMoveChat: (id: string, project: string | null) => void;
+  onPinChat: (id: string, pinned: boolean) => void;
   onChanged: (project: ProjectSummary) => void;
-  onDeleted: () => void;
+  // `kept` when its chats were moved out instead of deleted with it.
+  onDeleted: (kept: boolean) => void;
 };
 
-export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameChat, onDeleteChat, onChanged, onDeleted }: Props) {
-  const { t } = useI18n();
+export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, onDeleted }: Props) {
+  const { t, chatTitle } = useI18n();
   const [project, setProject] = useState<Project | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -58,6 +63,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [order, setOrder] = useState<"recent" | "title">("recent");
   const picker = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
   const reading = project?.files.some((file) => inflight(file.status)) ?? false;
@@ -187,15 +194,22 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
     }
   };
 
-  const remove = async () => {
-    if (!window.confirm(t.confirmDeleteProject(project.name))) return;
+  const remove = async (keepChats: boolean) => {
+    setDeleting(false);
     try {
-      await api.projects.remove(id);
-      onDeleted();
+      await api.projects.remove(id, keepChats);
+      onDeleted(keepChats);
     } catch (e) {
       setProblem((e as Error).message);
     }
   };
+  const askRemove = () => {
+    if (chats.length) setDeleting(true);
+    else if (window.confirm(t.confirmDeleteProject(project.name))) void remove(false);
+  };
+  const listed = pinnedFirst(
+    order === "title" ? [...chats].sort((a, b) => chatTitle(a.title).localeCompare(chatTitle(b.title), undefined, { sensitivity: "base" })) : chats,
+  );
 
   const button =
     "rounded-[6px] border border-line-hi px-3 py-1.5 text-sm text-ink transition hover:border-accent hover:text-accent disabled:border-line disabled:text-faint disabled:hover:border-line";
@@ -228,9 +242,25 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               <button type="button" onClick={() => setEditingName(true)} aria-label={`${t.rename}: ${project.name}`} title={t.rename} className={`${icon} hover:text-ink`}>
                 <IconPencil width={16} height={16} />
               </button>
-              <button type="button" onClick={() => void remove()} aria-label={t.deleteProject} title={t.deleteProject} className={`${icon} hover:text-rust`}>
+              <button type="button" onClick={askRemove} aria-label={t.deleteProject} title={t.deleteProject} className={`${icon} hover:text-rust`}>
                 <IconTrash width={16} height={16} />
               </button>
+            </div>
+          )}
+          {deleting && (
+            <div role="alertdialog" aria-label={t.deleteProject} className="mt-3 rounded-[10px] border border-line-hi bg-elev px-3.5 py-3 text-sm">
+              <p className="text-ink">{t.deleteProjectChats(project.name, chats.length)}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" autoFocus onClick={() => void remove(true)} className={button}>
+                  {t.keepChats}
+                </button>
+                <button type="button" onClick={() => void remove(false)} className={`${button} hover:border-rust hover:text-rust`}>
+                  {t.deleteChatsToo}
+                </button>
+                <button type="button" onClick={() => setDeleting(false)} className="label px-2 text-muted hover:text-ink">
+                  {t.cancel}
+                </button>
+              </div>
             </div>
           )}
           {problem && (
@@ -243,6 +273,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
             </p>
           )}
         </div>
+
+        <ProjectSearch project={id} onOpenChat={onOpenChat} />
 
         <section aria-labelledby="project-instructions">
           <h2 id="project-instructions" className="kicker">
@@ -408,12 +440,30 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
         </section>
 
         <section aria-labelledby="project-chats">
-          <h2 id="project-chats" className="kicker">
-            {t.projectChats}
-          </h2>
+          <div className="flex items-center justify-between gap-3">
+            <h2 id="project-chats" className="kicker">
+              {t.projectChats}
+            </h2>
+            {chats.length > 1 && (
+              <div role="radiogroup" aria-label={t.sortChats} className="flex rounded-[6px] border border-line-hi p-0.5">
+                {(["recent", "title"] as const).map((o) => (
+                  <button
+                    key={o}
+                    type="button"
+                    role="radio"
+                    aria-checked={order === o}
+                    onClick={() => setOrder(o)}
+                    className={`rounded-[4px] px-2 py-0.5 text-xs transition-colors ${order === o ? "bg-inset text-ink" : "text-muted hover:text-ink"}`}
+                  >
+                    {o === "recent" ? t.sortRecent : t.sortTitle}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           {chats.length ? (
             <ul className="mt-2 -mx-2.5 flex flex-col gap-0.5">
-              {chats.map((c) => (
+              {listed.map((c) => (
                 <ChatItem
                   key={c.id}
                   chat={c}
@@ -421,6 +471,9 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                   onSelect={() => onOpenChat(c.id)}
                   onRename={(title) => onRenameChat(c.id, title)}
                   onDelete={() => onDeleteChat(c.id)}
+                  projects={projects}
+                  onMove={(project) => onMoveChat(c.id, project)}
+                  onPin={(pinned) => onPinChat(c.id, pinned)}
                 />
               ))}
             </ul>

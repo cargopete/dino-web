@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use axum::Json;
 use axum::Router;
 use axum::extract::Path;
+use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::delete;
@@ -358,20 +359,32 @@ async fn update(
     ))
 }
 
+#[derive(Deserialize)]
+struct Removal {
+    #[serde(default)]
+    keep_chats: bool,
+}
+
 async fn remove(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
+    Query(removal): Query<Removal>,
 ) -> ApiResult<StatusCode> {
+    let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
+    if removal.keep_chats {
+        crate::filing::release(&mut tx, &user, &id).await?;
+    }
     let done = sqlx::query("DELETE FROM projects WHERE id = ? AND user_id = ?")
         .bind(&id)
         .bind(&user)
-        .execute(&engine.pool)
+        .execute(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?;
     if done.rows_affected() == 0 {
         return Err(not_found());
     }
+    tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
