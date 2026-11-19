@@ -26,6 +26,8 @@ pub const MD: &str = "text/markdown";
 pub const HTML: &str = "text/html";
 pub const DOC: &str = "application/msword";
 pub const PPT: &str = "application/vnd.ms-powerpoint";
+/// Only ever unpacked into a project's files, never read as one.
+pub const ZIP: &str = "application/zip";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
 /// A deck is turned into a PDF first, which takes `LibreOffice` a while.
@@ -520,6 +522,7 @@ pub fn extension(media_type: &str) -> &'static str {
         HTML => "html",
         DOC => "doc",
         PPT => "ppt",
+        ZIP => "zip",
         "audio/mpeg" => "mp3",
         "audio/aac" => "aac",
         "audio/mp4" => "m4a",

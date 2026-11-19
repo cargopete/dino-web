@@ -8,15 +8,15 @@ type ChunkResult = FileRef & { offset?: number; complete?: boolean };
 
 // Chunks, so a dropped connection on a phone continues from the last byte
 // the server kept, and the bar moves as each piece goes out.
-export function uploadProjectFile(file: File, onProgress: (ratio: number) => void): Promise<FileRef> {
-  return send(file, 0, undefined, onProgress);
+export function uploadProjectFile(file: File, onProgress: (ratio: number) => void, name = file.name): Promise<FileRef> {
+  return send(file, name, 0, undefined, onProgress);
 }
 
-async function send(file: File, offset: number, id: string | undefined, onProgress: (ratio: number) => void): Promise<FileRef> {
+async function send(file: File, name: string, offset: number, id: string | undefined, onProgress: (ratio: number) => void): Promise<FileRef> {
   while (offset < file.size) {
     const end = Math.min(offset + CHUNK, file.size);
     try {
-      const result = await post(file, file.slice(offset, end), offset, id, (loaded) => {
+      const result = await post(file, name, file.slice(offset, end), offset, id, (loaded) => {
         onProgress(file.size === 0 ? 1 : (offset + loaded) / file.size);
       });
       id = result.id;
@@ -36,13 +36,13 @@ async function send(file: File, offset: number, id: string | undefined, onProgre
   throw new ApiError("the upload did not finish", 0);
 }
 
-function post(file: File, slice: Blob, offset: number, id: string | undefined, onLoaded: (loaded: number) => void): Promise<ChunkResult> {
+function post(file: File, name: string, slice: Blob, offset: number, id: string | undefined, onLoaded: (loaded: number) => void): Promise<ChunkResult> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${BASE}/api/uploads`);
     xhr.withCredentials = true;
     xhr.setRequestHeader("content-type", "application/octet-stream");
-    xhr.setRequestHeader("x-filename", encodeURIComponent(file.name));
+    xhr.setRequestHeader("x-filename", encodeURIComponent(name));
     xhr.setRequestHeader("x-for", "project");
     xhr.setRequestHeader("x-upload-total", String(file.size));
     xhr.setRequestHeader("x-upload-offset", String(offset));
@@ -68,7 +68,7 @@ function post(file: File, slice: Blob, offset: number, id: string | undefined, o
       resolve({
         id: body.id,
         url: body.url ?? "",
-        name: body.name ?? file.name,
+        name: body.name ?? name,
         media_type: body.media_type ?? "",
         offset: body.offset,
         complete: body.complete,

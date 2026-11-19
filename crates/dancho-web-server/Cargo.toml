@@ -42,6 +42,8 @@ scraper = { version = "0.29", default-features = false }
 ego-tree = "0.11"
 html5ever = "0.40"
 chacha20poly1305 = "0.10"
+# Reading a .zip of course material; nothing here writes one.
+zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

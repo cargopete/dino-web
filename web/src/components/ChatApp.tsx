@@ -8,6 +8,7 @@ import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
 import { type DocumentWritten, useChats } from "@/lib/useChats";
 import { api } from "@/lib/api";
+import { type Dropped, dropped } from "@/lib/dropped";
 import { notifyWhenDone } from "@/lib/push";
 import type { Turn } from "@/lib/thread";
 import type { ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
@@ -20,6 +21,7 @@ import { IconGhost, IconLock, IconMenu, IconPlus } from "./Icons";
 import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
 import { WhatsNew } from "./WhatsNew";
+import { ProjectDrop } from "./ProjectDrop";
 import { ProjectView } from "./ProjectView";
 import { markdownOf } from "./SaveAsWord";
 import { Sidebar } from "./Sidebar";
@@ -35,6 +37,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   // Shown only beside the chat it was opened from.
   const [doc, setDoc] = useState<{ chat: string; doc: ChatDocument } | null>(null);
   const [docRevision, setDocRevision] = useState(0);
+  const [dropOffer, setDropOffer] = useState<Dropped[] | null>(null);
   // dancho wrote into a document: it opens beside the chat, or the open one shows the change.
   const written = async (chat: string, w: DocumentWritten) => {
     if (doc?.chat === chat && doc.doc.id === w.id) return setDocRevision((r) => r + 1);
@@ -91,6 +94,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   };
   const found = c.chats.find((x) => x.id === c.activeId);
   const activeProject = c.projectNext ?? found?.project_id ?? null;
+  // The project page takes its own drops; a chat in a project offers them to it.
+  const dropTarget = c.activeId && c.mode === "kept" ? (found?.project_id ?? null) : null;
   // A project's own model is shown in its chats until the person picks another there.
   const [pickedIn, setPickedIn] = useState<string | null>(null);
   const projectModel = allModels.list.find((m) => m.key === projects.projects.find((p) => p.id === activeProject)?.default_model);
@@ -174,7 +179,17 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
       />
       <WhatsNew />
       {memoryOpen && <MemoryPanel memory={memory} onChange={setMemory} onClose={() => setMemoryOpen(false)} />}
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main
+        className="flex min-w-0 flex-1 flex-col"
+        onDragOver={(e) => {
+          if (dropTarget && e.dataTransfer.types.includes("Files")) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (!dropTarget || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          void dropped(e.dataTransfer).then((items) => items.length && setDropOffer(items));
+        }}
+      >
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
           <button
             type="button"
@@ -271,6 +286,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             resume={c.leftIdle && { title: c.leftIdle.title, onResume: () => c.select(c.leftIdle!.id) }}
           />
         )}
+        {dropTarget && dropOffer && <ProjectDrop key={dropTarget} project={dropTarget} items={dropOffer} onClose={() => setDropOffer(null)} />}
         <Composer
           key={c.mode}
           busy={c.busy}

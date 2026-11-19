@@ -127,8 +127,10 @@ export const api = {
       call<void>(`/projects/${id}${keepChats ? "?keep_chats=true" : ""}`, { method: "DELETE" }),
     search: (id: string, q: string, signal: AbortSignal) =>
       call<ProjectFound>(`/projects/${id}/search?q=${encodeURIComponent(q)}`, { signal }),
-    addFile: (id: string, file: string) =>
-      call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file }) }),
+    addFile: (id: string, file: string, tag = "") =>
+      call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file, tag: tag || undefined }) }),
+    unzip: (id: string, file: string) =>
+      call<{ added: ProjectFile[]; skipped: { name: string; code: string }[] }>(`/projects/${id}/unzip`, { method: "POST", body: JSON.stringify({ file }) }),
     replaceFile: (id: string, file: string, upload: string) =>
       call<ProjectFile>(`/projects/${id}/files/${file}`, { method: "PUT", body: JSON.stringify({ file: upload }) }),
     changeFile: (id: string, file: string, patch: { name?: string; description?: string; enabled?: boolean; pinned?: boolean }) =>

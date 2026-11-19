@@ -33,6 +33,8 @@ pub const COVER: &str = "cover_project_file";
 /// One page shown to a vision model.
 pub const VIEW: &str = "view_project_page";
 pub const MEMORY: &str = "update_project_memory";
+/// Every file with its folder, size, date and chapters, for a question about the collection.
+pub const FILES: &str = "list_project_files";
 pub const CHATS: &str = "search_project_chats";
 /// Twice the person's own note: a project gathers decisions and progress.
 pub const MAX_MEMORY_CHARS: usize = 4_000;
@@ -58,6 +60,7 @@ const MAX_STARTERS: usize = 6;
 const MAX_STARTER_CHARS: usize = 160;
 const PASSAGE_CHARS: usize = 1_500;
 const MAX_FILE_NOTE_CHARS: usize = 300;
+const MAX_TAG_CHARS: usize = 120;
 /// Earlier versions kept per file. Older ones are deleted with their bytes.
 const MAX_VERSIONS: i64 = 5;
 
@@ -68,6 +71,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/projects", get(list).post(create))
         .route("/api/projects/{id}", get(show).patch(update).delete(remove))
         .route("/api/projects/{id}/files", post(add_file))
+        .route("/api/projects/{id}/unzip", post(unzip))
         .route("/api/projects/{id}/answers", post(save_answer))
         .route("/api/projects/{id}/notes", post(add_note))
         .route("/api/projects/{id}/notes/{file}", put(edit_note))
@@ -239,6 +243,8 @@ pub(crate) struct ProjectFile {
     sync_error: Option<String>,
     /// The shared Drive folder it is synced from.
     folder_id: Option<String>,
+    /// The folder it was dropped or unzipped from, such as "Week 3".
+    tag: String,
     /// For a ready file: it is given whole in every chat, not searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     in_context: Option<bool>,
@@ -528,7 +534,7 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
 
 const FILE_COLUMNS: &str = "pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
      pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code, \
-     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at, pf.sync_error, pf.folder_id";
+     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at, pf.sync_error, pf.folder_id, pf.tag";
 
 /// How many characters of files `model` is given whole: a quarter of its
 /// window at about three characters a token, within the two limits above.
@@ -583,6 +589,7 @@ struct FileRow {
     fetched_at: Option<String>,
     sync_error: Option<String>,
     folder_id: Option<String>,
+    tag: String,
 }
 
 fn shown(
@@ -614,6 +621,7 @@ fn shown(
         fetched_at: row.fetched_at,
         sync_error: row.sync_error,
         folder_id: row.folder_id,
+        tag: row.tag,
         in_context,
     }
 }
@@ -981,6 +989,9 @@ struct NewFile {
     /// Add it although a file of the same name or content is already there.
     #[serde(default)]
     duplicate: bool,
+    /// The folder it came from in a dropped folder, kept as its tag.
+    #[serde(default)]
+    tag: String,
 }
 
 fn unavailable() -> ApiError {
@@ -1018,6 +1029,13 @@ async fn readable_upload(engine: &Engine, user: &str, file: &str) -> ApiResult<(
                     || (f.kind == "generated" && !f.media_type.starts_with("image/")))
         })
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file"))?;
+    if stored.media_type == crate::docs::ZIP {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "zip",
+            "a .zip is unpacked, not added whole",
+        ));
+    }
     if stored.bytes > i64::try_from(crate::images::MAX_PROJECT_FILE_BYTES).unwrap_or(i64::MAX) {
         return Err(ApiError::coded(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -1117,6 +1135,7 @@ async fn add_file(
             }
         }
         insert_file(conn, &id, &body.file, &name, &sha256).await?;
+        set_tag(conn, &id, &body.file, &clean_tag(&body.tag)).await?;
         file_in(conn, &engine, &id, &body.file)
             .await?
             .ok_or_else(not_found)
@@ -1129,6 +1148,231 @@ async fn add_file(
         StatusCode::OK
     };
     Ok((status, Json(queued)))
+}
+
+async fn set_tag(
+    conn: &mut sqlx::SqliteConnection,
+    project: &str,
+    file: &str,
+    tag: &str,
+) -> ApiResult<()> {
+    if !tag.is_empty() {
+        sqlx::query("UPDATE project_files SET tag = ? WHERE project_id = ? AND file_id = ?")
+            .bind(tag)
+            .bind(project)
+            .bind(file)
+            .execute(&mut *conn)
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
+    Ok(())
+}
+
+/// A folder path from the browser or a zip, as a tag: `/`-separated, with no empty, dot or
+/// hidden parts, and short.
+pub(crate) fn clean_tag(path: &str) -> String {
+    let parts: Vec<String> = path
+        .split(['/', '\\'])
+        .map(|part| part.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|part| !part.is_empty() && !part.starts_with('.') && part != "__MACOSX")
+        .collect();
+    let tag = parts.join("/");
+    if tag.chars().count() <= MAX_TAG_CHARS {
+        return tag;
+    }
+    tag.chars()
+        .take(MAX_TAG_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+#[derive(Deserialize)]
+struct Zipped {
+    file: String,
+}
+
+#[derive(Serialize)]
+struct Unzipped {
+    added: Vec<ProjectFile>,
+    skipped: Vec<SkippedFile>,
+}
+
+#[derive(Serialize)]
+struct SkippedFile {
+    name: String,
+    code: &'static str,
+}
+
+/// Unpacks an uploaded .zip into the project, one file per document in it, each tagged with
+/// the folder it was in. The archive itself is not kept.
+async fn unzip(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<Zipped>,
+) -> ApiResult<Json<Unzipped>> {
+    allowed(&engine, &user, &id, Role::Editor).await?;
+    let (Some(files), Some(_)) = (&engine.files, &engine.extractor) else {
+        return Err(unavailable());
+    };
+    files
+        .meta(&body.file)
+        .await?
+        .filter(|f| f.user_id == user && f.kind == "upload" && f.media_type == crate::docs::ZIP)
+        .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such .zip"))?;
+    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM project_files WHERE project_id = ?")
+        .bind(&id)
+        .fetch_one(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let stored = files.used_bytes(&user).await?;
+    let limits = crate::unzip::Limits {
+        files: usize::try_from(MAX_FILES.saturating_sub(held)).unwrap_or(0),
+        entry: crate::images::MAX_PROJECT_FILE_BYTES as u64,
+        total: u64::try_from(crate::images::MAX_ACCOUNT_BYTES.saturating_sub(stored)).unwrap_or(0),
+    };
+    let zip = files.path(&body.file);
+    let temps = files.path(".part-");
+    let unpacked = tokio::task::spawn_blocking(move || {
+        crate::unzip::unpack(&zip, &limits, || {
+            let mut path = temps.clone().into_os_string();
+            path.push(db::new_id());
+            path.into()
+        })
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    collect(&engine, std::slice::from_ref(&body.file)).await;
+    let (entries, skipped) = unpacked.map_err(|error| {
+        ApiError::coded(StatusCode::BAD_REQUEST, "bad_zip", format!("{error:#}"))
+    })?;
+    let mut skipped: Vec<SkippedFile> = skipped
+        .into_iter()
+        .map(|s| SkippedFile {
+            name: s.name,
+            code: s.code,
+        })
+        .collect();
+    let mut added = Vec::new();
+    for entry in entries {
+        let shown = if entry.tag.is_empty() {
+            entry.name.clone()
+        } else {
+            format!("{}/{}", entry.tag, entry.name)
+        };
+        match unzipped_file(&engine, &user, &id, entry).await {
+            Ok(file) => added.push(file),
+            Err(code) => skipped.push(SkippedFile { name: shown, code }),
+        }
+    }
+    if !added.is_empty() {
+        crate::ingest::poke();
+    }
+    Ok(Json(Unzipped { added, skipped }))
+}
+
+/// One file out of a .zip, stored and queued for reading. A file of the same name from another
+/// folder is named after its folder too; the same content again is skipped.
+async fn unzipped_file(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    entry: crate::unzip::Entry,
+) -> Result<ProjectFile, &'static str> {
+    let Some(files) = &engine.files else {
+        return Err("unavailable");
+    };
+    let media = crate::images::sniff_file(&entry.temp, &entry.name)
+        .await
+        .ok()
+        .flatten();
+    let Some(media) = media.filter(|m| {
+        !m.starts_with("image/") && !m.starts_with("audio/") && !m.starts_with("video/")
+    }) else {
+        let _ = tokio::fs::remove_file(&entry.temp).await;
+        return Err("not_supported");
+    };
+    let stem = entry
+        .name
+        .rsplit_once('.')
+        .map_or(entry.name.as_str(), |(stem, _)| stem)
+        .to_owned();
+    let file = db::new_id();
+    let bytes = i64::try_from(entry.bytes).unwrap_or(i64::MAX);
+    if files
+        .adopt(
+            &file,
+            user,
+            "upload",
+            media,
+            &entry.temp,
+            bytes,
+            Some(&stem),
+        )
+        .await
+        .is_err()
+    {
+        let _ = tokio::fs::remove_file(&entry.temp).await;
+        return Err("unreadable");
+    }
+    let Ok((name, sha256)) = readable_upload(engine, user, &file).await else {
+        collect(engine, std::slice::from_ref(&file)).await;
+        return Err("unreadable");
+    };
+    let tag = entry.tag;
+    let added = immediate(engine, async |conn| {
+        let same: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT name, sha256 FROM project_files WHERE project_id = ? \
+             AND (lower(name) = lower(?) OR sha256 = ?)",
+        )
+        .bind(project)
+        .bind(&name)
+        .bind(&sha256)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        if same
+            .iter()
+            .any(|(_, sha)| sha.as_deref() == Some(sha256.as_str()))
+        {
+            return Err(ApiError::coded(
+                StatusCode::CONFLICT,
+                "duplicate",
+                "already there",
+            ));
+        }
+        let name = if same.is_empty() {
+            name.clone()
+        } else if tag.is_empty() {
+            return Err(ApiError::coded(
+                StatusCode::CONFLICT,
+                "duplicate",
+                "name taken",
+            ));
+        } else {
+            let leaf = tag.rsplit('/').next().unwrap_or(&tag);
+            crate::docs::filename(&format!("{stem} ({leaf})"), media)
+        };
+        insert_file(conn, project, &file, &name, &sha256).await?;
+        set_tag(conn, project, &file, &tag).await?;
+        file_in(conn, engine, project, &file)
+            .await?
+            .ok_or_else(not_found)
+    })
+    .await;
+    match added {
+        Ok(added) => Ok(added),
+        Err(error) => {
+            collect(engine, std::slice::from_ref(&file)).await;
+            Err(match error.code() {
+                Some("duplicate") => "duplicate",
+                Some("too_many") => "too_many",
+                _ => "unreadable",
+            })
+        }
+    }
 }
 
 /// Queues a new file for reading, within the project's file limit. Reading
@@ -1530,6 +1774,7 @@ async fn add_note(
         Json(NewFile {
             file,
             duplicate: true,
+            tag: String::new(),
         }),
     )
     .await
@@ -1577,6 +1822,7 @@ async fn edit_note(
         Json(NewFile {
             file: new,
             duplicate: true,
+            tag: String::new(),
         }),
     )
     .await
@@ -2639,6 +2885,212 @@ pub async fn outline_of(
 
 /// Enough lines for every section of a long textbook.
 const MAX_OUTLINE: usize = 400;
+/// Chapters shown for each file in a listing of the whole project.
+const LISTED_HEADINGS: usize = 12;
+/// A listing of two hundred files with their chapters is still one read.
+const LISTING_CHARS: usize = 2 * PART_CHARS;
+
+#[derive(FromRow)]
+struct Listed {
+    file_id: String,
+    name: String,
+    tag: String,
+    status: String,
+    pages: Option<i64>,
+    added_at: String,
+    description: String,
+    enabled: bool,
+}
+
+/// The project's files, grouped by the folder each came from, with pages, dates, notes and
+/// top-level chapters. With `about`, the files whose passages mention it come first, most
+/// mentions first; with `tag`, only that folder.
+pub async fn collection(
+    pool: &SqlitePool,
+    project: &str,
+    tag: Option<&str>,
+    about: Option<&str>,
+) -> Result<(String, String), String> {
+    let rows: Vec<Listed> = sqlx::query_as(
+        "SELECT file_id, name, tag, status, pages, added_at, description, enabled \
+         FROM project_files WHERE project_id = ? ORDER BY tag, added_at, name",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let wanted = tag
+        .map(|t| clean_tag(t).to_lowercase())
+        .filter(|t| !t.is_empty());
+    let rows: Vec<Listed> = rows
+        .into_iter()
+        .filter(|row| {
+            // "Week 3" finds "Linear Algebra/Week 3" and what is under it.
+            wanted
+                .as_ref()
+                .is_none_or(|w| format!("/{}/", row.tag.to_lowercase()).contains(&format!("/{w}/")))
+        })
+        .collect();
+    if rows.is_empty() {
+        return Err(match tag {
+            Some(tag) => format!("no file in this project is in a folder \"{tag}\""),
+            None => "the project holds no files yet".to_owned(),
+        });
+    }
+    let mut out = match about.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(about) => ranked(pool, project, about, &rows).await?,
+        None => String::new(),
+    };
+    let folders: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.tag.as_str()).collect();
+    let foldered = folders.len() > 1 || folders.first().is_some_and(|f| !f.is_empty());
+    let _ = writeln!(
+        out,
+        "[{} files{}. Name the files you draw on; to quote one, search it or read it.]",
+        rows.len(),
+        match folders.len() {
+            _ if !foldered => String::new(),
+            1 => " in 1 folder".to_owned(),
+            n => format!(" in {n} folders"),
+        }
+    );
+    let mut folder = None;
+    for row in &rows {
+        if folder != Some(row.tag.as_str()) {
+            folder = Some(row.tag.as_str());
+            let heading = if row.tag.is_empty() {
+                "(no folder)".to_owned()
+            } else {
+                format!("{}/", row.tag)
+            };
+            let _ = writeln!(out, "\n{heading}");
+        }
+        let chapters = out.chars().count() < LISTING_CHARS;
+        let line = listed_line(pool, project, row, chapters).await?;
+        let _ = writeln!(out, "{line}");
+    }
+    let tagged = tag.map_or_else(String::new, |t| format!(" in {t}"));
+    Ok((
+        format!("project files{tagged}"),
+        head(out.trim_end(), LISTING_CHARS),
+    ))
+}
+
+/// The files whose passages mention `about`, most first, as the head of a listing.
+async fn ranked(
+    pool: &SqlitePool,
+    project: &str,
+    about: &str,
+    rows: &[Listed],
+) -> Result<String, String> {
+    let hits = mentions(pool, project, about)
+        .await
+        .map_err(|e| e.to_string())?;
+    let names: HashMap<&str, &str> = rows
+        .iter()
+        .map(|r| (r.file_id.as_str(), r.name.as_str()))
+        .collect();
+    let hits: Vec<String> = hits
+        .into_iter()
+        .filter_map(|(file, count, first, last)| {
+            let name = names.get(file.as_str())?;
+            let pages = match (first, last) {
+                (Some(a), Some(b)) if a != b => format!(", pages {a}-{b}"),
+                (Some(a), _) => format!(", page {a}"),
+                _ => String::new(),
+            };
+            Some(format!("- {name}: {count} passages{pages}"))
+        })
+        .collect();
+    Ok(if hits.is_empty() {
+        format!(
+            "[No file's text mentions \"{about}\". Its chapters below may still cover it under other words.]\n\n"
+        )
+    } else {
+        format!(
+            "[Files whose text mentions \"{about}\", most first:]\n{}\n\n",
+            hits.join("\n")
+        )
+    })
+}
+
+/// One file of a listing: pages, date, state, note, and its top-level chapters when there is
+/// room for them.
+async fn listed_line(
+    pool: &SqlitePool,
+    project: &str,
+    row: &Listed,
+    chapters: bool,
+) -> Result<String, String> {
+    let mut line = format!("- {}", row.name);
+    if let Some(pages) = row.pages {
+        let _ = write!(line, ", {pages} pages");
+    }
+    let added = &row.added_at;
+    let _ = write!(line, ", added {}", added.get(..10).unwrap_or(added));
+    let ready = row.status == "ready" && row.enabled;
+    if !row.enabled {
+        line.push_str(", switched off");
+    } else if row.status == "failed" {
+        line.push_str(", could not be read");
+    } else if !ready {
+        line.push_str(", still being read");
+    }
+    if !row.description.is_empty() {
+        let _ = write!(line, ". Note: {}", row.description);
+    }
+    if !ready || !chapters {
+        return Ok(line);
+    }
+    let text: String =
+        sqlx::query_scalar("SELECT text FROM project_files WHERE project_id = ? AND file_id = ?")
+            .bind(project)
+            .bind(&row.file_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    let headings = outline(&text);
+    let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
+    let titles: Vec<&str> = headings
+        .iter()
+        .filter(|h| h.level == top)
+        .map(|h| h.title.as_str())
+        .collect();
+    if !titles.is_empty() {
+        let shown = titles.len().min(LISTED_HEADINGS);
+        let _ = write!(line, ". Chapters: {}", titles[..shown].join("; "));
+        if titles.len() > shown {
+            let _ = write!(line, "; and {} more", titles.len() - shown);
+        }
+    }
+    Ok(line)
+}
+
+/// Per file, how many of its passages hold the words of `about`, and the first and last page.
+async fn mentions(
+    pool: &SqlitePool,
+    project: &str,
+    about: &str,
+) -> anyhow::Result<Vec<(String, i64, Option<i64>, Option<i64>)>> {
+    let Some((every, any)) = crate::search::match_queries(about) else {
+        return Ok(Vec::new());
+    };
+    // Every word first; a topic of several words that no passage holds whole falls back to any.
+    for matching in [every, any] {
+        let rows: Vec<(String, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT file_id, count(*), min(CAST(page AS INTEGER)), max(CAST(page AS INTEGER)) \
+             FROM project_passages WHERE project_passages MATCH ? AND project_id = ? \
+             GROUP BY file_id ORDER BY count(*) DESC LIMIT 30",
+        )
+        .bind(&matching)
+        .bind(project)
+        .fetch_all(pool)
+        .await?;
+        if !rows.is_empty() {
+            return Ok(rows);
+        }
+    }
+    Ok(Vec::new())
+}
 
 /// The named file's text, and only that file's. Names are resolved first, so
 /// a project of other long files does not have to be loaded to read one.
