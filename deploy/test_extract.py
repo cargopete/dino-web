@@ -385,7 +385,8 @@ def pages_of(text):
             current = line
             found[current] = []
             continue
-        if current is not None:
+        # The server takes the vision marks off, as here.
+        if current is not None and not line.startswith("[look: "):
             found[current].append(line)
     return {key: "\n".join(body).strip() for key, body in found.items()}
 
