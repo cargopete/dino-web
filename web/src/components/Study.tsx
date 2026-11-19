@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { citation, countSoFar, type Deck, parseDeck, parseQuiz, type Question, type Quiz, studyAsMarkdown, type StudyKind } from "@/lib/study";
+import { citation, countSoFar, type Deck, parseDeck, parseQuiz, type Question, type Quiz, quizTopics, studyAsMarkdown, type StudyKind } from "@/lib/study";
 import type { Source } from "@/lib/types";
 import { Markdown } from "./Markdown";
 
@@ -73,7 +73,7 @@ function load(key: string | undefined, size: number): Saved {
 }
 
 function QuizView({ quiz }: { quiz: Quiz }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { project, messageId, onSend } = useContext(StudyContext);
   const key = storageKey(messageId, quiz);
   const [state, setState] = useState<Saved>(() => load(key, quiz.questions.length));
@@ -97,7 +97,8 @@ function QuizView({ quiz }: { quiz: Quiz }) {
     if (keep) {
       const missed = quiz.questions.filter((_, k) => !next[k].right).map((q) => q.q);
       const right = next.filter((a) => a.right).length;
-      api.projects.addQuiz(project, { title: quiz.title || t.quiz, score: right, total: quiz.questions.length, missed }).catch(() => {});
+      const topics = quizTopics(quiz, next.map((a) => !!a.right));
+      api.projects.addQuiz(project, { title: quiz.title || t.quiz, score: right, total: quiz.questions.length, missed, ...topics, lang }).catch(() => {});
     }
     setState({ answers: next, saved: state.saved || keep });
   };

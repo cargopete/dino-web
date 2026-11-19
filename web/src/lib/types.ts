@@ -75,6 +75,8 @@ export type ProjectFile = {
   description: string;
   // Off: kept, but never read or searched in a chat.
   enabled: boolean;
+  // Read in full in every chat ahead of the other files, when it fits.
+  pinned: boolean;
   // Earlier uploads this one replaced, newest first.
   versions: { id: string; name: string; replaced_at: string }[];
   // Added from a link, which can be fetched again.
@@ -106,7 +108,7 @@ export type Project = ProjectSummary & ProjectSettings & {
 };
 
 // `answering` is true while a reply is being written, perhaps from another tab.
-export type Chat = ChatSummary & { messages: Message[]; answering?: boolean };
+export type Chat = ChatSummary & { messages: Message[]; answering?: boolean; socratic?: boolean };
 
 export type StreamEvent =
   | { event: "user"; data: Message }
