@@ -24,6 +24,7 @@ mod projects;
 mod push;
 mod queue;
 mod quotes;
+mod race;
 mod recording;
 mod reply_text;
 mod report;

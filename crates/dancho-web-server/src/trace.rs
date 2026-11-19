@@ -70,6 +70,19 @@ pub struct Trace {
     /// When each step of the reply first happened, from its start.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub marks_ms: BTreeMap<String, u64>,
+    /// Set when a backup was asked alongside a silent first model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race: Option<Race>,
+}
+
+/// Two models asked the same question; `won` began first and wrote the reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Race {
+    pub primary: String,
+    pub backup: String,
+    /// How long the primary had been silent when the backup was asked.
+    pub backup_after_ms: u64,
+    pub won: String,
 }
 
 /// A trace being written while the reply runs.
@@ -98,6 +111,7 @@ impl Recorder {
                 cost: None,
                 starts_ms: Vec::new(),
                 marks_ms: BTreeMap::new(),
+                race: None,
             },
             started: Instant::now(),
         }
@@ -125,6 +139,10 @@ impl Recorder {
             let at = millis(self.started.elapsed());
             self.trace.marks_ms.insert(step.to_owned(), at);
         }
+    }
+
+    pub fn race(&mut self, race: Race) {
+        self.trace.race = Some(race);
     }
 
     pub fn note(&mut self, note: impl Into<String>) {

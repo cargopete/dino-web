@@ -12083,3 +12083,167 @@ async fn a_browser_subscribes_to_notices_with_the_servers_kept_key() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+/// Sessions made in turn: the first `late` ones begin after their delay, or
+/// never with `None`; the rest are the scripted ones. Dropped sessions are counted.
+struct Lineup {
+    scripted: Arc<Factory>,
+    late: Mutex<VecDeque<Option<std::time::Duration>>>,
+    dropped: Arc<AtomicUsize>,
+}
+
+struct LateSession {
+    inner: Option<Box<dyn ModelSession>>,
+    profile: ModelProfile,
+    delay: Option<std::time::Duration>,
+    dropped: Arc<AtomicUsize>,
+}
+
+impl Drop for LateSession {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl SessionFactory for Lineup {
+    fn create(
+        &self,
+        model: &str,
+        system_prompt: SystemPrompt,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        let Some(delay) = self.late.lock().unwrap().pop_front() else {
+            return self.scripted.create(model, system_prompt, tools);
+        };
+        let inner = match delay {
+            Some(_) => Some(self.scripted.create(model, system_prompt, tools)?),
+            None => None,
+        };
+        Ok(Box::new(LateSession {
+            inner,
+            profile: crate::models::profile(model).unwrap(),
+            delay,
+            dropped: self.dropped.clone(),
+        }))
+    }
+}
+
+impl ModelSession for LateSession {
+    fn profile(&self) -> &ModelProfile {
+        &self.profile
+    }
+
+    fn next(&mut self, input: TurnInput) -> ModelFuture<'_, ModelEventStream> {
+        let delay = self.delay.take();
+        Box::pin(async move {
+            match (delay, self.inner.as_mut()) {
+                (None, None) => std::future::pending().await,
+                (delay, Some(inner)) => {
+                    if let Some(delay) = delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                    inner.next(input).await
+                }
+                (Some(_), None) => unreachable!(),
+            }
+        })
+    }
+
+    fn export_state(&self) -> Result<SessionState, ModelError> {
+        self.inner.as_ref().map_or_else(
+            || Err(ModelError::Configuration("not kept".into())),
+            ModelSession::export_state,
+        )
+    }
+
+    fn restore_state(&mut self, state: &SessionState) -> Result<(), ModelError> {
+        self.inner
+            .as_mut()
+            .map_or(Ok(()), |inner| inner.restore_state(state))
+    }
+}
+
+/// Asks "hi" of Kimi with a Claude backup raced after 30 ms, the answer wait
+/// left long. Gives the reply's trace and how long the reply took.
+async fn raced(lineup: Arc<Lineup>) -> (Value, std::time::Duration) {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), lineup)
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true)
+        .with_hedge_after(std::time::Duration::from_millis(30));
+    let app = api::router(engine);
+    let chat = new_chat(&app).await;
+    let started = std::time::Instant::now();
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    let took = started.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = send(&app, "GET", &format!("/api/admin/chats/{chat}"), None).await;
+    let detail: Value = serde_json::from_str(&body).unwrap();
+    let replies: Vec<&Value> = detail["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .collect();
+    assert_eq!(replies.len(), 1, "{body}");
+    (replies[0]["trace"].clone(), took)
+}
+
+#[tokio::test]
+async fn sonnet_is_raced_against_a_silent_kimi_and_kimi_is_dropped() {
+    let lineup = Arc::new(Lineup {
+        scripted: scripted(vec![vec![saying("From Claude.")]]),
+        late: Mutex::new(VecDeque::from([None])),
+        dropped: Arc::default(),
+    });
+    let (trace, took) = raced(lineup.clone()).await;
+    // Kimi never answers and the answer wait is 20 s, so only dropping it ends the reply.
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    assert_eq!(lineup.dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(trace["model"], "claude-sonnet-5.5");
+    assert_eq!(trace["race"]["won"], "claude-sonnet-5.5", "{trace}");
+    assert_eq!(trace["race"]["primary"], "kimi-k3.1-pro");
+    assert!(trace["race"]["backup_after_ms"].as_u64().unwrap() >= 30);
+    assert_eq!(
+        *lineup.scripted.models.lock().unwrap(),
+        ["claude-sonnet-5.5"]
+    );
+}
+
+#[tokio::test]
+async fn a_late_kimi_that_begins_first_still_answers() {
+    // Kimi begins at 150 ms; Sonnet, asked at 30 ms, never does.
+    let lineup = Arc::new(Lineup {
+        scripted: scripted(vec![vec![saying("From Kimi.")]]),
+        late: Mutex::new(VecDeque::from([
+            Some(std::time::Duration::from_millis(150)),
+            None,
+        ])),
+        dropped: Arc::default(),
+    });
+    let (trace, _) = raced(lineup.clone()).await;
+    assert_eq!(trace["model"], "kimi-k3.1-pro");
+    assert_eq!(trace["race"]["won"], "kimi-k3.1-pro", "{trace}");
+    assert_eq!(trace["race"]["backup"], "claude-sonnet-5.5");
+    // Both sessions are gone: the beaten one at once, the winner after the reply.
+    assert_eq!(lineup.dropped.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_kimi_that_begins_in_time_is_never_raced() {
+    let lineup = Arc::new(Lineup {
+        scripted: scripted(vec![vec![saying("From Kimi.")]]),
+        late: Mutex::new(VecDeque::new()),
+        dropped: Arc::default(),
+    });
+    let (trace, _) = raced(lineup.clone()).await;
+    assert_eq!(trace["model"], "kimi-k3.1-pro");
+    assert!(trace.get("race").is_none_or(Value::is_null), "{trace}");
+    assert_eq!(*lineup.scripted.models.lock().unwrap(), ["kimi-k3.1-pro"]);
+}
