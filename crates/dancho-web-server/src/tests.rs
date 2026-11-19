@@ -6337,6 +6337,79 @@ async fn a_misheard_question_is_marked_in_its_trace() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn project_chats_are_listed_and_answered_by_the_same_model_as_any_other() {
+    let factory = scripted(vec![
+        vec![saying("Plain.")],
+        vec![saying("In the project.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true);
+    let app = api::router(engine);
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Теза" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let plain = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(json!({})),
+    )
+    .await;
+    let inside = json(&body)["id"].as_str().unwrap().to_owned();
+
+    // The label is the name of the model saved with the reply, so both must say Kimi K3.1 Pro.
+    let mut served = Vec::new();
+    for chat in [&plain, &inside] {
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/chats/{chat}/messages"),
+            Some(json!({ "content": "hi, quick test" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let events = sse_events(&body);
+        served.push(events.iter().find(|(n, _)| n == "done").unwrap().1["model"].clone());
+        let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+        served.push(json(&body)["messages"][1]["model"].clone());
+    }
+    assert_eq!(served, vec![json!(crate::models::KIMI); 4]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::KIMI; 2]);
+    let (_, body) = send(&app, "GET", "/api/models", None).await;
+    let names: Vec<Value> = json(&body)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["key"] == crate::models::KIMI)
+        .map(|m| m["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("Kimi K3.1 Pro")]);
+
+    // Newest first, each with its project, so the project page and sidebar can find them.
+    let (_, body) = send(&app, "GET", "/api/chats", None).await;
+    let listed: Vec<(Value, Value)> = json(&body)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].clone(), c["project_id"].clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [(json!(inside), json!(project)), (json!(plain), Value::Null)]
+    );
+}
+
 /// A project app whose embedder counts the passages it is given, or fails.
 fn embedding_app(pool: sqlx::SqlitePool, works: bool) -> (Router, Arc<AtomicUsize>) {
     let embedded = Arc::new(AtomicUsize::new(0));
