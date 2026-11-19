@@ -6914,7 +6914,7 @@ async fn project_files_are_described_switched_off_replaced_restored_and_dropped(
         [("Наемен договор.pdf".to_owned(), "Подписан 2026.".to_owned())]
     );
 
-    let (status, _, body) = call(&app, "GET", &format!("{file_uri}/text"), None, None).await;
+    let (status, _, body) = call(&app, "GET", &format!("{file_uri}/preview"), None, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["parts"], 1);
     assert!(

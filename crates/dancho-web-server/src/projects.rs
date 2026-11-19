@@ -54,7 +54,7 @@ pub fn routes() -> Router<Engine> {
             "/api/projects/{id}/files/{file}",
             put(replace_file).patch(change_file).delete(remove_file),
         )
-        .route("/api/projects/{id}/files/{file}/text", get(preview))
+        .route("/api/projects/{id}/files/{file}/preview", get(preview))
         .route(
             "/api/projects/{id}/files/{file}/restore",
             post(restore_file),
