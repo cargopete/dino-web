@@ -4517,6 +4517,7 @@ async fn admin_usage_adds_up_spend_per_user() {
 /// "slow" pauses between pages. "bad" cannot be read. "retry" fails once, then
 /// reads. "printed" is "big" with the book's own page numbers, twenty behind
 /// the PDF's. "slides" is a deck of two slides.
+#[allow(clippy::too_many_lines)]
 fn project_extractor() -> crate::docs::Extractor {
     let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -5137,6 +5138,7 @@ async fn a_citation_of_text_before_a_page_break_opens_its_own_page() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn a_citation_stays_on_its_page_when_the_repeat_says_barely_more() {
     let factory = Arc::new(Factory {
         scripts: Mutex::new(VecDeque::from([vec![

@@ -9,9 +9,9 @@ const MAX_QUOTE_CHARS: usize = 320;
 /// A claim with fewer words than this takes in the sentence before it.
 const CLAIM_WORDS: usize = 6;
 const CLAIM_SENTENCES: usize = 4;
-/// A word or two more in common with the claim is as often its topic as its
+/// One word more in common with the claim is as often its topic as its
 /// evidence, so a citation keeps the page it links unless another page of the
-/// passage holds this many more of the claim's words.
+/// passage holds at least this many more of the claim's words.
 const MOVE_MARGIN: usize = 2;
 
 /// Where a whole-file citation points within its file.
@@ -293,7 +293,10 @@ fn numbers(text: &str) -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(i, &c)| {
-            let digit = |at: Option<usize>| at.and_then(|at| chars.get(at)).is_some_and(char::is_ascii_digit);
+            let digit = |at: Option<usize>| {
+                at.and_then(|at| chars.get(at))
+                    .is_some_and(char::is_ascii_digit)
+            };
             if c == ',' && digit(i.checked_sub(1)) && digit(Some(i + 1)) {
                 '.'
             } else {
@@ -484,7 +487,11 @@ mod tests {
             best(passage, claim).as_deref(),
             Some("The figure shows the partial sums of the harmonic series grow without a bound.")
         );
-        assert_eq!(placed(passage, 56, claim), Some((own.clone(), 56)), "a word more");
+        assert_eq!(
+            placed(passage, 56, claim),
+            Some((own.clone(), 56)),
+            "a word more"
+        );
         assert_eq!(
             placed(passage, 56, "The partial sums of the harmonic series"),
             Some((own, 56)),
