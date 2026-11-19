@@ -80,6 +80,7 @@ pub fn router(engine: Engine) -> Router {
         .merge(crate::filing::routes())
         .merge(crate::study::routes())
         .merge(crate::canvas::routes())
+        .merge(crate::push::routes())
         .layer(axum::middleware::map_response(untransformed))
         .with_state(engine)
 }
@@ -383,6 +384,9 @@ struct NewMessage {
     /// The Socratic switch, kept with the chat; absent leaves it as it is.
     #[serde(default)]
     socratic: Option<bool>,
+    /// The research plan as the person approved it.
+    #[serde(default)]
+    plan: Option<serde_json::Value>,
 }
 
 impl NewMessage {
@@ -568,6 +572,11 @@ async fn send_message(
         call: body.call,
         research: body.research && !body.call && !engine.ghost,
         document: body.document.filter(|_| !engine.ghost),
+        plan: body
+            .plan
+            .as_ref()
+            .map(crate::chat::plan_questions)
+            .filter(|plan| !plan.is_empty()),
     };
     let plain = ask.images.is_empty() && ask.documents.is_empty() && ask.texts.is_empty();
     let (ticket, folded) = engine.queue.push(&ask.chat.id, ask.content.clone(), plain);

@@ -169,6 +169,26 @@ pub struct Message {
     /// and it is not a finished reply.
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
+    /// A research reply's cost and the cap it ran under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<ReplyCost>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ReplyCost {
+    pub usd: f64,
+    pub cap: f64,
+    /// False for a flat-rate plan, whose figure is the list price only.
+    pub billed: bool,
+}
+
+pub async fn set_cost(pool: &SqlitePool, message: &str, cost: &ReplyCost) -> Result<()> {
+    sqlx::query("UPDATE messages SET cost = ? WHERE id = ?")
+        .bind(serde_json::to_string(cost)?)
+        .bind(message)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -188,6 +208,7 @@ struct MessageRow {
     model: Option<String>,
     suggestions: String,
     truncated: i64,
+    cost: Option<String>,
 }
 
 impl From<MessageRow> for Message {
@@ -207,12 +228,13 @@ impl From<MessageRow> for Message {
             files: Vec::new(),
             suggestions: serde_json::from_str(&row.suggestions).unwrap_or_default(),
             truncated: row.truncated != 0,
+            cost: row.cost.and_then(|c| serde_json::from_str(&c).ok()),
         }
     }
 }
 
 const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at, \
-     f.rating, f.comment, m.model, m.suggestions, m.truncated";
+     f.rating, f.comment, m.model, m.suggestions, m.truncated, m.cost";
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
@@ -422,7 +444,7 @@ pub async fn add_message(
 ) -> Result<Message> {
     let row: MessageRow = sqlx::query_as(
         "INSERT INTO messages (id, chat_id, role, content, sources, model) VALUES (?, ?, ?, ?, ?, ?) \
-         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model, suggestions, truncated",
+         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model, suggestions, truncated, cost",
     )
     .bind(new_id())
     .bind(chat)

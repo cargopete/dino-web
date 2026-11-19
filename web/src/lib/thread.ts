@@ -1,4 +1,4 @@
-import type { Feedback, FileRef, ImageRef, Message, Source, StreamEvent, ToolInput } from "./types";
+import type { Feedback, FileRef, ImageRef, Message, ReplyCost, Source, StreamEvent, ToolInput } from "./types";
 
 export type ToolStatus = "running" | "ok" | "failed";
 
@@ -35,6 +35,8 @@ export type Turn = {
   newSubject?: boolean;
   // The model stopped at its output limit.
   truncated?: boolean;
+  // A research reply's cost and its cap.
+  cost?: ReplyCost;
   // Stands in for a reply that never arrived; `retry` is the question to send again.
   interrupted?: { retry: string };
 };
@@ -70,6 +72,7 @@ export function fromMessage(m: Message): Turn {
     feedback: m.feedback ?? null,
     suggestions: m.suggestions ?? [],
     truncated: m.truncated === true,
+    cost: m.cost,
   };
 }
 
@@ -146,6 +149,7 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
         feedback: final.feedback ?? null,
         suggestions: final.suggestions ?? [],
         truncated: final.truncated === true,
+        cost: final.cost,
       };
     }
     case "error":

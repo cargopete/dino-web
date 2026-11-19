@@ -197,3 +197,13 @@ export function studyAsMarkdown(markdown: string, labels: Labels): string {
     return deck ? deckMarkdown(deck, labels) : whole;
   });
 }
+
+// A drafted research plan's sub-questions; none when the block is broken.
+export function parsePlan(source: string): string[] {
+  try {
+    const questions = (JSON.parse(source) as { questions?: unknown }).questions;
+    return Array.isArray(questions) ? questions.filter((q): q is string => typeof q === "string" && !!q.trim()).slice(0, 10) : [];
+  } catch {
+    return [];
+  }
+}

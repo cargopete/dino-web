@@ -179,6 +179,10 @@ export const api = {
     remove: (id: string) => call<void>(`/documents/${id}`, { method: "DELETE" }),
     keep: (id: string) => call<ProjectFile[]>(`/documents/${id}/project`, { method: "POST" }),
   },
+  push: {
+    key: () => call<{ key: string }>("/push/key"),
+    subscribe: (subscription: PushSubscriptionJSON) => call<void>("/push/subscriptions", { method: "POST", body: JSON.stringify(subscription) }),
+  },
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
     family: () => call<{ note: string }>("/admin/family"),
@@ -209,6 +213,8 @@ export type Outgoing = {
   // The document open beside the chat, which "this" may mean.
   document?: string;
   socratic?: boolean;
+  // A research plan the person approved; without one a research reply drafts the plan.
+  plan?: string[];
 };
 
 // The reply being written in a chat, from its start. Ends at once when none is,
@@ -246,7 +252,7 @@ export async function* continueReply(id: string, lang: Lang, signal: AbortSignal
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files, sensitive, texts, call, research, socratic, document }: Outgoing,
+  { content, model, images, files, sensitive, texts, call, research, socratic, document, plan }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
@@ -265,6 +271,7 @@ export async function* sendMessage(
       research: research || undefined,
       socratic,
       document,
+      plan,
     }),
     credentials: "include",
     signal,

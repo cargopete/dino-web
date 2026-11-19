@@ -144,6 +144,10 @@ impl Recorder {
         &self.trace.tools
     }
 
+    pub fn usage_so_far(&self) -> &Usage {
+        &self.trace.usage
+    }
+
     pub fn has_tools(&self) -> bool {
         !self.trace.tools.is_empty()
     }
