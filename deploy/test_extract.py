@@ -119,9 +119,101 @@ def numbered(path):
     doc.close()
 
 
-def run_extract(path):
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def structured_pdf(path):
+    """Bookmarks, a running footer with the page number, and a ruled table."""
+    import fitz
+
+    doc = fitz.open()
+    for number in range(1, 7):
+        page = doc.new_page()
+        fonted(page)
+        title = "Chapter 1 Rent" if number == 1 else "1.2 Deposits" if number == 4 else ""
+        if title:
+            page.insert_text((72, 70), title, fontname="dejavu", fontsize=18)
+        page.insert_text((72, 110), f"{ENGLISH} Body text of page {number}, long enough to keep.", fontname="dejavu", fontsize=11)
+        page.insert_text((72, 810), f"{number}     Chapter 1 • Rent", fontname="dejavu", fontsize=9)
+        if number == 4:
+            for row in range(3):
+                for col in range(2):
+                    rect = fitz.Rect(72 + col * 150, 200 + row * 24, 222 + col * 150, 224 + row * 24)
+                    page.draw_rect(rect, color=(0, 0, 0), width=0.8)
+                    text = [["Month", "Rent"], ["May", "500"], ["June", "520"]][row][col]
+                    page.insert_text((rect.x0 + 4, rect.y1 - 7), text, fontname="dejavu", fontsize=10)
+    doc.set_toc([[1, "Chapter 1 Rent", 1], [2, "1.2 Deposits", 4]])
+    doc.save(path)
+    doc.close()
+
+
+def structured_docx(path):
+    from docx import Document
+
+    doc = Document()
+    doc.add_heading("Lease", level=1)
+    doc.add_paragraph("The terms follow.")
+    table = doc.add_table(rows=2, cols=2)
+    for r, row in enumerate([["Month", "Rent"], ["May", "500"]]):
+        for c, text in enumerate(row):
+            table.cell(r, c).text = text
+    doc.add_heading("Deposit", level=1)
+    doc.add_paragraph("One month's rent.")
+    doc.save(path)
+
+
+def structured_pptx(path):
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = "Rent in 2027"
+    group = slide.shapes.add_group_shape()
+    group.shapes.add_textbox(Inches(1), Inches(2), Inches(3), Inches(1)).text_frame.text = "Grouped note"
+    table = slide.shapes.add_table(2, 2, Inches(1), Inches(3), Inches(4), Inches(1)).table
+    for r, row in enumerate([["Month", "Rent"], ["May", "500"]]):
+        for c, text in enumerate(row):
+            table.cell(r, c).text = text
+    data = CategoryChartData()
+    data.categories = ["Q1", "Q2"]
+    data.add_series("Rent", (500, 520))
+    slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(5), Inches(2), Inches(4), Inches(3), data)
+    prs.save(path)
+
+
+def check_structure(tmp):
+    pdf_path, docx_path, pptx_path = tmp / "structured.pdf", tmp / "structured.docx", tmp / "structured.pptx"
+    structured_pdf(pdf_path)
+    structured_docx(docx_path)
+    structured_pptx(pptx_path)
+
+    text = run_extract(pdf_path)
+    assert "# Chapter 1 Rent" in text, text
+    assert "## 1.2 Deposits" in text, text
+    assert "• Rent" not in text, "the running footer was kept"
+    assert "|Month|Rent|\n|---|---|\n|May|500|" in text, text
+    assert text.count("Month") == 1, text
+
+    text = run_extract(docx_path, DOCX, ocr=False)
+    lines = text.splitlines()
+    table = next(i for i, line in enumerate(lines) if "Month" in line)
+    assert lines.index("## Deposit") > table > lines.index("## Lease"), text
+    assert lines[table] == "| Month | Rent |", text
+
+    text = run_extract(pptx_path, PPTX, ocr=False)
+    assert "## Rent in 2027" in text, text
+    assert "Grouped note" in text, text
+    assert "| Month | Rent |" in text, text
+    assert "| Q2 | 520 |" in text, text
+
+
+def run_extract(path, media_type="application/pdf", ocr=True):
     proc = subprocess.run(
-        [sys.executable, str(EXTRACT), str(path), "application/pdf", "ocr"],
+        [sys.executable, str(EXTRACT), str(path), media_type, *(["ocr"] if ocr else [])],
         capture_output=True,
         text=True,
         check=False,
@@ -178,7 +270,9 @@ def check():
         assert marks[0] == "[page 1]", marks
         assert marks[10] == "[page 11: p. 1]", marks
         assert marks[29] == "[page 30: p. 20]", marks
-    print("extract.py: mixed PDF, OCR accuracy, 40-page textbook and printed page numbers ok")
+
+        check_structure(tmp)
+    print("extract.py: mixed PDF, OCR accuracy, 40-page textbook, printed page numbers and structure ok")
 
 
 def write_fixtures(directory):

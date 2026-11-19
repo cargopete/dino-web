@@ -5,13 +5,14 @@ import { ApiError, api } from "@/lib/api";
 import { DOCUMENT_ACCEPT, kindOf, MAX_PROJECT_FILE_BYTES } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
-import type { ChatSummary, Project, ProjectFile, ProjectSummary } from "@/lib/types";
+import type { ChatSummary, Model, Project, ProjectFile, ProjectSummary } from "@/lib/types";
 import { ChatItem, pinnedFirst } from "./ChatItem";
 import { FilePreview } from "./FilePreview";
 import { ProjectSearch } from "./ProjectSearch";
+import { ProjectSettings } from "./ProjectSettings";
 import { IconChevron, IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
-const LIMIT = 4000;
+const LIMIT = 12000;
 const ACCEPT = DOCUMENT_ACCEPT;
 
 type Pending = { key: number; name: string; progress: number; error?: string };
@@ -35,6 +36,7 @@ function fileSummary(file: ProjectFile, t: Strings): string {
   if (file.ocr_pages > 0) bits.push(t.fileOcr(file.ocr_pages));
   if (file.empty_pages > 0) bits.push(t.fileEmpty(file.empty_pages));
   if (file.status === "ready") bits.push(t.fileChars(file.chars));
+  if (file.status === "ready" && file.in_context !== undefined) bits.push(file.in_context ? t.fileInContext : t.fileSearched);
   return bits.join(" · ");
 }
 
@@ -52,11 +54,14 @@ type Props = {
   onMoveChat: (id: string, project: string | null) => void;
   onPinChat: (id: string, pinned: boolean) => void;
   onChanged: (project: ProjectSummary) => void;
+  models: Model[];
+  // Sends a starter question, which opens a chat in the project.
+  onStart: (prompt: string) => void;
   // `kept` when its chats were moved out instead of deleted with it.
   onDeleted: (kept: boolean) => void;
 };
 
-export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, onDeleted }: Props) {
+export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, models, onStart, onDeleted }: Props) {
   const { t, chatTitle } = useI18n();
   const [project, setProject] = useState<Project | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -342,6 +347,22 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           )}
         </div>
 
+        {project.description && <p className="-mt-6 text-sm text-muted">{project.description}</p>}
+
+        {project.starters.length > 0 && (
+          <section aria-label={t.projectStart}>
+            <ul className="flex flex-wrap gap-2">
+              {project.starters.map((s) => (
+                <li key={s}>
+                  <button type="button" onClick={() => onStart(s)} className="rounded-full border border-line bg-elev px-3 py-1.5 text-left text-sm text-ink transition hover:border-accent hover:text-accent">
+                    {s}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         <ProjectSearch project={id} onOpenChat={onOpenChat} />
 
         <section aria-labelledby="project-instructions">
@@ -373,6 +394,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
             </button>
           </div>
         </section>
+
+        <ProjectSettings project={project} models={models} onSaved={update} />
 
         <section aria-labelledby="project-files">
           <div className="flex items-center justify-between gap-3">
@@ -411,7 +434,11 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           </div>
           <p className="mt-1 text-sm text-muted">
             {t.projectFilesLead} {t.projectUsage(project.used.files, project.limits.files, project.used.chars, project.limits.chars)}
-            {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole" ? t.projectWhole : t.projectSearch}</>}
+            {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole"
+                  ? t.projectWhole
+                  : project.mode === "search"
+                    ? t.projectSearch
+                    : t.projectMixed(project.in_context.files, project.in_context.chars, project.searched.files, project.searched.chars)}</>}
             {project.files.some((f) => inflight(f.status)) && <> {t.projectWhileReading}</>}
           </p>
           {many && (
