@@ -4297,22 +4297,49 @@ printf 'Договор за наем. Наем: 500 лв.'
     crate::docs::Extractor::parse(&format!("sh {}", script.display())).unwrap()
 }
 
+/// Runs `check` until it returns a value, again whenever the file reader
+/// finishes something. It fails only after a minute in which what `check` saw
+/// did not change: a fixed budget failed whenever a loaded CI runner stalled.
+async fn when_read<T>(mut check: impl AsyncFnMut() -> Result<T, String>) -> T {
+    let mut seen = String::new();
+    let mut since = std::time::Instant::now();
+    loop {
+        let poked = crate::ingest::poked();
+        tokio::pin!(poked);
+        poked.as_mut().enable();
+        match check().await {
+            Ok(done) => return done,
+            Err(now) if now != seen => {
+                seen = now;
+                since = std::time::Instant::now();
+            }
+            Err(_) => assert!(
+                since.elapsed() < std::time::Duration::from_secs(60),
+                "no progress in a minute: {seen}"
+            ),
+        }
+        tokio::select! {
+            () = poked => {}
+            () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+        }
+    }
+}
+
 async fn await_file(app: &Router, project: &str, file: &str) -> Value {
-    for _ in 0..160 {
+    when_read(async || {
         let (_, _, body) = call(app, "GET", &format!("/api/projects/{project}"), None, None).await;
         let json: Value = serde_json::from_str(&body).unwrap();
-        if let Some(found) = json["files"]
+        let found = json["files"]
             .as_array()
             .and_then(|files| files.iter().find(|f| f["id"] == file))
-        {
-            let status = found["status"].as_str().unwrap_or("");
-            if status == "ready" || status == "failed" {
-                return found.clone();
-            }
+            .cloned()
+            .unwrap_or(Value::Null);
+        match found["status"].as_str() {
+            Some("ready" | "failed") => Ok(found),
+            _ => Err(format!("file {file}: {found}")),
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("file {file} did not finish; last project was not ready");
+    })
+    .await
 }
 
 #[tokio::test]
@@ -5836,18 +5863,19 @@ async fn a_restart_continues_a_file_that_was_being_read() {
         .with_files(store)
         .with_extractor(project_extractor());
     crate::ingest::start(&engine);
-    let mut status = String::new();
-    for _ in 0..50 {
-        status =
-            sqlx::query_scalar("SELECT status FROM project_files WHERE project_id = 'p-restart'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        if status == "ready" || status == "failed" {
-            break;
+    let status = when_read(async || {
+        let (status, progress): (String, i64) = sqlx::query_as(
+            "SELECT status, progress FROM project_files WHERE project_id = 'p-restart'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        match status.as_str() {
+            "ready" | "failed" => Ok(status),
+            _ => Err(format!("{status} at {progress}")),
         }
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-    }
+    })
+    .await;
     assert_eq!(status, "ready");
     let text: String =
         sqlx::query_scalar("SELECT text FROM project_files WHERE project_id = 'p-restart'")
@@ -8333,7 +8361,7 @@ async fn add_project_file(
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    for _ in 0..160 {
+    when_read(async || {
         let (_, _, body) = call(
             app,
             "GET",
@@ -8343,17 +8371,22 @@ async fn add_project_file(
         )
         .await;
         let json: Value = serde_json::from_str(&body).unwrap();
-        if json["files"]
+        let found = json["files"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["id"] == file.as_str() && f["status"] == "ready")
-        {
-            return file;
+            .find(|f| f["id"] == file.as_str())
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_ne!(found["status"], "failed", "{name} was not read: {found}");
+        if found["status"] == "ready" {
+            Ok(())
+        } else {
+            Err(format!("{name}: {found}"))
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("{name} was not read");
+    })
+    .await;
+    file
 }
 
 #[tokio::test]
@@ -9293,10 +9326,12 @@ async fn a_private_drive_file_is_read_through_a_connected_account() {
                         );
                         (
                             StatusCode::OK,
-                            axum::Json(json!({ "access_token": "a1", "refresh_token": "r1" })),
+                            axum::Json(
+                                json!({ "access_token": "a1", "refresh_token": "refresh-r1" }),
+                            ),
                         )
                     }
-                    ("refresh_token", _, Some(token)) if token == "r1" => (
+                    ("refresh_token", _, Some(token)) if token == "refresh-r1" => (
                         StatusCode::OK,
                         axum::Json(json!({ "access_token": "a2", "expires_in": 3599 })),
                     ),
@@ -9400,7 +9435,7 @@ async fn a_private_drive_file_is_read_through_a_connected_account() {
         .await
         .unwrap();
     assert!(
-        !stored.contains("r1"),
+        !stored.contains("refresh-r1"),
         "the refresh token is kept encrypted"
     );
     let (_, _, body) = call(&app, "POST", "/api/google/token", None, None).await;
@@ -9436,7 +9471,7 @@ async fn a_private_drive_file_is_read_through_a_connected_account() {
 
     let (status, _, _) = call(&app, "DELETE", "/api/google", None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(*revoked.lock().unwrap(), ["r1"]);
+    assert_eq!(*revoked.lock().unwrap(), ["refresh-r1"]);
     let (status, _, _) = call(&app, "POST", "/api/google/token", None, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _, _) = call(&app, "POST", &refresh, None, None).await;
@@ -11311,7 +11346,6 @@ async fn marked_pages_get_their_figures_described_and_maths_written_once() {
         .await
         .unwrap();
     crate::ingest::poke();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let ready = await_file(&app, &project, &file).await;
     assert_eq!(ready["status"], "ready");
     assert_eq!(asked.lock().unwrap().len(), 1);
