@@ -184,6 +184,7 @@ struct Project {
     role: Role,
     owner: Member,
     members: Vec<Member>,
+    folders: Vec<crate::sources::Folder>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -232,9 +233,19 @@ pub(crate) struct ProjectFile {
     origin: Option<String>,
     origin_url: Option<String>,
     fetched_at: Option<String>,
+    /// Why the last fetch of a link source failed; the copy before it is kept.
+    sync_error: Option<String>,
+    /// The shared Drive folder it is synced from.
+    folder_id: Option<String>,
     /// For a ready file: it is given whole in every chat, not searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     in_context: Option<bool>,
+}
+
+impl ProjectFile {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 #[derive(Serialize, FromRow)]
@@ -509,12 +520,13 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
             role: "owner".into(),
         },
         members,
+        folders: crate::sources::folders(&engine.pool, id).await?,
     }))
 }
 
 const FILE_COLUMNS: &str = "pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
      pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code, \
-     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at";
+     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at, pf.sync_error, pf.folder_id";
 
 /// How many characters of files `model` is given whole: a quarter of its
 /// window at about three characters a token, within the two limits above.
@@ -567,6 +579,8 @@ struct FileRow {
     origin: Option<String>,
     origin_url: Option<String>,
     fetched_at: Option<String>,
+    sync_error: Option<String>,
+    folder_id: Option<String>,
 }
 
 fn shown(
@@ -596,6 +610,8 @@ fn shown(
         origin: row.origin,
         origin_url: row.origin_url,
         fetched_at: row.fetched_at,
+        sync_error: row.sync_error,
+        folder_id: row.folder_id,
         in_context,
     }
 }
@@ -1752,7 +1768,7 @@ pub(crate) async fn fetched_again(
 ) -> ApiResult<ProjectFile> {
     let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
     sqlx::query(&format!(
-        "UPDATE project_files SET fetched_at = {NOW} WHERE project_id = ? AND file_id = ?"
+        "UPDATE project_files SET fetched_at = {NOW}, sync_error = NULL WHERE project_id = ? AND file_id = ?"
     ))
     .bind(project)
     .bind(file)
@@ -1776,7 +1792,7 @@ pub(crate) async fn refetched(
     let (dropped, replaced) = immediate(engine, async |conn| {
         let dropped = swap(conn, project, current, upload, Some(sha256)).await?;
         sqlx::query(&format!(
-            "UPDATE project_files SET fetched_at = {NOW} WHERE project_id = ? AND file_id = ?"
+            "UPDATE project_files SET fetched_at = {NOW}, sync_error = NULL WHERE project_id = ? AND file_id = ?"
         ))
         .bind(project)
         .bind(upload)
@@ -1919,6 +1935,28 @@ async fn remove_file(
     touch(&mut conn, &id).await?;
     collect(&engine, &held).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Takes files out of the project with their versions, as removing each would.
+pub(crate) async fn remove_files(
+    engine: &Engine,
+    project: &str,
+    files: &[String],
+) -> ApiResult<()> {
+    let mut held = Vec::new();
+    for file in files {
+        held.extend(held_files(&engine.pool, project, Some(file)).await?);
+        sqlx::query("DELETE FROM project_files WHERE project_id = ? AND file_id = ?")
+            .bind(project)
+            .bind(file)
+            .execute(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
+    let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+    touch(&mut conn, project).await?;
+    collect(engine, &held).await;
+    Ok(())
 }
 
 #[derive(Deserialize)]

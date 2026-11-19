@@ -97,7 +97,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const replacer = useRef<HTMLInputElement>(null);
   const replacing = useRef<string | null>(null);
   const seq = useRef(0);
-  const reading = project?.files.some((file) => inflight(file.status)) ?? false;
+  const reading = (project?.files.some((file) => inflight(file.status)) || project?.folders.some((folder) => folder.syncing)) ?? false;
 
   useEffect(() => {
     api.projects.get(id).then(setProject, (e: Error) => setFailed(e.message));
@@ -578,6 +578,9 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               </button>
             </form>
           )}
+          {project.folders.length > 0 && (
+            <Folders project={project} editor={editor} onChanged={update} onProblem={(e) => setProblem(reason(e))} />
+          )}
           {many && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <input
@@ -722,6 +725,11 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                         </p>
                       )}
                       {f.status === "ready" && summary && <p className="mt-0.5 truncate text-xs text-faint">{summary}</p>}
+                      {f.sync_error && (
+                        <p className="mt-0.5 truncate text-xs text-rust" title={f.sync_error}>
+                          {t.fileSyncFailed(f.sync_error)}
+                        </p>
+                      )}
                     </li>
                   );
                 })}
@@ -899,6 +907,72 @@ function FileDetails({ file, editor, onNote, onSwitch, onPin, onPreview, onEdit,
           </ul>
         </div>
       )}
+    </div>
+  );
+}
+
+type FoldersProps = {
+  project: Project;
+  editor: boolean;
+  onChanged: (project: Project) => void;
+  onProblem: (error: unknown) => void;
+};
+
+function Folders({ project, editor, onChanged, onProblem }: FoldersProps) {
+  const { t } = useI18n();
+  const [leaving, setLeaving] = useState<string | null>(null);
+  const link = "label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent disabled:text-faint disabled:no-underline";
+  const act = async (run: () => Promise<unknown>) => {
+    try {
+      await run();
+      onChanged(await api.projects.get(project.id));
+    } catch (e) {
+      onProblem(e);
+    }
+  };
+  return (
+    <div className="mt-3">
+      <p className="label text-faint">{t.projectFolders}</p>
+      <ul className="mt-1 flex flex-col gap-1.5">
+        {project.folders.map((folder) => (
+          <li key={folder.id} className="rounded-[8px] border border-line bg-elev px-3 py-1.5 text-sm">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+              <a href={folder.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-ink hover:text-accent">
+                {folder.name}
+              </a>
+              <span className="label shrink-0 normal-case tracking-normal text-muted" role="status">
+                {folder.syncing ? t.folderSyncing : folder.synced_at ? t.folderSynced(new Date(folder.synced_at).toLocaleString()) : ""}
+              </span>
+              {editor && (
+                <>
+                  <button type="button" disabled={folder.syncing} onClick={() => void act(() => api.projects.syncFolder(project.id, folder.id))} className={link}>
+                    {t.folderSync}
+                  </button>
+                  <button type="button" onClick={() => setLeaving(leaving === folder.id ? null : folder.id)} className={link}>
+                    {t.folderDisconnect}
+                  </button>
+                </>
+              )}
+            </div>
+            {folder.sync_error && (
+              <p className="mt-0.5 truncate text-xs text-rust" title={folder.sync_error}>
+                {folder.sync_error}
+              </p>
+            )}
+            {leaving === folder.id && (
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-line pt-2">
+                <span className="text-xs text-muted">{t.folderDisconnectLead}</span>
+                <button type="button" onClick={() => void act(() => api.projects.disconnectFolder(project.id, folder.id, true))} className={link}>
+                  {t.folderKeep}
+                </button>
+                <button type="button" onClick={() => void act(() => api.projects.disconnectFolder(project.id, folder.id, false))} className={`${link} hover:text-rust`}>
+                  {t.folderRemove}
+                </button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
