@@ -46,7 +46,8 @@ pub fn usage(path: &Path) -> Option<Usage> {
     let frsize: u64 = parts.next()?.parse().ok()?;
     let blocks: u64 = parts.next()?.parse().ok()?;
     let avail: u64 = parts.next()?.parse().ok()?;
-    let device: u64 = parts.next()?.parse().ok()?;
+    // `%i` is the filesystem id in hex, so a value with a letter is not a decimal.
+    let device = parse_id(parts.next()?);
     let total = blocks.saturating_mul(frsize);
     if total == 0 {
         return None;
@@ -61,6 +62,12 @@ pub fn usage(path: &Path) -> Option<Usage> {
         used_percent,
         device,
     })
+}
+
+/// `stat -f -c %i` prints the filesystem id in hex, with or without a `0x`.
+fn parse_id(raw: &str) -> u64 {
+    let raw = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
+    u64::from_str_radix(raw, 16).unwrap_or(0)
 }
 
 /// The sentence `/api/health` adds once usage is at [`WARN_PERCENT`].
@@ -84,6 +91,13 @@ mod tests {
             warning(100, true).as_deref(),
             Some("temporary disk is 100% full")
         );
+    }
+
+    #[test]
+    fn a_filesystem_id_is_hex() {
+        assert_eq!(parse_id("4000000"), 0x400_0000);
+        assert_eq!(parse_id("ef53"), 0xef53);
+        assert_eq!(parse_id("0xEF53"), 0xef53);
     }
 
     #[test]
