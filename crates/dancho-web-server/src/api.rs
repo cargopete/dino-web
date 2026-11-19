@@ -354,14 +354,7 @@ async fn delete_chat(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let engine = place(&engine, &id)?;
-    if !engine.ghost {
-        return if db::delete_chat(&engine.pool, &user, &id).await? {
-            Ok(StatusCode::NO_CONTENT)
-        } else {
-            Err(ApiError::not_found())
-        };
-    }
-    let files = db::delete_ghost_chat(&engine.pool, &user, &id)
+    let files = db::delete_chat_and_files(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
     if let Some(store) = &engine.files {

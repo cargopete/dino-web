@@ -662,11 +662,22 @@ async fn delete_account(
     CurrentUser(user): CurrentUser,
 ) -> Result<Response, ApiError> {
     let settings = password_auth(&engine)?;
+    // The rows cascade with the user; the bytes would otherwise wait for the next start's sweep.
+    let files: Vec<String> = sqlx::query_scalar("SELECT id FROM files WHERE user_id = ?")
+        .bind(&user)
+        .fetch_all(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
     sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(&user)
         .execute(&engine.pool)
         .await
         .map_err(anyhow::Error::from)?;
+    if let Some(store) = &engine.files {
+        for file in &files {
+            store.remove(file).await?;
+        }
+    }
     engine.forget_ghosts(&user).await?;
     tracing::info!(user = %user, "account deleted");
     let cleared = set_cookie(settings, "", 0);
