@@ -2158,7 +2158,14 @@ impl Engine {
                                 snippet: f.text.chars().take(200).collect(),
                                 ..Source::default()
                             },
-                            text: f.text,
+                            // The printed number and the PDF's, so a long answer
+                            // cites the pages the passage gives, not ones it recalls.
+                            text: match (&f.label, f.page) {
+                                (Some(label), Some(page)) => {
+                                    format!("[page {page}: p. {label}]\n{}", f.text)
+                                }
+                                _ => f.text,
+                            },
                             score: f.score,
                         }
                     })

@@ -4013,7 +4013,7 @@ async fn a_project_citation_opens_the_printed_page() {
     let book_url = format!("/api/files/{book}#page=42");
     assert!(
         results[0].starts_with(&format!(
-            "[1] book.pdf, p. 22\n{book_url}\nНаемателят плаща депозит"
+            "[1] book.pdf, p. 22\n{book_url}\n[page 42: p. 22]\nНаемателят плаща депозит"
         )),
         "{}",
         results[0]
