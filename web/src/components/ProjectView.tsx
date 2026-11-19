@@ -46,6 +46,7 @@ function fileSummary(file: ProjectFile, t: Strings): string {
   if (file.empty_pages > 0) bits.push(t.fileEmpty(file.empty_pages));
   if (file.status === "ready") bits.push(t.fileChars(file.chars));
   if (file.origin_url) bits.push(t.fileFrom(hostOf(file.origin_url)));
+  if (file.pinned && file.enabled) bits.push(t.filePinned);
   if (file.status === "ready" && file.in_context !== undefined) bits.push(file.in_context ? t.fileInContext : t.fileSearched);
   return bits.join(" · ");
 }
@@ -633,6 +634,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                           editor={editor}
                           onNote={(description) => void changeFile(() => api.projects.changeFile(id, f.id, { description }))}
                           onSwitch={() => void changeFile(() => api.projects.changeFile(id, f.id, { enabled: !f.enabled }))}
+                          onPin={() => void changeFile(() => api.projects.changeFile(id, f.id, { pinned: !f.pinned }))}
                           onPreview={() => setPreviewing(f.id)}
                           onReplace={() => {
                             replacing.current = f.id;
@@ -752,13 +754,14 @@ type DetailsProps = {
   editor: boolean;
   onNote: (description: string) => void;
   onSwitch: () => void;
+  onPin: () => void;
   onPreview: () => void;
   onReplace: () => void;
   onRestore: (version: string) => void;
   onRefresh: () => void;
 };
 
-function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onRestore, onRefresh }: DetailsProps) {
+function FileDetails({ file, editor, onNote, onSwitch, onPin, onPreview, onReplace, onRestore, onRefresh }: DetailsProps) {
   const { t } = useI18n();
   const link = "label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent disabled:text-faint disabled:no-underline";
   return (
@@ -781,6 +784,7 @@ function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onR
         file.description && <p className="text-sm text-muted">{file.description}</p>
       )}
       {!file.enabled && <p className="text-xs text-muted">{t.fileOffLead}</p>}
+      {file.enabled && file.pinned && <p className="text-xs text-muted">{t.filePinLead}</p>}
       <div className="flex flex-wrap gap-x-4 gap-y-1.5">
         <button type="button" onClick={onPreview} disabled={file.status !== "ready"} className={link}>
           {t.filePreview}
@@ -790,6 +794,11 @@ function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onR
             <button type="button" onClick={onSwitch} className={link}>
               {file.enabled ? t.fileSwitchOff : t.fileSwitchOn}
             </button>
+            {file.enabled && file.status === "ready" && (
+              <button type="button" onClick={onPin} className={link}>
+                {file.pinned ? t.fileUnpin : t.filePin}
+              </button>
+            )}
             {file.origin_url ? (
               <button type="button" onClick={onRefresh} className={link}>
                 {t.fileRefresh}
