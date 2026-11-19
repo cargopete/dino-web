@@ -83,3 +83,39 @@ test("maths KaTeX cannot read is kept as its source", () => {
   const doc = partsOf("$$\\frac{a$$")["word/document.xml"];
   assert.match(doc, /<w:pStyle w:val="Code"\/>.*\\frac\{a/);
 });
+
+const ASKED = `The report is below. Tap the download button under this reply to get it as a PDF.
+
+# Photosynthesis and respiration
+
+Student: ____
+
+## Contents
+
+1. Introduction
+2. Comparison
+
+## Introduction
+
+Text.
+
+## Comparison
+
+More.
+`;
+
+test("a report with contents gets a title page and a TOC field, without the chat sentence", () => {
+  const doc = partsOf(ASKED)["word/document.xml"];
+  assert.doesNotMatch(doc, /download button/);
+  assert.match(doc, /<w:pStyle w:val="Title"\/>.*Photosynthesis.*Student: ____.*<w:br w:type="page"\/>/);
+  assert.match(doc, /<w:pStyle w:val="TOCHeading"\/>.*Contents.*TOC \\o "1-3".*Introduction<\/w:t><\/w:r><w:br\/>.*Comparison.*fldCharType="end".*<w:br w:type="page"\/>.*Heading2/);
+  assert.doesNotMatch(doc, /<w:pStyle w:val="Heading2"\/><w:\/pPr><w:r><w:t xml:space="preserve">Contents/);
+  assert.match(partsOf(ASKED)["word/settings.xml"], /updateFields/);
+});
+
+test("a reply without contents or a marked title page keeps its title as a heading", () => {
+  const doc = partsOf(REPORT)["word/document.xml"];
+  assert.doesNotMatch(doc, /w:val="Title"|w:type="page"/);
+  const marked = partsOf("# Essay\n\nBy me\n\n---\n\nBody.\n")["word/document.xml"];
+  assert.match(marked, /w:val="Title".*By me.*w:type="page".*Body/);
+});

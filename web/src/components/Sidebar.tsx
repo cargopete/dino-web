@@ -28,7 +28,7 @@ type Props = {
   projectsFailed: boolean;
   // The project open, or the one the open chat is in.
   activeProject: string | null;
-  onNewProject: () => void;
+  onNewProject: (name: string) => void;
   onOpenProject: (id: string) => void;
   onMove: (id: string, project: string | null) => void;
   onPin: (id: string, pinned: boolean) => void;
@@ -82,6 +82,7 @@ export function Sidebar({
   // A project's chats are listed under it while it is open, unless the projects did not load.
   const loose = pinnedFirst(projectsFailed ? chats : chats.filter((c) => !c.project_id));
   const [over, setOver] = useState<string | null>(null);
+  const [addingProject, setAddingProject] = useState(false);
   const hover = (target: string) => (on: boolean) => setOver((o) => (on ? target : o === target ? null : o));
   return (
     <>
@@ -180,7 +181,7 @@ export function Sidebar({
             <p className="kicker">{t.projects}</p>
             <button
               type="button"
-              onClick={onNewProject}
+              onClick={() => setAddingProject(true)}
               aria-label={t.newProject}
               title={t.newProject}
               className="-mr-1 grid size-7 place-items-center rounded-[6px] text-muted hover:bg-elev hover:text-ink"
@@ -188,6 +189,24 @@ export function Sidebar({
               <IconPlus width={15} height={15} />
             </button>
           </div>
+          {addingProject && (
+            <input
+              autoFocus
+              maxLength={80}
+              placeholder={t.projectSubject}
+              aria-label={t.projectSubject}
+              onBlur={() => setAddingProject(false)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setAddingProject(false);
+                if (e.key !== "Enter") return;
+                const name = e.currentTarget.value.trim();
+                if (!name) return;
+                setAddingProject(false);
+                onNewProject(name);
+              }}
+              className="mb-2 w-full rounded-[6px] border border-accent bg-inset px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-muted"
+            />
+          )}
           {projectsFailed ? (
             <p className="px-2.5 pb-3 text-sm text-rust">{t.projectsFailed}</p>
           ) : (

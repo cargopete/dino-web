@@ -59,8 +59,6 @@ function fileSummary(file: ProjectFile, t: Strings): string {
 type Props = {
   id: string;
   // Just made: open with the name ready to be typed.
-  naming: boolean;
-  onNamed: () => void;
   chats: ChatSummary[];
   onOpenChat: (id: string) => void;
   onRenameChat: (id: string, title: string) => void;
@@ -76,13 +74,13 @@ type Props = {
   onDeleted: (kept: boolean) => void;
 };
 
-export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, models, onStart, onDeleted }: Props) {
+export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, models, onStart, onDeleted }: Props) {
   const { t, chatTitle, lang } = useI18n();
   const [project, setProject] = useState<Project | null>(null);
   const [google, setGoogle] = useState<GoogleStatus | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [editingName, setEditingName] = useState(naming);
+  const [editingName, setEditingName] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -146,10 +144,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   };
   const reason = (e: unknown) => (e instanceof ApiError && e.code && t.projectFileErrors[e.code]) || (e as Error).message;
 
-  const stopNaming = () => {
-    setEditingName(false);
-    if (naming) onNamed();
-  };
+  const stopNaming = () => setEditingName(false);
 
   const rename = async (value: string) => {
     stopNaming();

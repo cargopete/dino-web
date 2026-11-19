@@ -21,11 +21,12 @@ export type Voice = "you" | "dancho" | "thinking" | "idle";
 
 export type CallState = "starting" | "listening" | "hearing" | "thinking" | "speaking" | "failed";
 
-const FILLER: Record<Lang, string> = { bg: "Момент, проверявам.", en: "One moment, let me check." };
+const FILLER: Record<Lang, string> = { bg: "Да проверя.", en: "Let me check." };
 // Said when the model is still thinking this long after the person stopped,
-// though never sooner than this after the question went.
-const WAIT_FILLER: Record<Lang, string> = { bg: "Момент.", en: "One moment." };
-const WAIT_FILLER_MS = 3000;
+// though never sooner than this after the question went. At 3 s it fired on 12 of
+// 50 turns (12-19 Nov), 11 of them under 0.6 s before the answer, which it only delayed.
+const WAIT_FILLER: Record<Lang, string> = { bg: "Да видим.", en: "Let's see." };
+const WAIT_FILLER_MS = 6000;
 const WAIT_FILLER_AFTER_SENT_MS = 1000;
 // Said in the language the person spoke, which is not the call's.
 const WRONG_LANGUAGE: Record<Lang, string> = {

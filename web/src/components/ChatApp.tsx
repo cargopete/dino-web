@@ -65,7 +65,6 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const [drawer, setDrawer] = useState(false);
   const projects = useProjects();
   // A project just made, whose page opens with its name ready to type.
-  const [naming, setNaming] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   // Set while a call is open; made in the tap that opened it.
   const [call, setCall] = useState<AudioContext | null>(null);
@@ -120,15 +119,11 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           : c.projectNext
             ? projectName
             : t.newChat;
-  const openProject = (id: string) => {
-    setNaming(null);
-    c.openProject(id);
-  };
-  const newProject = async () => {
+  const openProject = (id: string) => c.openProject(id);
+  const newProject = async (name: string) => {
     setDrawer(false);
     try {
-      const project = await projects.create(t.newProject);
-      setNaming(project.id);
+      const project = await projects.create(name);
       c.openProject(project.id);
     } catch (e) {
       setProblem((e as Error).message);
@@ -172,7 +167,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         projects={projects.projects}
         projectsFailed={projects.failed}
         activeProject={activeProject}
-        onNewProject={() => void newProject()}
+        onNewProject={(name) => void newProject(name)}
         onOpenProject={close(openProject)}
         onMove={(id, project) => void c.move(id, project)}
         onPin={(id, pinned) => void c.pin(id, pinned)}
@@ -262,8 +257,6 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           <ProjectView
             key={c.projectNext}
             id={c.projectNext}
-            naming={naming === c.projectNext}
-            onNamed={() => setNaming(null)}
             chats={c.chats.filter((x) => x.project_id === c.projectNext)}
             onOpenChat={(id) => c.select(id)}
             onRenameChat={c.rename}

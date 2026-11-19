@@ -48,7 +48,7 @@ export function filename(title: string, extension: string): string {
 
 export function docxFromMarkdown(markdown: string, sources: Source[], sourcesLabel: string): Uint8Array {
   const doc: Doc = { links: [], lists: [] };
-  let body = blocks(parseMarkdown(markdown).children, doc, 0);
+  let body = report(parseMarkdown(markdown).children, doc);
   if (sources.length) {
     body += para(run(sourcesLabel), "Heading2");
     const list = newList(doc, true);
@@ -67,10 +67,56 @@ export function docxFromMarkdown(markdown: string, sources: Source[], sourcesLab
     "word/document.xml": strToU8(document),
     "word/styles.xml": strToU8(STYLES),
     "word/numbering.xml": strToU8(numbering(doc)),
+    "word/settings.xml": strToU8(SETTINGS),
     "word/_rels/document.xml.rels": strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${PKG}"><Relationship Id="rStyles" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rNumbering" Type="${R}/numbering" Target="numbering.xml"/>${rels}</Relationships>`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${PKG}"><Relationship Id="rStyles" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rNumbering" Type="${R}/numbering" Target="numbering.xml"/><Relationship Id="rSettings" Type="${R}/settings" Target="settings.xml"/>${rels}</Relationships>`,
     ),
   });
+}
+
+const PAGE_BREAK = `<w:p><w:r><w:br w:type="page"/></w:r></w:p>`;
+const CONTENTS = /^(съдържание|contents|table of contents)$/i;
+
+/**
+ * A reply laid out as a document. A chat sentence before its title is left out. A title page
+ * (the # title and the lines under it, up to the first heading or a ---) gets a page of its
+ * own when the reply has a contents section or ends the title page with ---, and a contents
+ * section becomes a Word TOC field, which Word and the PDF step fill in with page numbers.
+ */
+function report(nodes: RootContent[], doc: Doc): string {
+  const title = nodes.findIndex((n) => n.type === "heading" && n.depth === 1);
+  const preamble = nodes.slice(0, Math.max(title, 0));
+  if (title > 0 && preamble.length <= 2 && preamble.every((n) => n.type === "paragraph" && plain(n).length < 300)) {
+    nodes = nodes.slice(title);
+  }
+  const contents = nodes.findIndex((n) => n.type === "heading" && CONTENTS.test(plain(n).trim()));
+  let out = "";
+  let rest = nodes;
+  const first = nodes[0];
+  if (first?.type === "heading" && first.depth === 1) {
+    const end = nodes.findIndex((n, i) => i > 0 && (n.type === "heading" || n.type === "thematicBreak"));
+    const marked = end > 0 && nodes[end].type === "thematicBreak";
+    if (end > 0 && (marked || contents >= 0)) {
+      out += para(inlines(first.children, doc), "Title") + blocks(nodes.slice(1, end), doc, 0) + PAGE_BREAK;
+      rest = nodes.slice(marked ? end + 1 : end);
+    }
+  }
+  const at = rest.findIndex((n) => n.type === "heading" && CONTENTS.test(plain(n).trim()));
+  if (at < 0) return out + blocks(rest, doc, 0);
+  const skip = rest[at + 1]?.type === "list" ? 2 : 1;
+  const after = rest.slice(at + skip);
+  const listed = after.filter((n) => n.type === "heading" && n.depth <= 3).map((n) => plain(n).trim());
+  return out + blocks(rest.slice(0, at), doc, 0) + toc(rest[at], listed, doc) + PAGE_BREAK + blocks(after, doc, 0);
+}
+
+/** A TOC field over headings 1 to 3, holding their names until it is updated. */
+function toc(heading: RootContent, listed: string[], doc: Doc): string {
+  const name = heading.type === "heading" ? inlines(heading.children, doc) : "";
+  const cached = listed.map((h, i) => (i ? "<w:br/>" : "") + run(h)).join("");
+  return (
+    para(name, "TOCHeading") +
+    `<w:p><w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>${cached}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`
+  );
 }
 
 function blocks(nodes: RootContent[], doc: Doc, quote: number): string {
@@ -259,7 +305,11 @@ const M = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 const PKG = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>`;
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>`;
+
+// Word fills in a TOC field's page numbers on opening only when told to.
+const SETTINGS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:settings xmlns:w="${W}"><w:updateFields w:val="true"/></w:settings>`;
 
 const ROOT_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="${PKG}"><Relationship Id="rDoc" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`;
@@ -272,6 +322,8 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial" w:cs="Arial"/><w:color w:val="1A1917"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="bg-BG"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
 <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
 ${heading("Heading1", "heading 1", 32, 0)}${heading("Heading2", "heading 2", 26, 1)}${heading("Heading3", "heading 3", 23, 2)}
+<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="2400" w:after="480"/><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="44"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="TOCHeading"><w:name w:val="TOC Heading"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="60"/></w:pPr></w:style>
 <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="CCCCCC"/></w:pBdr><w:ind w:left="360"/></w:pPr><w:rPr><w:color w:val="555555"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F3F2EF"/><w:spacing w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="20"/></w:rPr></w:style>
