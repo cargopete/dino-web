@@ -125,6 +125,10 @@ export const api = {
       call<ProjectFile>(`/projects/${id}/files/${file}/restore`, { method: "POST", body: JSON.stringify({ version }) }),
     fileText: (id: string, file: string, part: number) =>
       call<FilePreview>(`/projects/${id}/files/${file}/preview?part=${part}`),
+    addNote: (id: string, title: string, text: string) =>
+      call<ProjectFile>(`/projects/${id}/notes`, { method: "POST", body: JSON.stringify({ title, text }) }),
+    editNote: (id: string, file: string, text: string) =>
+      call<ProjectFile>(`/projects/${id}/notes/${file}`, { method: "PUT", body: JSON.stringify({ text }) }),
     saveAnswer: (id: string, message: string) =>
       call<ProjectFile[]>(`/projects/${id}/answers`, { method: "POST", body: JSON.stringify({ message }) }),
     retryFile: (id: string, file: string) =>

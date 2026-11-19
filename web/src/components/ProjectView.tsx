@@ -71,6 +71,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [draft, setDraft] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [pasting, setPasting] = useState<{ title: string; text: string } | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -196,6 +197,17 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       }
     });
     await Promise.all(workers);
+  };
+
+  const addNote = async () => {
+    if (!pasting?.text.trim()) return;
+    try {
+      await api.projects.addNote(id, pasting.title, pasting.text);
+      setPasting(null);
+      update(await api.projects.get(id));
+    } catch (e) {
+      setProblem(reason(e));
+    }
   };
 
   const retry = async (file: string) => {
@@ -404,10 +416,15 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
             <h2 id="project-files" className="kicker">
               {t.projectFiles}
             </h2>
-            <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
-              <IconPlus width={14} height={14} />
-              {t.addFiles}
-            </button>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => setPasting((p) => (p ? null : { title: "", text: "" }))} className={button}>
+                {t.pasteText}
+              </button>
+              <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
+                <IconPlus width={14} height={14} />
+                {t.addFiles}
+              </button>
+            </div>
             <input
               ref={picker}
               type="file"
@@ -434,6 +451,29 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               }}
             />
           </div>
+          {pasting && (
+            <div className="mt-3 flex flex-col gap-2">
+              <input
+                value={pasting.title}
+                maxLength={80}
+                placeholder={t.noteTitle}
+                aria-label={t.noteTitle}
+                onChange={(e) => setPasting({ ...pasting, title: e.target.value })}
+                className="w-full rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+              />
+              <textarea
+                value={pasting.text}
+                rows={6}
+                placeholder={t.noteText}
+                aria-label={t.noteText}
+                onChange={(e) => setPasting({ ...pasting, text: e.target.value })}
+                className="min-h-32 w-full resize-y rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm leading-relaxed text-ink outline-none placeholder:text-faint focus:border-accent"
+              />
+              <button type="button" disabled={!pasting.text.trim()} onClick={() => void addNote()} className={`${button} self-end`}>
+                {t.addNote}
+              </button>
+            </div>
+          )}
           <p className="mt-1 text-sm text-muted">
             {t.projectFilesLead} {t.projectUsage(project.used.files, project.limits.files, project.used.chars, project.limits.chars)}
             {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole"

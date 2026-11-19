@@ -4288,6 +4288,100 @@ async fn a_project_citation_opens_the_printed_page() {
 }
 
 #[tokio::test]
+async fn pasted_text_is_a_project_source_and_can_be_edited() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("500.")], vec![saying("600.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/notes"),
+        None,
+        Some(json!({ "title": "Бележки от срещата", "text": "Наемът е 500 лв." })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let note = json(&body);
+    assert_eq!(note["name"], "Бележки от срещата.md");
+    let file = note["id"].as_str().unwrap().to_owned();
+    assert_eq!(await_file(&app, &id, &file).await["status"], "ready");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let ask = |content: &'static str| {
+        let app = app.clone();
+        let chat = chat.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                &format!("/api/chats/{chat}/messages"),
+                None,
+                Some(json!({ "content": content })),
+            )
+            .await;
+        }
+    };
+    ask("Колко е наемът?").await;
+    assert!(factory.prompt.lock().unwrap().contains("Наемът е 500 лв."));
+
+    let (status, _, body) = call(
+        &app,
+        "PUT",
+        &format!("/api/projects/{id}/notes/{file}"),
+        None,
+        Some(json!({ "text": "Наемът е 600 лв." })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let edited = json(&body)["id"].as_str().unwrap().to_owned();
+    assert_eq!(await_file(&app, &id, &edited).await["status"], "ready");
+    ask("А сега?").await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("Наемът е 600 лв."), "{prompt}");
+    assert!(!prompt.contains("Наемът е 500 лв."), "{prompt}");
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/notes"),
+        None,
+        Some(json!({ "text": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn a_photo_of_a_handout_is_a_project_file() {
     let factory = Arc::new(Factory {
         scripts: Mutex::new(VecDeque::from([vec![saying("900 euro.")]])),

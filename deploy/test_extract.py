@@ -201,6 +201,85 @@ def check_photo(tmp):
         raise SystemExit(f"photo OCR accuracy {score:.3f} on {read!r}")
 
 
+ODF_MANIFEST = """<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"""
+ODF_NS = (
+    'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+    'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+    'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+    'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
+    'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"'
+)
+
+
+def odf(path, mimetype, body):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(zipfile.ZipInfo("mimetype"), mimetype)
+        z.writestr("META-INF/manifest.xml", ODF_MANIFEST)
+        z.writestr("content.xml", f'<?xml version="1.0" encoding="UTF-8"?><office:document-content {ODF_NS}><office:body>{body}</office:body></office:document-content>')
+
+
+def check_formats(tmp):
+    """Plain text, Markdown, HTML, EPUB, ODT, ODP and RTF, each read as text."""
+    import zipfile
+
+    (tmp / "notes.txt").write_bytes("Бележки: наемът е 500 лв.".encode("cp1251"))
+    assert run_extract(tmp / "notes.txt", "text/plain", ocr=False) == "Бележки: наемът е 500 лв."
+
+    (tmp / "notes.md").write_text("# Наем\n\n- 500 лв.\n", encoding="utf-8")
+    assert run_extract(tmp / "notes.md", "text/markdown", ocr=False).startswith("# Наем\n")
+
+    page = (
+        "<html><head><title>x</title><style>p{}</style></head><body><nav>Menu</nav>"
+        "<h1>Lease</h1><p>The rent is <b>500</b> leva.</p><script>alert(1)</script>"
+        "<ul><li>Deposit</li></ul><table><tr><th>Month</th><th>Rent</th></tr>"
+        "<tr><td>May</td><td>500</td></tr></table><img alt='A floor plan'></body></html>"
+    )
+    (tmp / "page.html").write_text(page, encoding="utf-8")
+    text = run_extract(tmp / "page.html", "text/html", ocr=False)
+    assert text.splitlines()[:3] == ["# Lease", "The rent is 500 leva.", "- Deposit"], text
+    assert "| Month | Rent |\n|---|---|\n| May | 500 |" in text, text
+    assert "[image: A floor plan]" in text, text
+    assert "Menu" not in text and "alert" not in text and "p{}" not in text, text
+
+    with zipfile.ZipFile(tmp / "book.epub", "w") as z:
+        z.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip")
+        z.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>')
+        z.writestr("OEBPS/content.opf", '<package xmlns="http://www.idpf.org/2007/opf"><manifest><item id="a" href="one.xhtml"/><item id="b" href="text/two.xhtml"/></manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>')
+        z.writestr("OEBPS/one.xhtml", "<html><body><h1>Second</h1><p>Later text.</p></body></html>")
+        z.writestr("OEBPS/text/two.xhtml", "<html><body><h1>First</h1><p>Глава първа.</p></body></html>")
+    text = run_extract(tmp / "book.epub", "application/epub+zip", ocr=False)
+    assert text == "[chapter 1]\n# First\nГлава първа.\n\n[chapter 2]\n# Second\nLater text.", text
+
+    odf(tmp / "lease.odt", "application/vnd.oasis.opendocument.text",
+        '<office:text><text:h text:outline-level="1">Наем</text:h><text:p>Цена:<text:s text:c="2"/>500 лв.</text:p>'
+        '<table:table><table:table-row><table:table-cell><text:p>Month</text:p></table:table-cell>'
+        '<table:table-cell><text:p>Rent</text:p></table:table-cell></table:table-row></table:table>'
+        '<text:list><text:list-item><text:p>Deposit</text:p></text:list-item></text:list></office:text>')
+    text = run_extract(tmp / "lease.odt", "application/vnd.oasis.opendocument.text", ocr=False)
+    assert text == "# Наем\nЦена: 500 лв.\n| Month | Rent |\n|---|---|\n- Deposit", text
+
+    odf(tmp / "deck.odp", "application/vnd.oasis.opendocument.presentation",
+        '<office:presentation><draw:page><draw:frame presentation:class="title"><draw:text-box><text:p>Rent</text:p>'
+        '</draw:text-box></draw:frame><draw:frame><draw:text-box><text:p>500 leva</text:p></draw:text-box></draw:frame>'
+        '</draw:page><draw:page><draw:frame><draw:text-box><text:p>Second slide</text:p></draw:text-box></draw:frame>'
+        '</draw:page></office:presentation>')
+    text = run_extract(tmp / "deck.odp", "application/vnd.oasis.opendocument.presentation", ocr=False)
+    assert text == "[slide 1]\n## Rent\n500 leva\n\n[slide 2]\nSecond slide", text
+    text = run_extract(tmp / "deck.odp", "application/vnd.oasis.opendocument.presentation")
+    assert text.startswith("[file pages=2]\n[slide 1]\n## Rent"), text
+
+    rtf = (
+        r"{\rtf1\ansi\ansicpg1251\deff0{\fonttbl{\f0 Arial;}}{\*\generator Word;}"
+        r"\f0 \'cd\'e0\'e5\'ec: 500 \'eb\'e2.\par {\b Deposit}\tab 1000\u8364?\par}"
+    )
+    (tmp / "lease.rtf").write_text(rtf, encoding="ascii")
+    text = run_extract(tmp / "lease.rtf", "application/rtf", ocr=False)
+    assert text == "Наем: 500 лв.\nDeposit 1000€", repr(text)
+
+
 def check_structure(tmp):
     pdf_path, docx_path, pptx_path = tmp / "structured.pdf", tmp / "structured.docx", tmp / "structured.pptx"
     structured_pdf(pdf_path)
@@ -289,6 +368,7 @@ def check():
         assert marks[29] == "[page 30: p. 20]", marks
 
         check_structure(tmp)
+        check_formats(tmp)
         check_photo(tmp)
     print("extract.py: mixed PDF, OCR accuracy, 40-page textbook, printed page numbers and structure ok")
 

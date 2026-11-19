@@ -17,6 +17,13 @@ pub const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadshee
 pub const CSV: &str = "text/csv";
 pub const XLS: &str = "application/vnd.ms-excel";
 pub const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";
+pub const ODT: &str = "application/vnd.oasis.opendocument.text";
+pub const ODP: &str = "application/vnd.oasis.opendocument.presentation";
+pub const EPUB: &str = "application/epub+zip";
+pub const RTF: &str = "application/rtf";
+pub const TXT: &str = "text/plain";
+pub const MD: &str = "text/markdown";
+pub const HTML: &str = "text/html";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
 
@@ -399,6 +406,12 @@ pub fn extension(media_type: &str) -> &'static str {
         CSV => "csv",
         XLS => "xls",
         ODS => "ods",
+        ODT => "odt",
+        ODP => "odp",
+        EPUB => "epub",
+        RTF => "rtf",
+        TXT => "txt",
+        HTML => "html",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "application/pdf" => "pdf",
