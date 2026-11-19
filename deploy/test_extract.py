@@ -336,9 +336,10 @@ def check_look(tmp):
     path = tmp / "looked.pdf"
     looked_pdf(path)
     text = run_extract(path)
-    assert "[page 1]\n[look" not in text, text
-    assert "[page 2]\n[look: figure]" in text, text
-    assert "[page 3]\n[look: maths]" in text, text
+    # Whether a page is also OCR'd depends on tesseract, not on what is marked.
+    assert not re.search(r"\[page 1[^\]]*\]\n\[look", text), text
+    assert re.search(r"\[page 2[^\]]*\]\n\[look: figure\]\n", text), text
+    assert re.search(r"\[page 3[^\]]*\]\n\[look: maths\]\n", text), text
     out = tmp / "pages"
     out.mkdir()
     proc = subprocess.run(
