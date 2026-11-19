@@ -291,6 +291,9 @@ struct Draft {
     resume: bool,
     /// A whole file was already read section by section in this reply.
     covered: bool,
+    /// The headings that reading found, when the person asked for every one:
+    /// a reply that stops before it has a part on each is continued.
+    must_cover: Vec<String>,
     limits: Limits,
     /// Pages kept with the files made in this chat, which are not read again.
     kept: Vec<String>,
@@ -591,6 +594,13 @@ struct CoverJob {
     task: String,
 }
 
+/// What a cover is asked to read: the task its notes serve, and the chapters
+/// or sections it is limited to, as the tool's argument gives them.
+struct CoverAsk {
+    task: String,
+    sections: Option<String>,
+}
+
 /// A whole-file read, when the question asks for one and the file is longer
 /// than a single part. Decided before any model call so the await owns its data.
 fn cover_job(
@@ -599,8 +609,11 @@ fn cover_job(
     project_id: Option<String>,
 ) -> Option<CoverJob> {
     let project_id = project_id?;
-    let project = project
-        .filter(|project| project.searchable() && crate::cover::wants_whole_document(question))?;
+    let project = project.filter(|project| {
+        project.searchable()
+            && (crate::cover::wants_whole_document(question)
+                || crate::cover::wants_named_parts(question))
+    })?;
     // A file named that is already given whole needs no reading over.
     let mut files = project.searched.clone();
     files.extend(project.whole.iter().map(|(name, text)| {
@@ -633,12 +646,15 @@ struct Coverage {
     summary: String,
     usage: dancho_protocol::TokenUsage,
     map_model: String,
+    /// Headings the reply must have a part on, when every section was asked for.
+    headings: Vec<String>,
 }
 
-const COVER_PROMPT: &str = "You take notes on one section of a long document for someone who will \
-     not see the section itself. In at most 160 words, write what this section says that matters \
-     for the task, including its claims, figures, names and terms. If it barely relates, still say \
-     in two sentences what it is about, so nothing is skipped. No preamble.";
+const COVER_PROMPT: &str = "You take notes on part of a long document for someone who will not \
+     see it. For each heading you are given, write what the text under it says that matters for \
+     the task: its claims, definitions, theorems, formulas, figures, names and terms, and the \
+     worked examples it gives. If it barely relates, still say in a sentence what it is about, so \
+     nothing is skipped. Keep to the word limit. No preamble.";
 
 fn cut_off(draft: &mut Draft, continuations: usize) -> Ending {
     draft.recorder.note(format!(
@@ -664,6 +680,25 @@ fn continue_prompt(so_far: &str) -> String {
     )
 }
 
+/// For a reply that ended before a part on every heading the person asked for.
+fn uncovered_prompt(missing: &[String], so_far: &str) -> String {
+    let tail: String = so_far
+        .chars()
+        .rev()
+        .take(400)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!(
+        "The reply has no part yet on these headings from the coverage notes: {}. Continue it \
+         with a part on each, in the outline's order and under the heading's own wording, with \
+         the pages the notes give beside it. Do not repeat what is written and do not add a \
+         preface. The reply ends with:\n\n{tail}",
+        missing.join("; ")
+    )
+}
+
 fn prepend_note(input: TurnInput, note: &str) -> TurnInput {
     match input {
         TurnInput::User { content } => TurnInput::User {
@@ -683,23 +718,32 @@ fn prepend_note(input: TurnInput, note: &str) -> TurnInput {
     }
 }
 
-async fn map_section(
+/// Notes on the headings asked for, by their place in `asked`; one the
+/// reply skipped has none.
+async fn map_group(
     session: Box<dyn ModelSession>,
-    task: String,
-    section: crate::cover::Section,
-) -> Result<(String, dancho_protocol::TokenUsage), String> {
-    let title = if section.title.is_empty() {
-        "untitled"
-    } else {
-        section.title.as_str()
-    };
+    task: &str,
+    asked: &[(String, String)],
+    text: &str,
+    words: usize,
+) -> Result<(Vec<Option<String>>, dancho_protocol::TokenUsage), String> {
+    use std::fmt::Write as _;
+    let mut list = String::new();
+    for (k, (title, pages)) in asked.iter().enumerate() {
+        let _ = writeln!(list, "{} {title} ({pages})", crate::cover::marker(k + 1));
+    }
     let ask = format!(
-        "Task: {task}\n\nSection: {title}\n        Pages: {}\n\n{}",
-        crate::cover::pages_of(&section),
-        section.text
+        "Task: {task}\n\nWrite a note of at most {words} words on each heading below, in this \
+         order. Begin each note with its marker on a line of its own, such as \"@1\". Every \
+         heading gets a note, even one whose text is a single line.\n\n{list}\nText:\n{text}"
     );
-    let (out, usage) = map_section_text(session, ask).await?;
-    Ok((out.chars().take(1_200).collect(), usage))
+    let limit = (words * 10 + 40) * asked.len();
+    let (out, usage) = map_section_text(session, ask, limit).await?;
+    let mut notes = crate::cover::split_notes(&out, asked.len());
+    if asked.len() == 1 && notes[0].is_none() {
+        notes[0] = Some(out.trim().to_owned());
+    }
+    Ok((notes, usage))
 }
 
 /// Of a page or file part read in a research reply, what is long enough to
@@ -718,6 +762,7 @@ const SECTION_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 async fn map_section_text(
     mut session: Box<dyn ModelSession>,
     ask: String,
+    limit: usize,
 ) -> Result<(String, dancho_protocol::TokenUsage), String> {
     let too_long = |_| "the section took too long".to_owned();
     let mut stream =
@@ -746,7 +791,7 @@ async fn map_section_text(
     if out.is_empty() {
         return Err("the section note came back empty".into());
     }
-    Ok((out.chars().take(6_000).collect(), usage))
+    Ok((out.chars().take(limit).collect(), usage))
 }
 
 fn allowance_spent(lang: Lang) -> &'static str {
@@ -1133,14 +1178,16 @@ impl Engine {
                 description: "Read an entire project file by section and return a note on every \
                               one, with page ranges. Call it once when the person wants the whole \
                               file: a summary of a book, a study guide for every chapter, or a \
-                              comparison that needs chapters far apart. One call covers the file. \
+                              comparison that needs chapters far apart, or a study guide to the \
+                              chapters it names, given as sections. One call covers the file. \
                               Do not walk it with read_project_file."
                     .into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": "The file's name." },
-                        "task": { "type": "string", "description": "What the notes should keep, in the person's words." }
+                        "task": { "type": "string", "description": "What the notes should keep, in the person's words." },
+                        "sections": { "type": "string", "description": "Only these chapters or sections, by number as the person names them, such as \"1-2\" or \"4.1-4.10\". Leave it out for the whole file." }
                     },
                     "required": ["name"]
                 }),
@@ -1473,6 +1520,7 @@ impl Engine {
             model: job.model.clone(),
             resume: true,
             covered: false,
+            must_cover: Vec::new(),
             limits: Limits::REPLY,
             kept: self.kept_pages(&job.chat.id).await,
             documents: Vec::new(),
@@ -1859,6 +1907,7 @@ impl Engine {
             model: model.to_owned(),
             resume: false,
             covered: false,
+            must_cover: Vec::new(),
             limits: if ask.research {
                 Limits::RESEARCH
             } else {
@@ -2471,6 +2520,26 @@ impl Engine {
                     stitch_from = Some(draft.text.len());
                     input = TurnInput::User {
                         content: continue_prompt(&draft.text),
+                    };
+                    continue;
+                }
+                let missing: Vec<String> = crate::cover::missing(&draft.must_cover, &draft.text)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                if !matches!(stop, Some(StopReason::Refusal | StopReason::MaxTokens))
+                    && !missing.is_empty()
+                    && !draft.text.trim().is_empty()
+                    && continuations < draft.limits.continuations
+                {
+                    continuations += 1;
+                    draft.recorder.note(format!(
+                        "continued for {} headings it had no part on ({continuations})",
+                        missing.len()
+                    ));
+                    stitch_from = Some(draft.text.len());
+                    input = TurnInput::User {
+                        content: uncovered_prompt(&missing, &draft.text),
                     };
                     continue;
                 }
@@ -3421,13 +3490,17 @@ impl Engine {
                 input: json!({ "name": job.name, "task": job.task }),
             })
             .await;
+        let ask = CoverAsk {
+            task: job.task.clone(),
+            sections: None,
+        };
         match self
             .cover_named(
                 job.project.clone(),
                 job.name.clone(),
-                job.task.clone(),
+                ask,
                 tx.clone(),
-                model.clone(),
+                model,
             )
             .await
         {
@@ -3469,10 +3542,21 @@ impl Engine {
         };
         let name = call.arguments["name"].as_str().unwrap_or_default();
         let task = call.arguments["task"].as_str().unwrap_or(asked);
+        let sections = call.arguments["sections"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        // The person's own words decide whether every heading must be answered.
+        let task = if task == asked {
+            task.to_owned()
+        } else {
+            format!("{task}\n\n(The person asked: {asked})")
+        };
         self.cover_named(
             project.to_owned(),
             name.to_owned(),
-            task.to_owned(),
+            CoverAsk { task, sections },
             tx,
             reply_model.to_owned(),
         )
@@ -3483,81 +3567,216 @@ impl Engine {
         &self,
         project: String,
         name: String,
-        task: String,
+        ask: CoverAsk,
         tx: mpsc::Sender<Event>,
         reply_model: String,
     ) -> Result<Coverage, String> {
         let (name, text) = crate::projects::file_text(&self.pool, &project, &name).await?;
-        self.cover_text(name, text, task, tx, reply_model).await
+        // Boxed, or the notes loop would sit inline in every reply's future.
+        Box::pin(self.cover_text(name, text, ask, tx, reply_model)).await
     }
 
-    /// Notes on every section, one after another. Parallel calls made the reply
-    /// task no longer sendable across threads, which the server requires.
+    /// Notes on every heading in scope, a group of them per call, one call
+    /// after another. Parallel calls made the reply task no longer sendable
+    /// across threads, which the server requires.
     async fn cover_text(
         &self,
         name: String,
         text: String,
-        task: String,
+        ask: CoverAsk,
         tx: mpsc::Sender<Event>,
         reply_model: String,
     ) -> Result<Coverage, String> {
-        let sections = crate::cover::sections(&text);
+        let task: String = ask.task.chars().take(1_000).collect();
+        let outlined = crate::cover::outline_sections(&text);
+        let headed = outlined.iter().filter(|s| s.level > 0).count() >= 2;
+        let sections = if headed {
+            outlined
+        } else {
+            crate::cover::sections(&text)
+        };
         if sections.is_empty() {
             return Err("the file has no text".into());
         }
-        let map_model = self.map_model(&reply_model);
-        let task: String = task.chars().take(800).collect();
-        let mut notes = Vec::with_capacity(sections.len());
-        let mut usage = dancho_protocol::TokenUsage::default();
-        for (index, section) in sections.iter().enumerate() {
-            let session = self
-                .sessions
-                .create(&map_model, COVER_PROMPT.into(), Vec::new())
-                .ok();
-            let result = match session {
-                Some(session) => map_section(session, task.clone(), section.clone()).await,
-                None => Err("the model could not be asked".into()),
-            };
-            notes.push(match result {
-                Ok((text, part)) => {
-                    usage.input_tokens += part.input_tokens;
-                    usage.cached_input_tokens += part.cached_input_tokens;
-                    usage.output_tokens += part.output_tokens;
-                    usage.reasoning_tokens += part.reasoning_tokens;
-                    crate::cover::Note {
-                        text,
-                        failed: false,
-                    }
-                }
-                Err(error) => crate::cover::Note {
-                    text: error,
-                    failed: true,
-                },
-            });
-            let _ = tx
-                .send(Event::Reasoning {
-                    text: format!(
-                        "Read {}/{} sections of {name}.\n",
-                        index + 1,
-                        sections.len()
-                    ),
+        let wanted = match &ask.sections {
+            Some(sections) => crate::cover::wanted(sections, true),
+            None => crate::cover::wanted(&task, false),
+        };
+        let picked = if headed {
+            crate::cover::select(&sections, &wanted)
+        } else {
+            Vec::new()
+        };
+        let label = (!wanted.is_empty()).then(|| crate::cover::scope_label(&wanted));
+        let scoped = !picked.is_empty();
+        let chosen = if scoped {
+            picked
+        } else {
+            (0..sections.len()).collect()
+        };
+        let groups = if headed {
+            crate::cover::groups(&sections, &chosen)
+        } else {
+            chosen
+                .iter()
+                .map(|&i| crate::cover::Group {
+                    members: vec![i],
+                    text: sections[i].text.clone(),
                 })
-                .await;
-        }
-        let read = notes.iter().filter(|note| !note.failed).count();
+                .collect()
+        };
+        let map_model = self.map_model(&reply_model);
+        let (notes, usage) = self
+            .read_groups(
+                &sections,
+                &groups,
+                (&task, &name),
+                chosen.len(),
+                &map_model,
+                &tx,
+            )
+            .await;
+        let every = headed && crate::cover::wants_every_section(&task, scoped);
+        let read = crate::cover::Read {
+            scope: scoped.then(|| label.clone()).flatten(),
+            unmatched: label.filter(|_| !scoped),
+            every,
+            chosen,
+            notes,
+        };
+        let done = read
+            .chosen
+            .iter()
+            .filter(|&&i| !read.notes[i].failed)
+            .count();
+        let picked: Vec<crate::cover::Section> =
+            read.chosen.iter().map(|&i| sections[i].clone()).collect();
+        let unit = if headed { "headings" } else { "sections" };
         let summary = format!(
-            "{read} of {} sections, {}",
-            sections.len(),
-            crate::cover::range_label(&sections)
+            "{done} of {} {unit}{}, {}",
+            read.chosen.len(),
+            read.scope
+                .as_deref()
+                .map(|scope| format!(" in {scope}"))
+                .unwrap_or_default(),
+            crate::cover::range_label(&picked)
         );
-        let report = crate::cover::report(&name, &sections, &notes);
+        let report = crate::cover::report(&name, &sections, &read);
+        let headings = if every {
+            read.chosen
+                .iter()
+                .map(|&i| sections[i].title.clone())
+                .filter(|title| !title.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Coverage {
             name,
             report,
             summary,
             usage,
             map_model,
+            headings,
         })
+    }
+
+    /// Notes on every section of the groups, one call per group, and a
+    /// heading a call left out asked for once more.
+    async fn read_groups(
+        &self,
+        sections: &[crate::cover::Section],
+        groups: &[crate::cover::Group],
+        (task, name): (&str, &str),
+        headings: usize,
+        map_model: &str,
+        tx: &mpsc::Sender<Event>,
+    ) -> (Vec<crate::cover::Note>, dancho_protocol::TokenUsage) {
+        let words = crate::cover::note_words(headings);
+        let mut notes: Vec<Option<String>> = vec![None; sections.len()];
+        let mut failures: Vec<Option<String>> = vec![None; sections.len()];
+        let mut usage = dancho_protocol::TokenUsage::default();
+        let add = |usage: &mut dancho_protocol::TokenUsage, part: &dancho_protocol::TokenUsage| {
+            usage.input_tokens += part.input_tokens;
+            usage.cached_input_tokens += part.cached_input_tokens;
+            usage.output_tokens += part.output_tokens;
+            usage.reasoning_tokens += part.reasoning_tokens;
+        };
+        for (index, group) in groups.iter().enumerate() {
+            let heading = |i: usize| {
+                let section = &sections[i];
+                let title = if section.title.is_empty() {
+                    "untitled".to_owned()
+                } else {
+                    section.title.clone()
+                };
+                (title, crate::cover::pages_of(section))
+            };
+            let mut left: Vec<usize> = group.members.clone();
+            // A heading the notes skipped is asked for once more on its own.
+            for _ in 0..2 {
+                if left.is_empty() {
+                    break;
+                }
+                let asked: Vec<(String, String)> = left.iter().map(|&i| heading(i)).collect();
+                let session = self
+                    .sessions
+                    .create(map_model, COVER_PROMPT.into(), Vec::new())
+                    .ok();
+                let result = match session {
+                    Some(session) => map_group(session, task, &asked, &group.text, words).await,
+                    None => Err("the model could not be asked".into()),
+                };
+                match result {
+                    Ok((got, part)) => {
+                        add(&mut usage, &part);
+                        let mut still = Vec::new();
+                        for (&i, note) in left.iter().zip(got) {
+                            match note {
+                                Some(note) => {
+                                    let kept = notes[i].get_or_insert_with(String::new);
+                                    if !kept.is_empty() {
+                                        kept.push('\n');
+                                    }
+                                    kept.push_str(&note);
+                                }
+                                None => still.push(i),
+                            }
+                        }
+                        for &i in &still {
+                            failures[i] = Some("the notes left this heading out".into());
+                        }
+                        left = still;
+                    }
+                    Err(error) => {
+                        for &i in &left {
+                            failures[i] = Some(error.clone());
+                        }
+                        break;
+                    }
+                }
+            }
+            let _ = tx
+                .send(Event::Reasoning {
+                    text: format!("Read {}/{} parts of {name}.\n", index + 1, groups.len()),
+                })
+                .await;
+        }
+        let notes: Vec<crate::cover::Note> = notes
+            .into_iter()
+            .zip(failures)
+            .map(|(note, failure)| match (note, failure) {
+                (Some(text), _) => crate::cover::Note {
+                    text,
+                    failed: false,
+                },
+                (None, failure) => crate::cover::Note {
+                    text: failure.unwrap_or_else(|| "not read".into()),
+                    failed: true,
+                },
+            })
+            .collect();
+        (notes, usage)
     }
 
     fn map_model(&self, reply: &str) -> String {
@@ -3590,6 +3809,7 @@ impl Engine {
             .recorder
             .note(format!("covered {}: {}", coverage.name, coverage.summary));
         draft.covered = true;
+        draft.must_cover.clone_from(&coverage.headings);
     }
 
     async fn read_project_file(
@@ -4057,7 +4277,7 @@ impl Engine {
                     return ((outcome, took), None);
                 };
                 let ask = format!("Sub-questions:\n{plan}\n\nSource:\n{source}");
-                let Ok((notes, usage)) = map_section_text(session, ask).await else {
+                let Ok((notes, usage)) = map_section_text(session, ask, 6_000).await else {
                     return ((outcome, took), None);
                 };
                 let notes = format!(
