@@ -5,7 +5,7 @@
 const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/g;
 
 export function normaliseMath(markdown: string, streaming = false): string {
-  const out = markdown
+  const out = tables(markdown)
     .split(CODE)
     .map((piece, i) => (i % 2 ? piece : prose(piece)))
     .join("");
@@ -22,6 +22,43 @@ function prose(text: string): string {
       // Pandoc's rule for a single $: no space inside either dollar, and no digit after the closing one.
       .replace(/(^|[^$\\\w])\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?![\d$\w])/g, (_, before: string, tex: string) => `${before}$$${tex}$$`)
   );
+}
+
+// GFM splits table cells at every |, even inside maths, so a formula in a table becomes inline
+// maths with its bars written as commands, which typeset the same.
+const DELIMITER_ROW = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const FENCE = /^[ \t]*(```|~~~)/;
+const CELL_MATH = /(`[^`\n]*`)|\\\[(.+?)\\\]|\\\((.+?)\\\)|\$\$(.+?)\$\$|(^|[^$\\\w])\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?![\d$\w])/g;
+
+function tables(markdown: string): string {
+  const lines = markdown.split("\n");
+  let fence: string | null = null;
+  let inTable = false;
+  for (let i = 0; i < lines.length; i++) {
+    const opened = FENCE.exec(lines[i])?.[1];
+    if (fence) {
+      if (opened === fence) fence = null;
+    } else if (opened) {
+      fence = opened;
+      inTable = false;
+    } else if (!lines[i].trim()) {
+      inTable = false;
+    } else if (inTable) {
+      lines[i] = cellMath(lines[i]);
+    } else if (i > 0 && lines[i - 1].includes("|") && lines[i].includes("-") && DELIMITER_ROW.test(lines[i])) {
+      inTable = true;
+      lines[i - 1] = cellMath(lines[i - 1]);
+    }
+  }
+  return lines.join("\n");
+}
+
+function cellMath(row: string): string {
+  return row.replace(CELL_MATH, (all: string, code?: string, a?: string, b?: string, c?: string, before?: string, d?: string) => {
+    if (code) return all;
+    const tex = (a ?? b ?? c ?? d ?? "").trim().replace(/\\?\|/g, (bar) => (bar === "|" ? "\\vert " : "\\Vert "));
+    return `${before ?? ""}$$${tex}$$`;
+  });
 }
 
 // A block inside a list item keeps the item's indent, or it would end the list.

@@ -32,6 +32,7 @@ mod rerank;
 mod retrieve;
 mod search;
 mod sources;
+mod steps;
 mod study;
 mod tools;
 mod trace;

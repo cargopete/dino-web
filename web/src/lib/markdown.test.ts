@@ -41,6 +41,30 @@ test("while streaming, an open display block waits rather than swallowing what f
   assert.match(normaliseMath("$$\nx\n$$\nafter", true), /after/);
 });
 
+test("maths in a table cell keeps its bars and its cell", () => {
+  const md = [
+    "| Rule | Formula |",
+    "| --- | --- |",
+    "| Product | $$p(Y|X)p(X)$$ |",
+    "| Predictive | $p(t|x, \\mathbf{w})$ |",
+    "| Conditional | $p(t \\mid x)$ |",
+    "| Norm | \\(\\|x\\|\\) and `a\\|b` |",
+    "| Price | $5 or $10 |",
+    "",
+    "Outside, $p(a|b)$ is untouched.",
+  ].join("\n");
+  const html = render(md);
+  assert.equal(html.match(/<tr>/g)?.length, 6);
+  assert.equal(html.match(/<td>/g)?.length, 10);
+  assert.equal(html.match(/class="katex"/g)?.length, 5);
+  assert.doesNotMatch(html, /katex-display|katex-error|\$\$/);
+  assert.match(html, /<code>a\|b<\/code>/);
+  assert.match(html, /\$5 or \$10/);
+  assert.match(normaliseMath(md), /\$\$p\(Y\\vert X\)p\(X\)\$\$/);
+  assert.match(normaliseMath(md), /\$\$\\Vert x\\Vert \$\$/);
+  assert.match(normaliseMath(md), /Outside, \$\$p\(a\|b\)\$\$/);
+});
+
 test("broken maths shows its source instead of throwing", () => {
   assert.match(render("$$\\frac{a$$"), /katex-error/);
 });

@@ -3693,16 +3693,35 @@ impl Engine {
             crate::figures::unseen_decimals(text, &seen)
         };
         let unseen = self.not_in_project(Some(project), unseen).await;
-        if unseen.is_empty() {
+        let wrong = crate::steps::wrong_steps(text);
+        if !wrong.is_empty() {
+            recorder.note(format!(
+                "{}: {}",
+                crate::steps::WRONG,
+                wrong
+                    .iter()
+                    .map(|s| format!("{} ≈ {}, not {}", s.worked, s.about, s.stated))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        if !unseen.is_empty() {
+            recorder.note(format!(
+                "{} (in the answer): {}",
+                crate::figures::UNCHECKED,
+                unseen.join(", ")
+            ));
+        }
+        if wrong.is_empty() && unseen.is_empty() {
             return;
         }
-        recorder.note(format!(
-            "{} (in the answer): {}",
-            crate::figures::UNCHECKED,
-            unseen.join(", ")
-        ));
         text.truncate(text.trim_end().len());
-        text.push_str(&lang.unchecked_answer(&unseen));
+        if !wrong.is_empty() {
+            text.push_str(&lang.wrong_steps(&wrong));
+        }
+        if !unseen.is_empty() {
+            text.push_str(&lang.unchecked_answer(&unseen));
+        }
     }
 
     /// Of `figures`, those still in a file the reply leaves: a file made again
@@ -5993,6 +6012,10 @@ fn project_rule(project: &crate::projects::Context) -> String {
         );
     }
     if project.has_ready() {
+        rule.push_str(COVERED_RULE);
+        if !project.strict {
+            rule.push_str(OUTSIDE_RULE);
+        }
         rule.push_str(PAGES_RULE);
         rule.push_str(if project.viewable {
             VIEW_RULE
@@ -6021,6 +6044,27 @@ fn project_rule(project: &crate::projects::Context) -> String {
     rule
 }
 
+/// The v2 benchmark on 1.0.5 gave a generalised ratio test as Raabe's test,
+/// said a rule was in no numbered theorem when it was Theorem 3.9, and took a
+/// coarse e from an early chapter over the rigorous section's.
+const COVERED_RULE: &str = "\n\nWhen the files do not cover what was asked, say so plainly \
+    in your first sentence. Never present something near it as the thing asked about: a \
+    different test, theorem, formula or method the files do give is not the one asked for \
+    under another name, so if you mention it, say that it is a different thing. Before saying \
+    that the files do not give, name or number something, search for it by name and by its \
+    wording, and read the lines around it: a formula with its own number may sit inside a \
+    numbered theorem or definition. When the first passages give an estimate, an approximate \
+    value or an informal version and the question asks for the precise value or the rigorous \
+    treatment, search again for that, as in the section that defines it formally, and give \
+    what that part says. In a worked calculation, work each intermediate value out from the \
+    ones before it and check that every step gives the next. Name each file the same way \
+    throughout a reply, by its title, such as the book's name, rather than by passage numbers \
+    alone.";
+
+const OUTSIDE_RULE: &str = " What you add from your own knowledge rather than the files comes \
+    after what the files say, never as the lead answer, and is labelled as such, as in \"This \
+    is not in the project's files:\"; never suggest the files are built around it.";
+
 /// The page draws these blocks as a quiz it grades and as cards to flip and keep.
 const PAGES_RULE: &str = "\n\nA page marked like [page 55: p. 35] is page 35 as the book \
     prints it, which is the number people use: give pages by that number and ask for them by it. \
@@ -6045,7 +6089,12 @@ const CAPTION_RULE: &str = "A line marked [figure description] (with the figure'
     than that.\n\n";
 
 const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz block; asked \
-     for flashcards, a ```flashcards block. Each holds one JSON object and nothing else, and \
+     for flashcards, a ```flashcards block. When they ask for a quiz laid out in a way the \
+     block cannot show, such as with an answer key kept apart from the questions or as a test to \
+     print or hand out, write it in Markdown instead, in the structure they asked for: the \
+     questions numbered, with no answers among them, then the answer key under its own heading \
+     after the last question, each answer with the title of the file it comes from and its \
+     page. Each block holds one JSON object and nothing else, and \
      the reply around it is a line or two at most: the page draws the block as a quiz that \
      grades each choice, or as cards to flip and keep, so never repeat the questions, answers \
      or cards outside it. Build every question and card from the project's files, from \

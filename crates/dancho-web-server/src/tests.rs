@@ -10633,6 +10633,55 @@ async fn a_figure_in_a_project_answer_that_nothing_holds_is_flagged() {
 }
 
 #[tokio::test]
+async fn a_step_of_the_working_that_does_not_add_up_is_flagged() {
+    let factory = scripted(vec![
+        vec![
+            calling("s1", "search_project", json!({ "query": "депозит" })),
+            saying(
+                "Депозитът е 1000 евро [1], а за 3 месеца прави \
+                 $$1000 \\cdot 3 = 3000,$$ \
+                 с лихва $$\\frac{3000 \\cdot 4}{100} = 150.$$",
+            ),
+        ],
+        vec![saying("Сметката: $$1000 \\cdot 3 = 3000.$$")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = grounding_app(pool, factory);
+    let (chat, _) = searched_project_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &uri,
+        None,
+        Some(json!({ "content": "Колко е депозитът?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let content = done["content"].as_str().unwrap();
+    assert!(
+        content.ends_with(
+            "One step of the working does not add up: $\\frac{3000 \\cdot 4}{100}$ comes to \
+             about 120, not 150. Check the values that lead to it."
+        ),
+        "{content}"
+    );
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &uri,
+        None,
+        Some(json!({ "content": "А сметката?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["content"], "Сметката: $$1000 \\cdot 3 = 3000.$$");
+}
+
+#[tokio::test]
 async fn a_file_given_whole_cannot_close_its_own_fence() {
     let factory = scripted(vec![vec![saying("ok")]]);
     let pool = db::open(&temp_db()).await.unwrap();
@@ -11169,6 +11218,19 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
             .iter()
             .any(|t| t == "web_fetch")
     );
+    let prompt = factory.prompt.lock().unwrap().clone();
+    for rule in [
+        "When the files do not cover what was asked, say so plainly in your first sentence.",
+        "is not the one asked for under another name",
+        "Before saying that the files do not give, name or number something, search for it",
+        "may sit inside a numbered theorem",
+        "the question asks for the precise value or the rigorous treatment, search again",
+        "check that every step gives the next",
+        "Name each file the same way throughout a reply, by its title",
+        "never as the lead answer, and is labelled as such",
+    ] {
+        assert!(prompt.contains(rule), "{rule}\n{prompt}");
+    }
 
     let (status, _, _) = patch(json!({ "web_search": false, "default_model": "" })).await;
     assert_eq!(status, StatusCode::OK);
@@ -11218,6 +11280,12 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         ),
         "{prompt}"
     );
+    // Strict projects never answer from what the model knows, so there is nothing to label.
+    assert!(
+        prompt.contains("say so plainly in your first sentence"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("labelled as such"), "{prompt}");
 }
 
 #[tokio::test]
@@ -11466,6 +11534,13 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(prompt.contains("```quiz block"), "{prompt}");
     assert!(prompt.contains("```flashcards block"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "with an answer key kept apart from the questions or as a test to print or hand \
+             out, write it in Markdown instead"
+        ) && prompt.contains("the answer key under its own heading after the last question"),
+        "{prompt}"
+    );
     let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
     let reply = json(&body)["messages"][1].clone();
     // The block is the page's to draw: no citation is linked inside it.
