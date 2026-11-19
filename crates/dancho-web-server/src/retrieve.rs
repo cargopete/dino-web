@@ -463,22 +463,33 @@ fn same_words(left: &str, right: &str) -> bool {
 }
 
 async fn scope(pool: &SqlitePool, project: &str, ask: &Ask) -> anyhow::Result<Scope> {
-    let (page, page_to) = match (ask.page, ask.page_to) {
+    let file_id = match ask
+        .file
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        Some(name) => Some(find_file(pool, project, name).await?),
+        None => None,
+    };
+    let (mut page, mut page_to) = (ask.page, ask.page_to);
+    // Page numbers are the ones printed in the book; a page filter without a
+    // file cannot say whose numbering it means.
+    if let Some(file) = &file_id {
+        for end in [&mut page, &mut page_to] {
+            if let Some(printed) = *end {
+                *end = Some(crate::projects::page_at(pool, project, file, printed).await?);
+            }
+        }
+    }
+    let (page, page_to) = match (page, page_to) {
         (Some(from), Some(to)) if to < from => (Some(to), Some(from)),
         (Some(page), None) => (Some(page), Some(page)),
         other => other,
     };
     Ok(Scope {
         project: project.to_owned(),
-        file_id: match ask
-            .file
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
-            Some(name) => Some(find_file(pool, project, name).await?),
-            None => None,
-        },
+        file_id,
         page,
         page_to,
     })
