@@ -3685,7 +3685,9 @@ async fn admin_usage_adds_up_spend_per_user() {
 /// Like `fake_extractor`, and a PDF whose body says "big" is sixty pages long,
 /// with one sentence about a deposit on page 42. "scan" is a mixed scan:
 /// one OCR'd page and one page with nothing to read. "slow" pauses between
-/// pages. "bad" cannot be read. "retry" fails once, then reads.
+/// pages. "bad" cannot be read. "retry" fails once, then reads. "printed" is
+/// "big" with the book's own page numbers, twenty behind the PDF's. "slides"
+/// is a deck of two slides.
 fn project_extractor() -> crate::docs::Extractor {
     let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -3703,6 +3705,23 @@ fn project_extractor() -> crate::docs::Extractor {
     printf '\n'
     i=$((i+1))
   done
+  exit 0
+fi
+if grep -q printed "$1"; then
+  printf '[file pages=60]\n'
+  i=1
+  while [ $i -le 60 ]; do
+    if [ $i -gt 20 ]; then printf '[page %d: p. %d]\n' $i $((i-20)); else printf '[page %d]\n' $i; fi
+    if [ $i -eq 42 ]; then printf 'Наемателят плаща депозит от 1000 евро.\n'; fi
+    j=0
+    while [ $j -lt 40 ]; do printf 'Общи условия и разпоредби, ред %d на страница %d.\n' $j $i; j=$((j+1)); done
+    printf '\n'
+    i=$((i+1))
+  done
+  exit 0
+fi
+if grep -q slides "$1"; then
+  printf '[file pages=2]\n[slide 1]\nУводен слайд.\n\n[slide 2]\nДепозитът се връща в края на наема.\n'
   exit 0
 fi
 if grep -q slow "$1"; then
@@ -4055,6 +4074,184 @@ async fn projects_share_instructions_and_files() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body), json!([]));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_project_citation_opens_the_printed_page() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "s1",
+                "search_project",
+                json!({ "query": "депозит", "file": "book.pdf", "page": 22 }),
+            ),
+            calling(
+                "s2",
+                "search_project",
+                json!({ "query": "депозитът се връща", "file": "deck.csv" }),
+            ),
+            calling(
+                "r1",
+                "read_project_file",
+                json!({ "name": "book.pdf", "page": 22 }),
+            ),
+            saying("It is returned at the end [2]. It is 1000 euro [1]."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let mut ids = Vec::new();
+    for (name, bytes) in [
+        ("book.pdf", &b"%PDF-1.7 printed"[..]),
+        ("deck.csv", &b"slides,deck\n1,2\n"[..]),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/uploads")
+            .header("content-type", "application/octet-stream")
+            .header("x-filename", name)
+            .body(Body::from(bytes))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let upload: Value = serde_json::from_slice(&body).unwrap();
+        let file = upload["id"].as_str().unwrap().to_owned();
+        let (status, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/projects/{id}/files"),
+            None,
+            Some(json!({ "file": file })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(await_file(&app, &id, &file).await["status"], "ready");
+        ids.push(file);
+    }
+    let (book, deck) = (&ids[0], &ids[1]);
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какво пише на с. 22 за депозита?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let results: Vec<String> = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .collect();
+    // Page 22 is the one the book prints; the PDF has it as page 42.
+    let book_url = format!("/api/files/{book}#page=42");
+    assert!(
+        results[0].starts_with(&format!(
+            "[1] book.pdf, p. 22\n{book_url}\n[page 42: p. 22]\nНаемателят плаща депозит"
+        )),
+        "{}",
+        results[0]
+    );
+    let deck_url = format!("/api/projects/{id}/files/{deck}/text?page=2");
+    assert!(
+        results[1].starts_with(&format!("[2] deck.csv, p. 2\n{deck_url}\n")),
+        "{}",
+        results[1]
+    );
+    assert!(
+        results[2].contains("[page 42: p. 22]\nНаемателят плаща депозит"),
+        "{}",
+        results[2]
+    );
+
+    // Numbered as the reader meets them, with the sources in that order.
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(
+        done["content"],
+        format!("It is returned at the end [1]({deck_url}). It is 1000 euro [2]({book_url}).")
+    );
+    let urls: Vec<&str> = done["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(urls, [deck_url.as_str(), book_url.as_str()]);
+
+    // The PDF opens in the browser; the deck's slide is shown as its text.
+    let (status, headers, _) = call(&app, "GET", &format!("/api/files/{book}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let disposition = headers["content-disposition"].to_str().unwrap();
+    assert!(
+        disposition.starts_with("inline; filename="),
+        "{disposition}"
+    );
+    let (_, headers, _) = call(
+        &app,
+        "GET",
+        &format!("/api/files/{book}?download=1"),
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+    let (status, headers, body) = call(&app, "GET", &deck_url, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert!(body.contains("Депозитът се връща"), "{body}");
+    assert!(!body.contains("Уводен"), "{body}");
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{id}/files/{deck}/text?page=9"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 async fn post_bytes(
@@ -6456,7 +6653,8 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
         trace["notes"],
         json!(["call: transcribed 0.6 s, first word 2.1 s, first sound 2.9 s"])
     );
-    let revived = json!({ "transcribed": 640, "revived": 2, "unheard": 1 });
+    let revived =
+        json!({ "transcribed": 640, "revived": 2, "unheard": 1, "pieces": 3, "ignored": 2 });
     let (status, _) = send(
         &app,
         "POST",
@@ -6472,10 +6670,88 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
     let trace: Value = serde_json::from_str(&trace).unwrap();
     assert_eq!(
         trace["notes"][1],
-        "call: transcribed 0.6 s, first word none, first sound none, mic revived 2, heard nothing 1"
+        "call: transcribed 0.6 s, first word none, first sound none, mic revived 2, heard nothing 1, \
+         in 3 pieces, not addressed and ignored 2"
     );
     let (status, _) = send(&app, "POST", "/api/messages/nope/call-timing", Some(timing)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The call of 2026-11-18: another voice on the room's speaker, talking to
+/// someone else, and questions answered with "I haven't checked".
+#[tokio::test]
+async fn a_call_keeps_quiet_for_speech_not_meant_for_it_and_notes_hedges() {
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let factory = scripted(vec![
+        vec![saying("[not for me] Това за мен ли е?")],
+        vec![saying("[not for me]")],
+        vec![saying("Звучи познато, но не съм го проверявал.")],
+        vec![
+            searching("s1"),
+            saying("Според НОИ срокът е 42 дни, но не съм сигурен за изключенията."),
+        ],
+        vec![saying("Утре в Пловдив ще е слънчево.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let engine = Engine::new(pool.clone(), tools, factory.clone())
+        .with_claude(true)
+        .with_voice(transcriber())
+        .with_speaker(speaker("http://127.0.0.1:9/tts".into()));
+    let app = api::router(engine);
+    let chat = new_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    let mut replies = Vec::new();
+    let mut notes = Vec::new();
+    for said in [
+        "След като родихте преди два дни, болничният се издава от...",
+        "Да, точно така, и после трябва да подадете...",
+        "Какъв е срокът за майчинството в НОИ?",
+        "А до кога се подава декларацията?",
+        "Какво е времето утре?",
+    ] {
+        let (_, body) = send(
+            &app,
+            "POST",
+            &uri,
+            Some(json!({ "content": said, "call": true })),
+        )
+        .await;
+        let done = sse_events(&body)
+            .into_iter()
+            .find(|(n, _)| n == "done")
+            .unwrap()
+            .1;
+        replies.push(done["content"].as_str().unwrap().to_owned());
+        let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let trace: Value = serde_json::from_str(&trace).unwrap();
+        notes.push(trace["notes"].clone());
+    }
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("[not for me]"), "{prompt}");
+    assert!(
+        prompt.contains("search first and say what you found"),
+        "{prompt}"
+    );
+    assert_eq!(
+        replies,
+        [
+            "Това за мен ли е?",
+            "…",
+            "Звучи познато, но не съм го проверявал.",
+            "Според НОИ срокът е 42 дни, но не съм сигурен за изключенията.",
+            "Утре в Пловдив ще е слънчево."
+        ]
+    );
+    let none = |n: &Value| n.is_null() || *n == json!([]);
+    assert_eq!(notes[0], json!([crate::chat::NOT_ADDRESSED]));
+    assert_eq!(notes[1], json!([crate::chat::NOT_ADDRESSED]));
+    assert_eq!(notes[2], json!([crate::chat::HEDGED]));
+    assert!(none(&notes[3]), "{:?}", notes[3]);
+    assert!(none(&notes[4]), "{:?}", notes[4]);
 }
 
 #[tokio::test]
@@ -6510,6 +6786,79 @@ async fn a_misheard_question_is_marked_in_its_trace() {
     assert_eq!(trace["notes"], json!([api::MISHEARD]));
     let (status, _) = send(&app, "POST", "/api/messages/nope/misheard", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn project_chats_are_listed_and_answered_by_the_same_model_as_any_other() {
+    let factory = scripted(vec![
+        vec![saying("Plain.")],
+        vec![saying("In the project.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true);
+    let app = api::router(engine);
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Теза" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let plain = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(json!({})),
+    )
+    .await;
+    let inside = json(&body)["id"].as_str().unwrap().to_owned();
+
+    // The label is the name of the model saved with the reply, so both must say Kimi K3.1 Pro.
+    let mut served = Vec::new();
+    for chat in [&plain, &inside] {
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/chats/{chat}/messages"),
+            Some(json!({ "content": "hi, quick test" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let events = sse_events(&body);
+        served.push(events.iter().find(|(n, _)| n == "done").unwrap().1["model"].clone());
+        let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+        served.push(json(&body)["messages"][1]["model"].clone());
+    }
+    assert_eq!(served, vec![json!(crate::models::KIMI); 4]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::KIMI; 2]);
+    let (_, body) = send(&app, "GET", "/api/models", None).await;
+    let names: Vec<Value> = json(&body)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["key"] == crate::models::KIMI)
+        .map(|m| m["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("Kimi K3.1 Pro")]);
+
+    // Newest first, each with its project, so the project page and sidebar can find them.
+    let (_, body) = send(&app, "GET", "/api/chats", None).await;
+    let listed: Vec<(Value, Value)> = json(&body)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].clone(), c["project_id"].clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [(json!(inside), json!(project)), (json!(plain), Value::Null)]
+    );
 }
 
 /// A project app whose embedder counts the passages it is given, or fails.
@@ -6991,4 +7340,346 @@ async fn the_model_can_cover_a_file_itself_but_only_once_a_reply() {
         sections,
         "one note per section, on the task given"
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_chat_moves_into_and_out_of_a_project_and_the_project_is_searched() {
+    let factory = scripted(vec![
+        vec![saying("Без проект.")],
+        vec![saying("В проекта.")],
+        vec![saying("Пак без проект.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (project, file) = project_with_file(&app).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("/api/projects/{project}"),
+        None,
+        Some(json!({ "instructions": "Отговаряй кратко." })),
+    )
+    .await;
+    let ask = async |chat: &str, content: &str| {
+        let (status, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/chats/{chat}/messages"),
+            None,
+            Some(json!({ "content": content })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        factory.prompt.lock().unwrap().clone()
+    };
+    let chat = new_chat(&app).await;
+    let elsewhere = new_chat(&app).await;
+    db::add_message(&pool, &elsewhere, "user", "Колко е наемът тук?", &[], None)
+        .await
+        .unwrap();
+
+    let prompt = ask(&chat, "Колко е наемът?").await;
+    assert!(!prompt.contains("<instructions>"), "{prompt}");
+    let moved = |to: Value| {
+        let app = app.clone();
+        let chat = chat.clone();
+        async move {
+            call(
+                &app,
+                "PUT",
+                &format!("/api/chats/{chat}/project"),
+                None,
+                Some(json!({ "project_id": to })),
+            )
+            .await
+        }
+    };
+    let (status, _, body) = moved(json!("nope")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, _, body) = moved(json!(project)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["project_id"], project.as_str());
+    let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_state WHERE chat_id = ?")
+        .bind(&chat)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(saved, 0, "the old history may call tools the project lacks");
+    let prompt = ask(&chat, "А сега?").await;
+    assert!(
+        prompt.contains("<instructions>\nОтговаряй кратко.\n</instructions>"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Договор за наем"), "{prompt}");
+
+    // Only this project's chats, and its files' passages.
+    let (status, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/search?q=%D0%BD%D0%B0%D0%B5%D0%BC"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = json(&body);
+    let chats: Vec<&str> = found["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(chats, [chat.as_str()], "{found}");
+    assert_eq!(found["files"][0]["file_id"], file.as_str(), "{found}");
+    assert!(
+        found["files"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("Наем: 500 лв."),
+        "{found}"
+    );
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/search?q=x"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, body) = moved(Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["project_id"], Value::Null);
+    let prompt = ask(&chat, "И без проекта?").await;
+    assert!(!prompt.contains("<instructions>"), "{prompt}");
+
+    // Deleting a project can leave its chats, out of it.
+    moved(json!(project)).await;
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}?keep_chats=true"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["project_id"], Value::Null);
+    assert_eq!(json(&body)["messages"].as_array().unwrap().len(), 6);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let ghosts = db::open_ghosts().await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), scripted(vec![]))
+            .with_auth(auth, 10)
+            .with_ghosts(ghosts, None),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, alice, _) = account(&app, "register", "alice", "correct horse").await;
+    let alice = alice.unwrap();
+    let (_, bob, _) = account(&app, "register", "bob", "bobs password").await;
+    let bob = bob.unwrap();
+    let made = async |cookie: &str, uri: &str, body: Value| {
+        let (status, _, body) = call(&app, "POST", uri, Some(cookie), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        json(&body)["id"].as_str().unwrap().to_owned()
+    };
+    let project = made(&alice, "/api/projects", json!({ "name": "Дипломна" })).await;
+    let theirs = made(&bob, "/api/projects", json!({ "name": "Чужд" })).await;
+    let chat = made(&alice, &format!("/api/chats?project={project}"), json!({})).await;
+    let bobs = made(&bob, "/api/chats", json!({})).await;
+    let ghost = made(&alice, "/api/chats?ghost=true", json!({})).await;
+    let mut said = Vec::new();
+    for (role, content) in [
+        ("user", "Първи въпрос"),
+        ("assistant", "Първи отговор"),
+        ("user", "Втори въпрос"),
+        ("assistant", "Втори отговор"),
+    ] {
+        said.push(
+            db::add_message(&pool, &chat, role, content, &[], None)
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    let put = async |cookie: &str, uri: String, body: Value| {
+        let (status, _, body) = call(&app, "PUT", &uri, Some(cookie), Some(body)).await;
+        (status, json(&body))
+    };
+
+    // Moving: only one's own chat, only into one's own project, never a ghost.
+    let to = |p: &str| json!({ "project_id": p });
+    let (status, _) = put(
+        &bob,
+        format!("/api/chats/{chat}/project"),
+        json!({ "project_id": null }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot move alice's chat"
+    );
+    let (status, _) = put(&bob, format!("/api/chats/{bobs}/project"), to(&project)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nor into alice's project");
+    let (status, _) = put(&alice, format!("/api/chats/{chat}/project"), to(&theirs)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nor alice into bob's");
+    let (status, body) = put(&alice, format!("/api/chats/{ghost}/project"), to(&project)).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("not_in_ghost"))
+    );
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{chat}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(json(&body)["project_id"], project.as_str());
+
+    // Pinning.
+    let (status, _) = put(
+        &bob,
+        format!("/api/chats/{chat}/pin"),
+        json!({ "pinned": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "bob cannot pin alice's chat");
+    let (status, body) = put(
+        &alice,
+        format!("/api/chats/{chat}/pin"),
+        json!({ "pinned": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pinned"], true);
+    let (_, _, body) = call(&app, "GET", "/api/chats", Some(&alice), None).await;
+    let listed = json(&body);
+    let pinned = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == chat.as_str())
+        .unwrap();
+    assert_eq!(pinned["pinned"], true, "{listed}");
+    let (_, _, body) = call(&app, "GET", "/api/chats", Some(&bob), None).await;
+    assert_eq!(json(&body)[0]["pinned"], false);
+
+    // Branching copies up to a reply, into the same project.
+    let branch = |cookie: &str, reply: &str| {
+        let cookie = cookie.to_owned();
+        let app = app.clone();
+        let uri = format!("/api/chats/{chat}/branch");
+        let body = json!({ "reply": reply });
+        async move { call(&app, "POST", &uri, Some(&cookie), Some(body)).await }
+    };
+    let (status, _, _) = branch(&bob, &said[1]).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot branch alice's chat"
+    );
+    let (status, _, _) = branch(&alice, &said[0]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a branch ends on a reply");
+    let (status, _, body) = branch(&alice, &said[1]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let copy = json(&body);
+    assert_eq!(copy["project_id"], project.as_str());
+    assert_ne!(copy["id"], chat.as_str());
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{}", copy["id"].as_str().unwrap()),
+        Some(&alice),
+        None,
+    )
+    .await;
+    let copied: Vec<String> = json(&body)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(copied, ["Първи въпрос", "Първи отговор"]);
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{chat}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(json(&body)["messages"].as_array().unwrap().len(), 4);
+
+    // Searching a project.
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/search?q=%D0%B2%D1%8A%D0%BF%D1%80%D0%BE%D1%81"),
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot search alice's project"
+    );
+    let (status, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/search?q=%D0%B2%D1%8A%D0%BF%D1%80%D0%BE%D1%81"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["chats"].as_array().unwrap().len(), 2, "{body}");
+
+    // Deleting with the chats kept leaves only one's own project's chats.
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}?keep_chats=true"),
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot delete alice's project"
+    );
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{chat}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(json(&body)["project_id"], project.as_str());
 }

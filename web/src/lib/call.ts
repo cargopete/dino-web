@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Addressed } from "./addressed";
 import { api } from "./api";
 import type { Lang } from "./i18n";
 import { scriptLanguage, Sentences } from "./sentences";
@@ -34,6 +35,10 @@ const TICK_MS = 50;
 const ONSET_MS = 150;
 const SILENCE_MS = 800;
 const IDLE_SEGMENT_MS = 60_000;
+// A long utterance is cut at a short pause and its pieces transcribed while the
+// rest is still being said, so the wait after it ends is for the last piece only.
+const PIECE_PAUSE_MS = 300;
+const PIECE_MIN_MS = 3_000;
 
 // Ignored after the microphone opens, while it clicks and settles.
 const SETTLE_TICKS = 4;
@@ -77,6 +82,8 @@ export function useCall({ lang, send, stop, ctx }: Options) {
   // The question last heard, once the server has stored it, and whether it was marked misheard.
   const [question, setQuestion] = useState<string | null>(null);
   const [marked, setMarked] = useState(false);
+  // Waiting to hear its name after replies to speech that was not meant for it.
+  const [waiting, setWaiting] = useState(false);
 
   // Everything the audio loop touches lives in refs; React state is only for drawing.
   const live = useRef({
@@ -121,6 +128,12 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     revivals: 0,
     revived: 0,
     unheard: 0,
+    // This utterance's pieces already sent to be transcribed, the speech in the
+    // piece being recorded, and whether it has any.
+    pieces: [] as Promise<string | null>[],
+    pieceSpeech: 0,
+    pieceLoud: false,
+    addressed: new Addressed(),
   });
   const sendRef = useRef(send);
   const stopRef = useRef(stop);
@@ -139,6 +152,18 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     return ctx ? await ctx.decodeAudioData(audio) : null;
   }, []);
 
+  const record = useCallback((stream: MediaStream) => {
+    const l = live.current;
+    const type = recordingType();
+    const r = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream);
+    l.chunks = [];
+    r.ondataavailable = (e) => e.data.size && l.chunks.push(e.data);
+    r.start();
+    l.recorder = r;
+    l.pieceSpeech = 0;
+    l.pieceLoud = false;
+  }, []);
+
   // Starts a fresh recording, throwing away what the old one held.
   const segment = useCallback(() => {
     const l = live.current;
@@ -149,17 +174,36 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       old.onstop = null;
       if (old.state !== "inactive") old.stop();
     }
-    const type = recordingType();
-    const r = type ? new MediaRecorder(l.stream, { mimeType: type }) : new MediaRecorder(l.stream);
-    l.chunks = [];
-    r.ondataavailable = (e) => e.data.size && l.chunks.push(e.data);
-    r.start();
-    l.recorder = r;
+    record(l.stream);
+    l.pieces = [];
     l.segmentStart = Date.now();
     l.spoke = false;
     l.loudFor = 0;
     l.quietFor = 0;
-  }, []);
+  }, [record]);
+
+  // A failed piece is null, so the turn can say the transcript is incomplete.
+  const transcribe = useCallback(
+    (audio: Blob) => api.transcribe(audio, lang).then((heard) => heard.text.trim(), () => null),
+    [lang],
+  );
+
+  // Ends the recording at a pause mid-utterance and goes on in a new one.
+  const cutPiece = useCallback(() => {
+    const l = live.current;
+    const r = l.recorder;
+    if (!r || !l.stream) return;
+    const chunks = l.chunks;
+    const type = r.mimeType || recordingType() || "audio/webm";
+    l.pieces.push(
+      new Promise((resolve) => {
+        r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+        r.onstop = () => resolve(transcribe(new Blob(chunks, { type })));
+      }),
+    );
+    r.stop();
+    record(l.stream);
+  }, [record, transcribe]);
 
   // Silences Dancho at once and drops anything still to be said.
   const hush = useCallback(() => {
@@ -264,22 +308,24 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     move("listening");
   }, [openMic, segment, move]);
 
-  const answer = useCallback(async (audio: Blob) => {
+  const answer = useCallback(async (pieces: Promise<string | null>[]) => {
     const l = live.current;
     const turn = ++l.turn;
     move("thinking");
-    let text = "";
-    try {
-      text = (await api.transcribe(audio, lang)).text.trim();
-    } catch {
-      setProblem("transcribe");
-    }
+    const parts = await Promise.all(pieces);
+    const text = parts.filter(Boolean).join(" ");
+    if (parts.includes(null)) setProblem("transcribe");
     if (turn !== l.turn || l.closed) return;
     if (!text) {
       l.unheard++;
       setProblem("transcribe");
       return backToListening();
     }
+    if (!l.addressed.heard(text)) {
+      setHeard(text);
+      return backToListening();
+    }
+    setWaiting(false);
     const spokenIn = scriptLanguage(text);
     if (spokenIn && spokenIn !== lang) {
       setHeard(text);
@@ -340,14 +386,28 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     if (asked && l.misheard === asked) markMisheard(asked);
     if (turn !== l.turn) return;
     if (!failed) sentences.flush().forEach((s) => say(s, turn));
+    if (reply) {
+      l.addressed.answered(sentences.notForMe);
+      setWaiting(l.addressed.waiting);
+    }
     await l.chain;
     if (reply) {
       const ms = (v: number) => (v ? Math.round(v) : undefined);
       const { revived, unheard } = l;
+      const ignored = l.addressed.ignored;
       l.revived = 0;
       l.unheard = 0;
+      l.addressed.ignored = 0;
       void api
-        .callTiming(reply, { transcribed: Math.round(transcribed), first_text: ms(firstText), first_sound: ms(l.timing.firstSound), revived, unheard })
+        .callTiming(reply, {
+          transcribed: Math.round(transcribed),
+          first_text: ms(firstText),
+          first_sound: ms(l.timing.firstSound),
+          revived,
+          unheard,
+          pieces: pieces.length,
+          ignored,
+        })
         .catch(() => {});
     }
     if (turn === l.turn) backToListening();
@@ -361,14 +421,18 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     // Speech ended when the quiet began, not when it was judged long enough.
     l.timing = { ended: performance.now() - SILENCE_MS, firstSound: 0 };
     const type = r.mimeType || recordingType() || "audio/webm";
+    const pieces = l.pieces;
+    // A last piece of nothing but the closing quiet is not worth a request.
+    const last = l.pieceLoud || !pieces.length;
+    l.pieces = [];
     r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     r.onstop = () => {
       closeMic();
-      void answer(new Blob(chunks, { type }));
+      void answer(last ? [...pieces, transcribe(new Blob(chunks, { type }))] : pieces);
     };
     l.recorder = null;
     r.stop();
-  }, [answer, closeMic]);
+  }, [answer, closeMic, transcribe]);
 
   // A tap silences Dancho and hands the turn back.
   const interrupt = useCallback(() => {
@@ -429,6 +493,10 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     if (heard > threshold) {
       l.loudFor += TICK_MS;
       l.quietFor = 0;
+      if (l.spoke) {
+        l.pieceSpeech += TICK_MS;
+        l.pieceLoud = true;
+      }
     } else {
       l.quietFor += TICK_MS;
       if (l.quietFor > ONSET_MS) l.loudFor = 0;
@@ -441,10 +509,12 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     }
     if (l.spoke && l.quietFor >= SILENCE_MS) {
       endUtterance();
+    } else if (l.spoke && l.quietFor >= PIECE_PAUSE_MS && l.pieceSpeech >= PIECE_MIN_MS) {
+      cutPiece();
     } else if (!l.spoke && Date.now() - l.segmentStart > IDLE_SEGMENT_MS) {
       segment();
     }
-  }, [endUtterance, segment, move, revive]);
+  }, [endUtterance, cutPiece, segment, move, revive]);
 
   const hangUp = useCallback(() => {
     const l = live.current;
@@ -562,5 +632,5 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     return who;
   }, []);
 
-  return { state, heard, saying, problem, muted, marked, canMark: !!question && !marked, hangUp, toggleMute, tap, misheard, listen };
+  return { state, heard, saying, problem, muted, marked, waiting, canMark: !!question && !marked, hangUp, toggleMute, tap, misheard, listen };
 }

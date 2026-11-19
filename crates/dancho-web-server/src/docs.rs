@@ -358,9 +358,10 @@ fn page_marker(line: &str) -> Option<(&'static str, String)> {
         None => (rest.trim(), ""),
     };
     let _number = number.parse::<i64>().ok()?;
-    let kind = match note {
-        "ocr" => "ocr",
-        "no text" => "empty",
+    // A printed page number may follow, as in `ocr, p. 35`.
+    let kind = match note.split(',').next().map(str::trim) {
+        Some("ocr") => "ocr",
+        Some("no text") => "empty",
         _ => "text",
     };
     Some((kind, trimmed.to_owned()))

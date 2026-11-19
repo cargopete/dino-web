@@ -70,6 +70,7 @@ pub fn router(engine: Engine) -> Router {
         .merge(auth::routes())
         .merge(crate::admin::routes())
         .merge(crate::projects::routes())
+        .merge(crate::filing::routes())
         .with_state(engine)
 }
 
@@ -146,9 +147,16 @@ async fn search_chats(
     CurrentUser(user): CurrentUser,
     Query(query): Query<Search>,
 ) -> ApiResult<Json<Vec<crate::search::Found>>> {
+    let q = checked_query(&query.q)?;
+    Ok(Json(
+        crate::search::chats(&engine.pool, &user, None, q).await?,
+    ))
+}
+
+pub fn checked_query(q: &str) -> ApiResult<&str> {
     use crate::search::MAX_QUERY_CHARS;
     use crate::search::MIN_QUERY_CHARS;
-    let q = query.q.trim();
+    let q = q.trim();
     if q.chars().filter(|c| c.is_alphanumeric()).count() < MIN_QUERY_CHARS {
         return Err(ApiError::coded(
             StatusCode::BAD_REQUEST,
@@ -163,7 +171,7 @@ async fn search_chats(
             format!("a search is at most {MAX_QUERY_CHARS} characters"),
         ));
     }
-    Ok(Json(crate::search::chats(&engine.pool, &user, q).await?))
+    Ok(q)
 }
 
 #[derive(Deserialize, Default)]
@@ -732,6 +740,12 @@ struct CallTiming {
     /// Utterances transcribed as nothing since the last reply.
     #[serde(default)]
     unheard: u32,
+    /// Pieces of the utterance transcribed while it was still being said.
+    #[serde(default)]
+    pieces: u32,
+    /// Utterances not sent, heard while waiting to be addressed by name.
+    #[serde(default)]
+    ignored: u32,
 }
 
 /// Adds the browser's side of a call turn to its reply's trace, which only
@@ -760,6 +774,12 @@ async fn call_timing(
     }
     if timing.unheard > 0 {
         let _ = write!(note, ", heard nothing {}", timing.unheard);
+    }
+    if timing.pieces > 1 {
+        let _ = write!(note, ", in {} pieces", timing.pieces);
+    }
+    if timing.ignored > 0 {
+        let _ = write!(note, ", not addressed and ignored {}", timing.ignored);
     }
     let updated = sqlx::query(&format!(
         "UPDATE traces SET trace = {NOTED} \
@@ -1344,9 +1364,16 @@ async fn file(
             .map_err(anyhow::Error::from)?;
     }
     // A `download` attribute is ignored across origins, so the server says it.
-    // Documents always download; images only when asked.
-    let document = !file.media_type.starts_with("image/");
-    let disposition = if query.download.is_some() || document {
+    // A PDF opens in the browser, at the page a citation names; other
+    // documents always download, and images only when asked.
+    let pdf = file.media_type == "application/pdf";
+    let shown = file.media_type.starts_with("image/") || pdf;
+    let disposition = if query.download.is_some() || !shown || pdf {
+        let how = if query.download.is_none() && pdf {
+            "inline"
+        } else {
+            "attachment"
+        };
         let name =
             crate::docs::filename(file.prompt.as_deref().unwrap_or("dancho"), &file.media_type);
         let ascii: String = name
@@ -1361,7 +1388,7 @@ async fn file(
             .collect();
         // RFC 6266: a plain fallback, and the real name percent-encoded for browsers that read it.
         format!(
-            "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
+            "{how}; filename=\"{ascii}\"; filename*=UTF-8''{}",
             percent(&name)
         )
     } else {
@@ -1372,6 +1399,7 @@ async fn file(
         .status(status)
         .header(axum::http::header::CONTENT_TYPE, file.media_type)
         .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(axum::http::header::ACCEPT_RANGES, "bytes")
         .header(axum::http::header::CONTENT_LENGTH, slice)
         .header(

@@ -126,6 +126,8 @@ pub struct Chat {
     pub title: String,
     pub updated_at: String,
     pub project_id: Option<String>,
+    #[sqlx(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,7 +212,8 @@ const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at,
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
-        "SELECT id, title, updated_at, project_id FROM chats WHERE user_id = ? ORDER BY updated_at DESC",
+        "SELECT id, title, updated_at, project_id, pinned FROM chats WHERE user_id = ? \
+         ORDER BY updated_at DESC",
     )
     .bind(user)
     .fetch_all(pool)
@@ -232,7 +235,7 @@ pub async fn create_chat(pool: &SqlitePool, user: &str, project: Option<&str>) -
 
 pub async fn get_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<Option<Chat>> {
     Ok(sqlx::query_as(
-        "SELECT id, title, updated_at, project_id FROM chats WHERE id = ? AND user_id = ?",
+        "SELECT id, title, updated_at, project_id, pinned FROM chats WHERE id = ? AND user_id = ?",
     )
     .bind(chat)
     .bind(user)

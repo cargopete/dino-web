@@ -87,7 +87,8 @@ not held in memory.
 | POST | `/api/projects` | `{ name }` | 201 `Project` |
 | GET | `/api/projects/{id}` | | `Project` |
 | PATCH | `/api/projects/{id}` | `{ name?, instructions? }` | `Project` |
-| DELETE | `/api/projects/{id}` | | 204; its chats go with it |
+| DELETE | `/api/projects/{id}` | `?keep_chats=true` to move its chats out | 204; its chats go with it unless kept |
+| GET | `/api/projects/{id}/search?q=` | | `{ chats: [ChatHit], files: [{ file_id, name, page, url, snippet }] }` |
 | POST | `/api/projects/{id}/files` | `{ file }`, an upload id | 202 `ProjectFile` (queued). 200 if it was already in the project |
 | POST | `/api/projects/{id}/files/{file}/retry` | | 202 `ProjectFile`, only when `status` is `failed` |
 | DELETE | `/api/projects/{id}/files/{file}` | | 204 |
@@ -101,7 +102,11 @@ ProjectFile    = { id, url, name, media_type, chars, status, progress, pages, re
 ```
 
 `POST /api/chats?project={id}` starts a chat in the project. `ChatSummary`
-gains `project_id: string | null`. A chat does not move between projects.
+gains `project_id: string | null` and `pinned`. `PUT /api/chats/{id}/project { project_id }`
+moves a kept chat into a project or out (`null`); its next turn takes the new project's
+instructions and files, and its saved model history is dropped. `PUT /api/chats/{id}/pin
+{ pinned }` pins it. `POST /api/chats/{id}/branch { reply }` copies it up to that reply into a
+new chat in the same project. Ghost chats are refused with `not_in_ghost`.
 
 Error codes: `not_found` (404), `too_long` (400, or `error_code` on a failed file),
 `too_many` (400), `unreadable` (`error_code` on a failed file), `quota` (413, the

@@ -21,6 +21,9 @@ pub struct Section {
     pub title: String,
     pub first_page: Option<i64>,
     pub last_page: Option<i64>,
+    /// The numbers the book prints on those pages, where it prints them.
+    pub first_label: Option<String>,
+    pub last_label: Option<String>,
     pub text: String,
 }
 
@@ -102,12 +105,7 @@ pub fn sections(text: &str) -> Vec<Section> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut cur = Section {
-        title: String::new(),
-        first_page: None,
-        last_page: None,
-        text: String::new(),
-    };
+    let mut cur = Section::default();
     let mut page = None;
     let flush = |cur: &mut Section, out: &mut Vec<Section>| {
         if cur.text.trim().is_empty() {
@@ -177,7 +175,14 @@ pub fn sections(text: &str) -> Vec<Section> {
         }
     }
     flush(&mut cur, &mut out);
-    cap(out)
+    let labels: std::collections::HashMap<i64, String> =
+        crate::projects::page_labels(text).into_iter().collect();
+    let mut out = cap(out);
+    for section in &mut out {
+        section.first_label = section.first_page.and_then(|p| labels.get(&p).cloned());
+        section.last_label = section.last_page.and_then(|p| labels.get(&p).cloned());
+    }
+    out
 }
 
 /// What the reply is given: a note per section and the pages they span.
@@ -214,22 +219,52 @@ pub fn report(name: &str, sections: &[Section], notes: &[Note]) -> String {
 }
 
 pub fn range_label(sections: &[Section]) -> String {
-    let first = sections.iter().find_map(|section| section.first_page);
-    let last = sections.iter().rev().find_map(|section| section.last_page);
+    let first = sections.iter().find(|section| section.first_page.is_some());
+    let last = sections
+        .iter()
+        .rev()
+        .find(|section| section.last_page.is_some());
     match (first, last) {
-        (Some(start), Some(end)) if start == end => format!("page {start}"),
-        (Some(start), Some(end)) => format!("pages {start}–{end}"),
+        (Some(first), Some(last)) => span(
+            (first.first_page, first.first_label.as_deref()),
+            (last.last_page, last.last_label.as_deref()),
+        )
+        .unwrap_or_else(|| "the whole file".into()),
         _ => "the whole file".into(),
     }
 }
 
 pub fn pages_of(section: &Section) -> String {
-    match (section.first_page, section.last_page) {
-        (Some(start), Some(end)) if start == end => format!("page {start}"),
-        (Some(start), Some(end)) => format!("pages {start}–{end}"),
-        (Some(start), None) => format!("page {start}"),
-        _ => "no page numbers".into(),
-    }
+    span(
+        (section.first_page, section.first_label.as_deref()),
+        (
+            section.last_page.or(section.first_page),
+            section
+                .last_label
+                .as_deref()
+                .or(section.first_label.as_deref()),
+        ),
+    )
+    .unwrap_or_else(|| "no page numbers".into())
+}
+
+/// Pages as the book prints them, with the PDF's own numbers beside, so a
+/// long answer cites the range the notes give rather than one it guesses.
+fn span(
+    (start, start_label): (Option<i64>, Option<&str>),
+    (end, end_label): (Option<i64>, Option<&str>),
+) -> Option<String> {
+    let (start, end) = (start?, end?);
+    let index = if start == end {
+        format!("page {start}")
+    } else {
+        format!("pages {start}–{end}")
+    };
+    Some(match (start_label, end_label) {
+        (Some(a), Some(b)) if start == end || a == b => format!("printed page {a}, PDF {index}"),
+        (Some(a), Some(b)) => format!("printed pages {a}–{b}, PDF {index}"),
+        _ => index,
+    })
 }
 
 /// Drops a repeated opening of `next` that copies `so_far`, either from the
@@ -390,6 +425,22 @@ fn cap(mut sections: Vec<Section>) -> Vec<Section> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_give_printed_and_pdf_pages() {
+        let text =
+            "[page 349: p. 341]\n# 4.1 Related Rates\nRates.\n[page 350: p. 342]\nMore rates.";
+        let cut = sections(text);
+        assert_eq!(
+            pages_of(&cut[0]),
+            "printed pages 341–342, PDF pages 349–350"
+        );
+        assert_eq!(
+            range_label(&cut),
+            "printed pages 341–342, PDF pages 349–350"
+        );
+        assert_eq!(pages_of(&sections("[page 2]\nNo labels.")[0]), "page 2");
+    }
 
     fn book() -> String {
         "\

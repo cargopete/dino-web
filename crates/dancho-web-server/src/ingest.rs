@@ -440,6 +440,18 @@ async fn commit(
             .execute(&mut *conn)
             .await?;
         }
+        for (page, label) in projects::page_labels(text) {
+            sqlx::query(
+                "INSERT OR REPLACE INTO project_page_labels (project_id, file_id, page, label) \
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(&job.project)
+            .bind(&job.file)
+            .bind(page)
+            .bind(label)
+            .execute(&mut *conn)
+            .await?;
+        }
         sqlx::query(
             "UPDATE projects SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
         )

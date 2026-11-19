@@ -35,13 +35,16 @@ export type Rating = 1 | -1;
 
 export type Feedback = { rating: Rating; comment: string | null };
 
-export type ChatSummary = { id: string; title: string; updated_at: string; project_id?: string | null };
+export type ChatSummary = { id: string; title: string; updated_at: string; project_id?: string | null; pinned?: boolean };
 
 // A chat a search found. `snippet` is the words round the match in a message, or the title when only that matched.
 export type SnippetPart = { text: string; hit: boolean };
 export type ChatHit = ChatSummary & { matched: "title" | "message"; snippet: SnippetPart[] };
 
 export type ProjectSummary = { id: string; name: string; updated_at: string };
+// A project page's search: its chats, and passages of its files.
+export type ProjectPassage = { file_id: string; name: string; page: number | null; url: string; snippet: string };
+export type ProjectFound = { chats: ChatHit[]; files: ProjectPassage[] };
 export type ProjectFileStatus = "uploading" | "queued" | "reading" | "indexing" | "ready" | "failed";
 export type ProjectFile = {
   id: string;
