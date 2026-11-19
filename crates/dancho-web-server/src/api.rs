@@ -37,6 +37,7 @@ const MAX_TITLE_CHARS: usize = 120;
 pub fn router(engine: Engine) -> Router {
     crate::ingest::start(&engine);
     crate::sources::start(&engine);
+    crate::summary::start(&engine);
     Router::new()
         .route("/api/health", get(health))
         .route("/api/chats", get(list_chats).post(create_chat))

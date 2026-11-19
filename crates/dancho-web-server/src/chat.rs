@@ -228,6 +228,10 @@ pub struct Engine {
     pub google: Option<Arc<crate::google::Google>>,
     /// Drive folders being synced now, as `project/folder`.
     pub folder_syncs: Arc<Mutex<HashSet<String>>>,
+    /// Files are summarised after they are read; files read before this process
+    /// started are summarised this far apart. Absent, nothing is summarised.
+    pub summaries: Option<std::time::Duration>,
+    pub summary_started: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -759,7 +763,7 @@ const NOTES_PROMPT: &str = "You take notes from one source for a research report
 /// How long a section's or a source's notes may keep the model silent, at the start or between words.
 const SECTION_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-async fn map_section_text(
+pub(crate) async fn map_section_text(
     mut session: Box<dyn ModelSession>,
     ask: String,
     limit: usize,
@@ -853,7 +857,15 @@ impl Engine {
             refresh_started: Arc::default(),
             google: None,
             folder_syncs: Arc::default(),
+            summaries: None,
+            summary_started: Arc::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_summaries(mut self, backfill_gap: std::time::Duration) -> Self {
+        self.summaries = Some(backfill_gap);
+        self
     }
 
     #[must_use]
@@ -1197,7 +1209,8 @@ impl Engine {
             tools.push(ToolDefinition {
                 name: crate::projects::FILES.into(),
                 description: "List every file in this project, grouped by the folder it came \
-                              from, with its pages, date, note and chapters. Use it for a \
+                              from, with the project's overview and each file's pages, date, \
+                              note, summary, topics and chapters. Use it for a \
                               question about the collection rather than a passage: which files \
                               cover a topic, what is in a week's folder, every topic in the \
                               course, a revision plan from everything. With about, the files \
@@ -6185,6 +6198,19 @@ fn notes_rule(notes: &[(String, String)]) -> String {
     )
 }
 
+fn overview_rule(project: &crate::projects::Context) -> String {
+    if !project.has_ready() || project.overview.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nThe project's files in brief: {} For a question about the collection rather than a \
+         passage, such as which files cover a topic or every topic in it, call {} for each \
+         file's summary and topics, and name the files you draw on.",
+        project.overview,
+        crate::projects::FILES
+    )
+}
+
 /// The part of a project's prompt that changes only when its files,
 /// instructions or settings do.
 fn project_head(project: &crate::projects::Context) -> String {
@@ -6205,6 +6231,7 @@ fn project_head(project: &crate::projects::Context) -> String {
     head
 }
 
+#[allow(clippy::too_many_lines)]
 fn project_rule(project: &crate::projects::Context) -> String {
     use std::fmt::Write as _;
 
@@ -6268,6 +6295,7 @@ fn project_rule(project: &crate::projects::Context) -> String {
             listed.join(", ")
         );
     }
+    rule.push_str(&overview_rule(project));
     rule.push_str(&notes_rule(&project.notes));
     if !project.gaps.is_empty() {
         let _ = write!(
@@ -7042,6 +7070,7 @@ pub(crate) mod tests {
             memory: String::new(),
             project_only: false,
             viewable: false,
+            overview: String::new(),
         };
         assert!(project_rule(&empty).contains("no files yet"));
     }

@@ -23,6 +23,15 @@ export function nameFor(name: string, tag: string, taken: Set<string>): string |
   return taken.has(renamed.toLowerCase()) ? null : renamed;
 }
 
+/** A project name from a drop: the one folder everything came from, or a lone .zip's name.
+ * "Linear Algebra/Week 3/lecture.pdf" suggests "Linear Algebra". */
+export function suggestedName(items: Dropped[]): string | null {
+  if (items.length === 1 && isZip(items[0].file.name) && !items[0].tag) return items[0].file.name.replace(/\.zip$/i, "").trim() || null;
+  const tops = new Set(items.map((i) => i.tag.split("/")[0]));
+  const [top] = tops;
+  return tops.size === 1 && top ? top.slice(0, 80) : null;
+}
+
 export function picked(files: FileList | File[]): Dropped[] {
   return Array.from(files).map((file) => ({ file, tag: tagOf(file.webkitRelativePath || file.name) }));
 }

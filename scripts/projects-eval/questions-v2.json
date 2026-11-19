@@ -1857,6 +1857,127 @@
         "related rates",
         "antiderivatives"
       ]
+    },
+    {
+      "id": "C1",
+      "category": "collection",
+      "lang": "en",
+      "question": "Which file in this project covers Taylor's theorem with remainder, and in which chapter and section? Does Calculus Volume 1 cover it too?",
+      "gold": "The Calculus Volume 2 extract (chapters 5 and 6) covers it, in chapter 6, Power Series, section 6.3 Taylor and Maclaurin Series, where Taylor's Theorem with Remainder is stated (PDF page 131 of the extract, printed page 503). Calculus Volume 1 does not cover it: it mentions Taylor only once, in a link to the Student Project in Taylor and Maclaurin Series while discussing the number e.",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 125
+        },
+        {
+          "doc": "calc2",
+          "page": 131
+        },
+        {
+          "doc": "calc1",
+          "page": 734
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 125,
+          "text": "6.3 Taylor and Maclaurin Series"
+        },
+        {
+          "doc": "calc2",
+          "page": 131,
+          "text": "Taylor’s Theorem with Remainder"
+        },
+        {
+          "doc": "calc1",
+          "page": 734,
+          "text": "see the Student Project in Taylor and"
+        }
+      ],
+      "queries": [
+        "Taylor's theorem with remainder",
+        "Taylor"
+      ]
+    },
+    {
+      "id": "C2",
+      "category": "collection",
+      "lang": "bg",
+      "question": "Кои файлове в проекта дефинират производна и кой от тях е на български? За английския файл посочи главата и раздела.",
+      "gold": "Calculus Volume 1 я дефинира в глава 3, Derivatives, раздел 3.1 Defining the Derivative (PDF страница 221), а статията от Уикипедия „Производна“ е единственият файл на български и дефинира производната още на първата си страница. Откъсът от Calculus Volume 2 (глави 5 и 6) използва производни, но не ги дефинира.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 221
+        },
+        {
+          "doc": "bg",
+          "page": 1
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 221,
+          "text": "Defining the Derivative"
+        },
+        {
+          "doc": "bg",
+          "page": 1,
+          "text": "Производна на функция е основно понятие в диференциалното"
+        }
+      ],
+      "queries": [
+        "дефиниция на производна",
+        "Defining the Derivative"
+      ]
+    },
+    {
+      "id": "C3",
+      "category": "collection",
+      "lang": "en",
+      "question": "Which file should I open for the ratio test, which one for L'Hôpital's rule, and which file is in Bulgarian? Give the section for each of the first two.",
+      "gold": "The ratio test is in the Calculus Volume 2 extract, section 5.6 Ratio and Root Tests (from PDF page 77 of the extract). L'Hôpital's rule is in Calculus Volume 1, section 4.8 L'Hôpital's Rule (from PDF page 462, printed page 454). The Bulgarian file is the Wikipedia article Производна, on the derivative.",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 77
+        },
+        {
+          "doc": "calc1",
+          "page": 462
+        },
+        {
+          "doc": "calc1",
+          "page": 463
+        },
+        {
+          "doc": "bg",
+          "page": 1
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 77,
+          "text": "Ratio Test"
+        },
+        {
+          "doc": "calc1",
+          "page": 462,
+          "text": "Recognize when to apply L’Hôpital’s rule."
+        },
+        {
+          "doc": "bg",
+          "page": 1,
+          "text": "Производна"
+        }
+      ],
+      "queries": [
+        "ratio test",
+        "L'Hôpital's rule"
+      ]
     }
   ]
 }

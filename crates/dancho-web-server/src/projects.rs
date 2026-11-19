@@ -191,6 +191,8 @@ struct Project {
     owner: Member,
     members: Vec<Member>,
     folders: Vec<crate::sources::Folder>,
+    /// The files in brief, made from their summaries.
+    overview: String,
 }
 
 #[derive(Serialize, FromRow)]
@@ -245,6 +247,9 @@ pub(crate) struct ProjectFile {
     folder_id: Option<String>,
     /// The folder it was dropped or unzipped from, such as "Week 3".
     tag: String,
+    /// A few sentences on a read file, once the small model has written them.
+    summary: Option<String>,
+    topics: Vec<String>,
     /// For a ready file: it is given whole in every chat, not searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     in_context: Option<bool>,
@@ -434,6 +439,7 @@ async fn members(pool: &SqlitePool, project: &str) -> anyhow::Result<Vec<Member>
     .await?)
 }
 
+#[allow(clippy::too_many_lines)]
 async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Project>> {
     let Some(role) = role(&engine.pool, user, id).await? else {
         return Ok(None);
@@ -450,6 +456,10 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     else {
         return Ok(None);
     };
+    let overview = crate::summary::overview_of(&engine.pool, id).await?;
+    // Before the files: a sync that ends between the two reads would otherwise show as
+    // finished over files listed before it had marked them as the folder's.
+    let folders = crate::sources::folders(engine, id).await?;
     let members = members(&engine.pool, id).await?;
     let settings = settings(&engine.pool, id)
         .await?
@@ -528,13 +538,14 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
             role: "owner".into(),
         },
         members,
-        folders: crate::sources::folders(engine, id).await?,
+        folders,
+        overview,
     }))
 }
 
 const FILE_COLUMNS: &str = "pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
      pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code, \
-     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at, pf.sync_error, pf.folder_id, pf.tag";
+     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at, pf.sync_error, pf.folder_id, pf.tag, pf.summary, pf.topics";
 
 /// How many characters of files `model` is given whole: a quarter of its
 /// window at about three characters a token, within the two limits above.
@@ -590,6 +601,8 @@ struct FileRow {
     sync_error: Option<String>,
     folder_id: Option<String>,
     tag: String,
+    summary: Option<String>,
+    topics: String,
 }
 
 fn shown(
@@ -598,6 +611,7 @@ fn shown(
     versions: Vec<Version>,
     in_context: Option<bool>,
 ) -> ProjectFile {
+    let ready = row.status == "ready";
     ProjectFile {
         url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
         id: row.file_id,
@@ -622,6 +636,12 @@ fn shown(
         sync_error: row.sync_error,
         folder_id: row.folder_id,
         tag: row.tag,
+        summary: row.summary.filter(|_| ready),
+        topics: if ready {
+            crate::summary::topics(&row.topics)
+        } else {
+            Vec::new()
+        },
         in_context,
     }
 }
@@ -2347,6 +2367,8 @@ pub struct Context {
     pub project_only: bool,
     /// A page can be shown to the vision model with `view_project_page`.
     pub viewable: bool,
+    /// The files in brief, from their summaries.
+    pub overview: String,
 }
 
 impl Context {
@@ -2371,14 +2393,14 @@ pub async fn context(
     project: &str,
     model: &str,
 ) -> anyhow::Result<Option<Context>> {
-    let row: Option<(String, String, bool, bool, String, String)> = sqlx::query_as(
-        "SELECT name, instructions, web_search, strict_grounding, memory, memory_mode \
+    let row: Option<(String, String, bool, bool, String, String, String)> = sqlx::query_as(
+        "SELECT name, instructions, web_search, strict_grounding, memory, memory_mode, overview \
          FROM projects WHERE id = ?",
     )
     .bind(project)
     .fetch_optional(pool)
     .await?;
-    let Some((name, instructions, web_search, strict, memory, memory_mode)) = row else {
+    let Some((name, instructions, web_search, strict, memory, memory_mode, overview)) = row else {
         return Ok(None);
     };
     let files: Vec<(String, String, i64, bool)> = sqlx::query_as(
@@ -2452,6 +2474,7 @@ pub async fn context(
         // Members share the project's note, so their own notes stay out of it.
         project_only: memory_mode == PROJECT_ONLY || shared,
         viewable: false,
+        overview,
     }))
 }
 
@@ -2900,11 +2923,14 @@ struct Listed {
     added_at: String,
     description: String,
     enabled: bool,
+    summary: Option<String>,
+    topics: String,
 }
 
-/// The project's files, grouped by the folder each came from, with pages, dates, notes and
-/// top-level chapters. With `about`, the files whose passages mention it come first, most
-/// mentions first; with `tag`, only that folder.
+/// The project's overview, then its files grouped by the folder each came from, with pages,
+/// dates, notes, summaries, topics and top-level chapters. With `about`, the files whose
+/// passages mention it come first, most mentions first, then those whose summary names it;
+/// with `tag`, only that folder.
 pub async fn collection(
     pool: &SqlitePool,
     project: &str,
@@ -2912,7 +2938,7 @@ pub async fn collection(
     about: Option<&str>,
 ) -> Result<(String, String), String> {
     let rows: Vec<Listed> = sqlx::query_as(
-        "SELECT file_id, name, tag, status, pages, added_at, description, enabled \
+        "SELECT file_id, name, tag, status, pages, added_at, description, enabled, summary, topics \
          FROM project_files WHERE project_id = ? ORDER BY tag, added_at, name",
     )
     .bind(project)
@@ -2937,10 +2963,18 @@ pub async fn collection(
             None => "the project holds no files yet".to_owned(),
         });
     }
-    let mut out = match about.map(str::trim).filter(|a| !a.is_empty()) {
-        Some(about) => ranked(pool, project, about, &rows).await?,
-        None => String::new(),
-    };
+    let mut out = String::new();
+    if wanted.is_none() {
+        let overview = crate::summary::overview_of(pool, project)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !overview.is_empty() {
+            let _ = writeln!(out, "[The project in brief:]\n{overview}\n");
+        }
+    }
+    if let Some(about) = about.map(str::trim).filter(|a| !a.is_empty()) {
+        out.push_str(&ranked(pool, project, about, &rows).await?);
+    }
     let folders: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.tag.as_str()).collect();
     let foldered = folders.len() > 1 || folders.first().is_some_and(|f| !f.is_empty());
     let _ = writeln!(
@@ -2964,8 +2998,18 @@ pub async fn collection(
             };
             let _ = writeln!(out, "\n{heading}");
         }
-        let chapters = out.chars().count() < LISTING_CHARS;
-        let line = listed_line(pool, project, row, chapters).await?;
+        let used = out.chars().count();
+        let room = Room {
+            summary: used < LISTING_CHARS,
+            // A summary already says much of what the chapters do.
+            chapters: used
+                < if row.summary.is_some() {
+                    LISTING_CHARS / 2
+                } else {
+                    LISTING_CHARS
+                },
+        };
+        let line = listed_line(pool, project, row, room).await?;
         let _ = writeln!(out, "{line}");
     }
     let tagged = tag.map_or_else(String::new, |t| format!(" in {t}"));
@@ -3002,25 +3046,44 @@ async fn ranked(
             Some(format!("- {name}: {count} {noun}{pages}"))
         })
         .collect();
+    let by_summary: Vec<String> = rows
+        .iter()
+        .filter(|r| {
+            r.summary
+                .as_deref()
+                .is_some_and(|s| crate::summary::names(s, &r.topics, about))
+                && !hits
+                    .iter()
+                    .any(|h| h.starts_with(&format!("- {}:", r.name)))
+        })
+        .map(|r| format!("- {}: its summary names it", r.name))
+        .collect();
+    let hits: Vec<String> = hits.into_iter().chain(by_summary).collect();
     Ok(if hits.is_empty() {
         format!(
-            "[No file's text mentions \"{about}\". Its chapters below may still cover it under other words.]\n\n"
+            "[No file's text mentions \"{about}\". Their summaries and chapters below may still cover it under other words.]\n\n"
         )
     } else {
         format!(
-            "[Files whose text mentions \"{about}\", most first:]\n{}\n\n",
+            "[Files whose text or summary mentions \"{about}\", most first:]\n{}\n\n",
             hits.join("\n")
         )
     })
 }
 
-/// One file of a listing: pages, date, state, note, and its top-level chapters when there is
-/// room for them.
+#[derive(Clone, Copy)]
+struct Room {
+    summary: bool,
+    chapters: bool,
+}
+
+/// One file of a listing: pages, date, state, note, topics, and its summary and top-level
+/// chapters when there is room for them.
 async fn listed_line(
     pool: &SqlitePool,
     project: &str,
     row: &Listed,
-    chapters: bool,
+    room: Room,
 ) -> Result<String, String> {
     let mut line = format!("- {}", row.name);
     if let Some(pages) = row.pages {
@@ -3039,7 +3102,17 @@ async fn listed_line(
     if !row.description.is_empty() {
         let _ = write!(line, ". Note: {}", row.description);
     }
-    if !ready || !chapters {
+    if !ready {
+        return Ok(line);
+    }
+    let topics = crate::summary::topics(&row.topics);
+    if let Some(summary) = row.summary.as_deref().filter(|_| room.summary) {
+        let _ = write!(line, ". Summary: {}", summary.trim_end_matches('.'));
+    }
+    if !topics.is_empty() {
+        let _ = write!(line, ". Topics: {}", topics.join("; "));
+    }
+    if !room.chapters {
         return Ok(line);
     }
     let text: String =

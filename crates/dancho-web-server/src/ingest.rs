@@ -692,7 +692,8 @@ async fn commit(
         // treat the file as ready with only half of its index.
         sqlx::query(
             "UPDATE project_files SET text = ?, status = 'indexing', progress = 100, pages = ?, \
-             read_pages = ?, empty_pages = ?, ocr_pages = ?, error = NULL, error_code = NULL \
+             read_pages = ?, empty_pages = ?, ocr_pages = ?, error = NULL, error_code = NULL, \
+             summary = NULL, topics = '', summary_tries = 0 \
              WHERE project_id = ? AND file_id = ? AND status IN ('reading', 'indexing')",
         )
         .bind(text)
@@ -789,6 +790,7 @@ async fn embed(engine: &Engine, job: &Job) {
     .bind(&job.file)
     .execute(&engine.pool)
     .await;
+    crate::summary::poke();
     // The delete trigger has already fired for a file removed mid-embed, so
     // vectors written after it would outlive the file.
     let _ = sqlx::query(
