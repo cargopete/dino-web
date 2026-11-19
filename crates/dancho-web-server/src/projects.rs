@@ -390,6 +390,16 @@ async fn create(
     Ok((StatusCode::CREATED, Json(project)))
 }
 
+async fn members(pool: &SqlitePool, project: &str) -> anyhow::Result<Vec<Member>> {
+    Ok(sqlx::query_as(
+        "SELECT u.id, coalesce(u.username, u.name) AS name, m.role FROM project_members m \
+         JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.added_at",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?)
+}
+
 async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Project>> {
     let Some(role) = role(&engine.pool, user, id).await? else {
         return Ok(None);
@@ -406,13 +416,7 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     else {
         return Ok(None);
     };
-    let members: Vec<Member> = sqlx::query_as(
-        "SELECT u.id, coalesce(u.username, u.name) AS name, m.role FROM project_members m \
-         JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.added_at",
-    )
-    .bind(id)
-    .fetch_all(&engine.pool)
-    .await?;
+    let members = members(&engine.pool, id).await?;
     let settings = settings(&engine.pool, id)
         .await?
         .unwrap_or_else(|| Settings::from((String::new(), None, true, false, String::new())));
