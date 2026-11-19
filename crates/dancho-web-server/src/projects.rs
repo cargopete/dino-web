@@ -204,7 +204,7 @@ struct Used {
 }
 
 #[derive(Serialize)]
-struct ProjectFile {
+pub(crate) struct ProjectFile {
     id: String,
     url: String,
     name: String,
@@ -224,6 +224,10 @@ struct ProjectFile {
     enabled: bool,
     /// Earlier uploads this one replaced, newest first.
     versions: Vec<Version>,
+    /// `url`, `drive` or `youtube` for a file added from a link.
+    origin: Option<String>,
+    origin_url: Option<String>,
+    fetched_at: Option<String>,
     /// For a ready file: it is given whole in every chat, not searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     in_context: Option<bool>,
@@ -282,7 +286,12 @@ pub async fn role(pool: &SqlitePool, user: &str, project: &str) -> anyhow::Resul
 
 /// The person's role if it is at least `needed`. A project they cannot see
 /// at all is not found, so its id says nothing.
-async fn allowed(engine: &Engine, user: &str, project: &str, needed: Role) -> ApiResult<Role> {
+pub(crate) async fn allowed(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    needed: Role,
+) -> ApiResult<Role> {
     match role(&engine.pool, user, project).await? {
         None => Err(not_found()),
         Some(role) if role < needed => Err(ApiError::coded(
@@ -501,7 +510,7 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
 
 const FILE_COLUMNS: &str = "pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
      pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code, \
-     pf.description, pf.enabled";
+     pf.description, pf.enabled, pf.origin, pf.origin_url, pf.fetched_at";
 
 /// How many characters of files `model` is given whole: a quarter of its
 /// window at about three characters a token, within the two limits above.
@@ -549,6 +558,9 @@ struct FileRow {
     error_code: Option<String>,
     description: String,
     enabled: i64,
+    origin: Option<String>,
+    origin_url: Option<String>,
+    fetched_at: Option<String>,
 }
 
 fn shown(
@@ -574,6 +586,9 @@ fn shown(
         description: row.description,
         enabled: row.enabled != 0,
         versions,
+        origin: row.origin,
+        origin_url: row.origin_url,
+        fetched_at: row.fetched_at,
         in_context,
     }
 }
@@ -1507,6 +1522,135 @@ async fn free_name(
     Ok(candidate)
 }
 
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+pub(crate) async fn has_origin(
+    pool: &SqlitePool,
+    project: &str,
+    link: &str,
+) -> anyhow::Result<bool> {
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM project_files WHERE project_id = ? AND origin_url = ?")
+            .bind(project)
+            .bind(link)
+            .fetch_optional(pool)
+            .await?;
+    Ok(found.is_some())
+}
+
+/// The link a file was fetched from, and the hash of what came back.
+pub(crate) async fn origin_of(
+    pool: &SqlitePool,
+    project: &str,
+    file: &str,
+) -> ApiResult<Option<(String, Option<String>)>> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT origin_url, sha256 FROM project_files WHERE project_id = ? AND file_id = ?",
+    )
+    .bind(project)
+    .bind(file)
+    .fetch_optional(pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let Some((link, sha256)) = row else {
+        return Err(no_file());
+    };
+    Ok(link.map(|link| (link, sha256)))
+}
+
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+/// Queues an upload fetched from `link` as a new file of the project.
+pub(crate) async fn add_fetched(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    upload: &str,
+    origin: &str,
+    link: &str,
+) -> ApiResult<ProjectFile> {
+    let (name, sha256) = readable_upload(engine, user, upload).await?;
+    let added = immediate(engine, async |conn| {
+        let name = free_name(conn, project, &name).await?;
+        insert_file(conn, project, upload, &name, &sha256).await?;
+        sqlx::query(&format!(
+            "UPDATE project_files SET origin = ?, origin_url = ?, fetched_at = {NOW} \
+             WHERE project_id = ? AND file_id = ?"
+        ))
+        .bind(origin)
+        .bind(link)
+        .bind(project)
+        .bind(upload)
+        .execute(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        file_in(conn, engine, project, upload)
+            .await?
+            .ok_or_else(no_file)
+    })
+    .await?;
+    crate::ingest::poke();
+    Ok(added)
+}
+
+/// A fetch that brought back what the file already holds.
+pub(crate) async fn fetched_again(
+    engine: &Engine,
+    project: &str,
+    file: &str,
+) -> ApiResult<ProjectFile> {
+    let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+    sqlx::query(&format!(
+        "UPDATE project_files SET fetched_at = {NOW} WHERE project_id = ? AND file_id = ?"
+    ))
+    .bind(project)
+    .bind(file)
+    .execute(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    file_in(&mut conn, engine, project, file)
+        .await?
+        .ok_or_else(no_file)
+}
+
+/// A fetch that changed: the new upload takes the file's place, as a
+/// replacement would.
+pub(crate) async fn refetched(
+    engine: &Engine,
+    project: &str,
+    current: &str,
+    upload: &str,
+    sha256: &str,
+) -> ApiResult<ProjectFile> {
+    let (dropped, replaced) = immediate(engine, async |conn| {
+        let dropped = swap(conn, project, current, upload, Some(sha256)).await?;
+        sqlx::query(&format!(
+            "UPDATE project_files SET fetched_at = {NOW} WHERE project_id = ? AND file_id = ?"
+        ))
+        .bind(project)
+        .bind(upload)
+        .execute(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        let replaced = file_in(conn, engine, project, upload)
+            .await?
+            .ok_or_else(no_file)?;
+        Ok((dropped, replaced))
+    })
+    .await?;
+    collect(engine, &dropped).await;
+    crate::ingest::poke();
+    Ok(replaced)
+}
+
 async fn retry_file(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
@@ -2208,6 +2352,8 @@ pub struct Found {
     pub text: String,
     /// From 0 to 1, after keyword and embedding fusion and the rerank.
     pub score: f32,
+    /// The page it was fetched from, for a file added from a link.
+    pub origin_url: Option<String>,
 }
 
 /// How much of the following passage comes with a hit, as an article often
@@ -2225,7 +2371,7 @@ pub async fn search(
     for hit in hits {
         let row: Option<PassageRow> = sqlx::query_as(
             "SELECT project_passages.file_id, pf.name, f.media_type, project_passages.page, \
-               l.label, project_passages.text \
+               l.label, project_passages.text, pf.origin_url \
              FROM project_passages JOIN project_files pf \
                ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
              JOIN files f ON f.id = pf.file_id \
@@ -2245,6 +2391,7 @@ pub async fn search(
             page,
             label,
             text,
+            origin_url,
         }) = row
         else {
             continue;
@@ -2280,6 +2427,7 @@ pub async fn search(
             ocr,
             text,
             score: hit.score,
+            origin_url,
         });
     }
     Ok(found)
@@ -2293,6 +2441,7 @@ struct PassageRow {
     page: Option<i64>,
     label: Option<String>,
     text: String,
+    origin_url: Option<String>,
 }
 
 fn strip_ocr(text: String) -> (bool, String) {

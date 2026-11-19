@@ -77,6 +77,10 @@ export type ProjectFile = {
   enabled: boolean;
   // Earlier uploads this one replaced, newest first.
   versions: { id: string; name: string; replaced_at: string }[];
+  // Added from a link, which can be fetched again.
+  origin: "url" | "drive" | "youtube" | null;
+  origin_url: string | null;
+  fetched_at: string | null;
   // Ready files only: given to the model in full rather than searched.
   in_context?: boolean;
 };

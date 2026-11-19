@@ -38,6 +38,8 @@ pub enum Fetched {
         url: String,
         bytes: Vec<u8>,
         media_type: &'static str,
+        /// The name the server gave it, if any.
+        filename: Option<String>,
     },
 }
 
@@ -81,6 +83,37 @@ fn blocked(host: &str, status: Option<reqwest::StatusCode>) -> String {
 /// `language` is the Accept-Language to send: a shop with several storefronts
 /// otherwise answers in whichever it guesses, prices included.
 pub async fn fetch(raw: &str, language: &str) -> Result<Fetched, String> {
+    fetch_with(raw, language, Reach::ANSWER).await
+}
+
+/// How much a fetch keeps.
+#[derive(Clone, Copy)]
+pub struct Reach {
+    page: usize,
+    file: usize,
+    /// Cut a page's text to what a reply can use.
+    cap: bool,
+    /// Word and slide files too, which a reply's reader does not take.
+    office: bool,
+}
+
+impl Reach {
+    const ANSWER: Self = Self {
+        page: MAX_DOWNLOAD,
+        file: MAX_FILE,
+        cap: true,
+        office: false,
+    };
+    /// A page or file kept as a project source, read whole.
+    pub const SOURCE: Self = Self {
+        page: 16 * 1024 * 1024,
+        file: crate::images::MAX_PROJECT_FILE_BYTES,
+        cap: false,
+        office: true,
+    };
+}
+
+pub async fn fetch_with(raw: &str, language: &str, reach: Reach) -> Result<Fetched, String> {
     let mut url = Url::parse(raw).map_err(|error| format!("not a URL: {error}"))?;
     if let Some(host) = url.host_str()
         && blocks_automated_reads(host)
@@ -127,21 +160,75 @@ pub async fn fetch(raw: &str, language: &str) -> Result<Fetched, String> {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("text/html")
             .to_ascii_lowercase();
-        if let Some(media_type) = file_kind(&url, &content_type) {
-            let (bytes, cut) = read_capped(response, MAX_FILE).await?;
+        if let Some(media_type) = file_kind(&url, &content_type, reach.office) {
+            let filename = attachment_name(response.headers());
+            let (bytes, cut) = read_capped(response, reach.file).await?;
             if cut {
-                return Err("the file is over 20 MB, too large to read".into());
+                return Err(format!(
+                    "the file is over {} MB, too large to read",
+                    reach.file / (1024 * 1024)
+                ));
             }
             return Ok(Fetched::File {
                 url: url.to_string(),
                 bytes,
                 media_type,
+                filename,
             });
         }
-        let (body, _) = read_capped(response, MAX_DOWNLOAD).await?;
-        return to_page(&url, &content_type, &body).map(Fetched::Page);
+        let (body, _) = read_capped(response, reach.page).await?;
+        return to_page(&url, &content_type, &body, reach.cap).map(Fetched::Page);
     }
     Err(format!("more than {MAX_REDIRECTS} redirects"))
+}
+
+/// The `filename*` or `filename` of a Content-Disposition, without its path.
+fn attachment_name(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let value = std::str::from_utf8(
+        headers
+            .get(reqwest::header::CONTENT_DISPOSITION)?
+            .as_bytes(),
+    )
+    .ok()?;
+    let mut plain = None;
+    for part in value.split(';').map(str::trim) {
+        if let Some(encoded) = part.strip_prefix("filename*=") {
+            let encoded = encoded.split_once("''").map_or(encoded, |(_, name)| name);
+            if let Ok(name) = percent_decode(encoded) {
+                return clean_name(&name);
+            }
+        } else if let Some(name) = part.strip_prefix("filename=") {
+            plain = clean_name(name.trim_matches('"'));
+        }
+    }
+    plain
+}
+
+fn clean_name(name: &str) -> Option<String> {
+    let name = name.rsplit(['/', '\\']).next()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+fn percent_decode(text: &str) -> Result<String, std::string::FromUtf8Error> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out)
 }
 
 /// Where a redirect leads. Bulgarian sites send a Cyrillic address as raw
@@ -191,7 +278,7 @@ async fn read_capped(response: reqwest::Response, limit: usize) -> Result<(Vec<u
     Ok((body, false))
 }
 
-fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
+fn to_page(url: &Url, content_type: &str, body: &[u8], cap: bool) -> Result<Page, String> {
     let kind = content_type.split(';').next().unwrap_or_default().trim();
     let mut image = None;
     let (title, text) = match kind {
@@ -222,15 +309,15 @@ fn to_page(url: &Url, content_type: &str, body: &[u8]) -> Result<Page, String> {
     Ok(Page {
         url: url.to_string(),
         title,
-        text: readable::cap(text),
+        text: if cap { readable::cap(text) } else { text },
         image,
     })
 }
 
 /// A PDF or spreadsheet, by its type or else by its name: bnb.bg serves its
 /// .xlsx series as text/plain.
-fn file_kind(url: &Url, content_type: &str) -> Option<&'static str> {
-    use crate::docs::{ODS, XLS, XLSX};
+fn file_kind(url: &Url, content_type: &str, office: bool) -> Option<&'static str> {
+    use crate::docs::{DOCX, ODS, PPTX, XLS, XLSX};
     let kind = content_type.split(';').next().unwrap_or_default().trim();
     let named = url
         .path()
@@ -243,6 +330,8 @@ fn file_kind(url: &Url, content_type: &str) -> Option<&'static str> {
         (XLSX, _) | (_, "xlsx") => Some(XLSX),
         (XLS, _) | (_, "xls") => Some(XLS),
         (ODS, _) | (_, "ods") => Some(ODS),
+        (DOCX, _) | (_, "docx") if office => Some(DOCX),
+        (PPTX, _) | (_, "pptx") if office => Some(PPTX),
         _ => None,
     }
 }
@@ -418,16 +507,25 @@ mod tests {
     fn files_are_known_by_type_or_by_name() {
         let at = |path: &str| Url::parse(&format!("https://www.bnb.bg{path}")).unwrap();
         let xlsx = at("/bnb_download/dep_q_dyn_type_eur_bg.xlsx");
-        assert_eq!(file_kind(&xlsx, "text/plain"), Some(crate::docs::XLSX));
         assert_eq!(
-            file_kind(&at("/a"), "application/pdf; qs=0.1"),
+            file_kind(&xlsx, "text/plain", false),
+            Some(crate::docs::XLSX)
+        );
+        assert_eq!(
+            file_kind(&at("/a"), "application/pdf; qs=0.1", false),
             Some("application/pdf")
         );
         assert_eq!(
-            file_kind(&at("/report.PDF"), "application/octet-stream"),
+            file_kind(&at("/report.PDF"), "application/octet-stream", false),
             Some("application/pdf")
         );
-        assert_eq!(file_kind(&at("/index.htm"), "text/html"), None);
+        assert_eq!(file_kind(&at("/index.htm"), "text/html", false), None);
+        let docx = at("/notes.docx");
+        assert_eq!(file_kind(&docx, "application/octet-stream", false), None);
+        assert_eq!(
+            file_kind(&docx, "application/octet-stream", true),
+            Some(crate::docs::DOCX)
+        );
     }
 
     #[test]
@@ -517,12 +615,13 @@ mod tests {
             &Url::parse("https://x.example/").unwrap(),
             "text/html; charset=utf-8",
             html.as_bytes(),
+            true,
         )
         .unwrap();
         assert_eq!(page.title.as_deref(), Some("Hello world"));
         assert!(page.text.contains("Body text"));
         let png = Url::parse("https://x.example/a.png").unwrap();
-        assert!(to_page(&png, "image/png", b"\x89PNG").is_err());
+        assert!(to_page(&png, "image/png", b"\x89PNG", true).is_err());
     }
 
     #[test]
@@ -535,7 +634,7 @@ mod tests {
         let (body, _, _) = encoding_rs::WINDOWS_1251.encode(&html);
         let url = Url::parse("https://lex.example/law").unwrap();
         for content_type in ["text/html; charset=windows-1251", "text/html"] {
-            let page = to_page(&url, content_type, &body).unwrap();
+            let page = to_page(&url, content_type, &body, true).unwrap();
             assert_eq!(page.title.as_deref(), Some("Закон за държавния служител"));
             assert!(
                 page.text.contains("Държавен служител е лице"),
@@ -552,6 +651,7 @@ mod tests {
             &Url::parse("https://spa.example/const").unwrap(),
             "text/html; charset=utf-8",
             b"<html><head><title>Parliament.bg</title></head><body><div id=\"app\">Loading</div></body></html>",
+            true,
         )
         .err()
         .unwrap();
@@ -559,6 +659,6 @@ mod tests {
         assert!(error.ends_with("Loading"), "{error}");
         // A short plain file is all there is of it, and is read.
         let toml = Url::parse("https://raw.example/Cargo.toml").unwrap();
-        assert!(to_page(&toml, "text/plain", b"[package]").is_ok());
+        assert!(to_page(&toml, "text/plain", b"[package]", true).is_ok());
     }
 }

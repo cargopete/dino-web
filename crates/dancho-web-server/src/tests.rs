@@ -7708,6 +7708,182 @@ async fn project_files_are_described_switched_off_replaced_restored_and_dropped(
     }
 }
 
+/// Stands in for the web: a course page that changes once, a Google Doc
+/// shared by link, and a Drive file that is not shared.
+fn fake_sources(edits: Arc<AtomicUsize>) -> crate::sources::Fetch {
+    use crate::tools::fetch::{Fetched, Page};
+    Arc::new(move |url: String| {
+        let edits = edits.clone();
+        Box::pin(async move {
+            match url.as_str() {
+                "https://course.example/biology" => {
+                    let topic = if edits.load(Ordering::SeqCst) == 0 {
+                        "Фотосинтезата превръща светлината в захар."
+                    } else {
+                        "Клетъчното дишане освобождава енергия."
+                    };
+                    Ok(Fetched::Page(Page {
+                        url,
+                        title: Some("Курс по биология".into()),
+                        text: format!("{topic}\n\nСедмица 1."),
+                        image: None,
+                    }))
+                }
+                "https://docs.google.com/document/d/DOC1/export?format=docx" => Ok(Fetched::File {
+                    url,
+                    bytes: b"%PDF-1.7 contract".to_vec(),
+                    media_type: crate::docs::DOCX,
+                    filename: Some("План за годината.docx".into()),
+                }),
+                "https://drive.google.com/uc?export=download&id=PRIVATE" => {
+                    Ok(Fetched::Page(Page {
+                        url,
+                        title: Some("Sign in - Google Accounts".into()),
+                        text: "Sign in".into(),
+                        image: None,
+                    }))
+                }
+                _ => Err(format!("no such page: {url}")),
+            }
+        })
+    })
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn links_become_project_files_that_can_be_fetched_again() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir.clone(), pool.clone(), None).unwrap();
+    let captions = dir.with_extension("youtube.sh");
+    std::fs::write(
+        &captions,
+        r#"[ "$1" = "dQw4w9WgXcQ" ] || { echo 'no captions' >&2; exit 1; }
+printf '{"title":"Урок 3: Клетката","language":"bg","lines":[{"start":0,"text":"Днес за митохондриите."},{"start":75,"text":"Те дават енергия."}]}'
+"#,
+    )
+    .unwrap();
+    let edits = Arc::new(AtomicUsize::new(0));
+    let app = api::router(
+        Engine::new(
+            pool.clone(),
+            Tools::new(None),
+            scripted(vec![vec![saying("ok")]]),
+        )
+        .with_files(store)
+        .with_extractor(project_extractor())
+        .with_source_fetch(fake_sources(edits.clone()))
+        .with_transcripts(
+            crate::sources::Transcripts::parse(&format!("sh {}", captions.display())).unwrap(),
+        ),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Биология" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let sources = format!("/api/projects/{project}/sources");
+    let add = async |link: &str| {
+        let (status, _, body) =
+            call(&app, "POST", &sources, None, Some(json!({ "url": link }))).await;
+        (status, json(&body))
+    };
+
+    let (status, page) = add("https://course.example/biology").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{page}");
+    assert_eq!(
+        (page["name"].as_str(), page["origin"].as_str()),
+        (Some("Курс по биология.md"), Some("url"))
+    );
+    let page_id = page["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        await_file(&app, &project, &page_id).await["status"],
+        "ready"
+    );
+    let found = crate::projects::search(&pool, None, &project, &ask("Фотосинтезата"))
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].origin_url.as_deref(),
+        Some("https://course.example/biology"),
+        "a citation links to the page, not the copy"
+    );
+    let (status, again) = add("https://course.example/biology").await;
+    assert_eq!(
+        (status, again["code"].as_str()),
+        (StatusCode::CONFLICT, Some("duplicate"))
+    );
+
+    // Unchanged, a refresh only notes the time; changed, it reads the new text.
+    let refresh = format!("/api/projects/{project}/files/{page_id}/refresh");
+    let (status, _, body) = call(&app, "POST", &refresh, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["id"], page_id.as_str());
+    edits.store(1, Ordering::SeqCst);
+    let (status, _, body) = call(&app, "POST", &refresh, None, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let fresh = json(&body);
+    assert_eq!(fresh["versions"][0]["id"], page_id.as_str());
+    assert_eq!(fresh["origin_url"], "https://course.example/biology");
+    let fresh_id = fresh["id"].as_str().unwrap();
+    assert_eq!(
+        await_file(&app, &project, fresh_id).await["status"],
+        "ready"
+    );
+    assert_eq!(hits(&pool, &project, "дишане").await, [fresh_id]);
+    assert!(hits(&pool, &project, "Фотосинтезата").await.is_empty());
+
+    let (status, doc) = add("https://docs.google.com/document/d/DOC1/edit?usp=sharing").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{doc}");
+    assert_eq!(
+        (doc["name"].as_str(), doc["origin"].as_str()),
+        (Some("План за годината.docx"), Some("drive"))
+    );
+    let (status, private) = add("https://drive.google.com/file/d/PRIVATE/view").await;
+    assert_eq!(
+        (status, private["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("unreachable")),
+        "{private}"
+    );
+    let (status, folder) = add("https://drive.google.com/drive/folders/F1").await;
+    assert_eq!(
+        (status, folder["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("bad_link"))
+    );
+
+    let (status, video) = add("https://youtu.be/dQw4w9WgXcQ").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{video}");
+    assert_eq!(video["name"], "Урок 3 - Клетката.md");
+    let video_id = video["id"].as_str().unwrap();
+    assert_eq!(
+        await_file(&app, &project, video_id).await["status"],
+        "ready"
+    );
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/files/{video_id}/preview"),
+        None,
+        None,
+    )
+    .await;
+    let text = json(&body)["text"].as_str().unwrap().to_owned();
+    assert!(text.contains("[0:00] Днес за митохондриите."), "{text}");
+    assert!(text.contains("[1:15] Те дават енергия."), "{text}");
+    let (status, none) = add("https://www.youtube.com/watch?v=aaaaaaaaaaa").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{none}");
+    assert!(
+        none["error"].as_str().unwrap().contains("no captions"),
+        "{none}"
+    );
+}
+
 #[tokio::test]
 async fn an_answer_saved_to_the_project_is_searchable() {
     let pool = db::open(&temp_db()).await.unwrap();
