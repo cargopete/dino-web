@@ -1,5 +1,6 @@
 //! Projects: chats that share instructions and files. See RFC-0005.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use axum::Json;
@@ -8,9 +9,9 @@ use axum::extract::Path;
 use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::delete;
 use axum::routing::get;
 use axum::routing::post;
+use axum::routing::put;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::FromRow;
@@ -23,6 +24,8 @@ use crate::db;
 
 pub const SEARCH: &str = "search_project";
 pub const READ: &str = "read_project_file";
+/// The chapters and sections of one file, with their pages.
+pub const OUTLINE: &str = "project_outline";
 /// Notes on every section of one file, for a summary or any task that has to
 /// see more than a few parts.
 pub const COVER: &str = "cover_project_file";
@@ -51,6 +54,9 @@ const MAX_DESCRIPTION_CHARS: usize = 300;
 const MAX_STARTERS: usize = 6;
 const MAX_STARTER_CHARS: usize = 160;
 const PASSAGE_CHARS: usize = 1_500;
+const MAX_FILE_NOTE_CHARS: usize = 300;
+/// Earlier versions kept per file. Older ones are deleted with their bytes.
+const MAX_VERSIONS: i64 = 5;
 
 type ApiResult<T> = Result<T, ApiError>;
 
@@ -59,7 +65,16 @@ pub fn routes() -> Router<Engine> {
         .route("/api/projects", get(list).post(create))
         .route("/api/projects/{id}", get(show).patch(update).delete(remove))
         .route("/api/projects/{id}/files", post(add_file))
-        .route("/api/projects/{id}/files/{file}", delete(remove_file))
+        .route("/api/projects/{id}/answers", post(save_answer))
+        .route(
+            "/api/projects/{id}/files/{file}",
+            put(replace_file).patch(change_file).delete(remove_file),
+        )
+        .route("/api/projects/{id}/files/{file}/preview", get(preview))
+        .route(
+            "/api/projects/{id}/files/{file}/restore",
+            post(restore_file),
+        )
         .route("/api/projects/{id}/files/{file}/retry", post(retry_file))
         .route("/api/projects/{id}/files/{file}/text", get(cited_text))
 }
@@ -162,9 +177,22 @@ struct ProjectFile {
     ocr_pages: i64,
     error: Option<String>,
     error_code: Option<String>,
+    description: String,
+    /// Off, the file is kept but never given to the model or searched.
+    enabled: bool,
+    /// Earlier uploads this one replaced, newest first.
+    versions: Vec<Version>,
     /// For a ready file: it is given whole in every chat, not searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     in_context: Option<bool>,
+}
+
+#[derive(Serialize, FromRow)]
+struct Version {
+    #[sqlx(rename = "file_id")]
+    id: String,
+    name: String,
+    replaced_at: String,
 }
 
 fn limits() -> Limits {
@@ -284,18 +312,31 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     let settings = settings(&engine.pool, id)
         .await?
         .unwrap_or_else(|| Settings::from((String::new(), None, true, false, String::new())));
-    let rows: Vec<FileRow> = sqlx::query_as(
-        "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, pf.progress, \
-         pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code \
-         FROM project_files pf JOIN files f ON f.id = pf.file_id \
-         WHERE pf.project_id = ? ORDER BY pf.added_at, pf.name",
+    let rows: Vec<FileRow> = sqlx::query_as(&format!(
+        "SELECT {FILE_COLUMNS} FROM project_files pf JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? ORDER BY pf.added_at, pf.name"
+    ))
+    .bind(id)
+    .fetch_all(&engine.pool)
+    .await?;
+    let listed: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT current, file_id, name, replaced_at FROM project_file_versions \
+         WHERE project_id = ? ORDER BY replaced_at DESC",
     )
     .bind(id)
     .fetch_all(&engine.pool)
     .await?;
+    let mut versions: HashMap<String, Vec<Version>> = HashMap::new();
+    for (current, id, name, replaced_at) in listed {
+        versions.entry(current).or_default().push(Version {
+            id,
+            name,
+            replaced_at,
+        });
+    }
     let ready: Vec<i64> = rows
         .iter()
-        .filter(|row| row.status == "ready")
+        .filter(|row| row.status == "ready" && row.enabled != 0)
         .map(|row| row.chars)
         .collect();
     let mut plan = in_context(&ready, whole_budget(&engine.default_model)).into_iter();
@@ -308,13 +349,15 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     let files = rows
         .into_iter()
         .map(|row| {
-            let whole = (row.status == "ready").then(|| plan.next().unwrap_or(false));
+            let mine = versions.remove(&row.file_id).unwrap_or_default();
+            let whole =
+                (row.status == "ready" && row.enabled != 0).then(|| plan.next().unwrap_or(false));
             if let Some(whole) = whole {
                 let count = if whole { &mut given } else { &mut searched };
                 count.files += 1;
                 count.chars += row.chars;
             }
-            project_file(engine, row, whole)
+            shown(engine, row, mine, whole)
         })
         .collect();
     let mode = match (given.files, searched.files) {
@@ -339,24 +382,9 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     }))
 }
 
-fn project_file(engine: &Engine, row: FileRow, in_context: Option<bool>) -> ProjectFile {
-    ProjectFile {
-        url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
-        id: row.file_id,
-        name: row.name,
-        media_type: row.media_type,
-        chars: row.chars,
-        status: row.status,
-        progress: row.progress,
-        pages: row.pages,
-        read_pages: row.read_pages,
-        empty_pages: row.empty_pages,
-        ocr_pages: row.ocr_pages,
-        error: row.error,
-        error_code: row.error_code,
-        in_context,
-    }
-}
+const FILE_COLUMNS: &str = "pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
+     pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code, \
+     pf.description, pf.enabled";
 
 /// How many characters of files `model` is given whole: a quarter of its
 /// window at about three characters a token, within the two limits above.
@@ -402,6 +430,35 @@ struct FileRow {
     ocr_pages: i64,
     error: Option<String>,
     error_code: Option<String>,
+    description: String,
+    enabled: i64,
+}
+
+fn shown(
+    engine: &Engine,
+    row: FileRow,
+    versions: Vec<Version>,
+    in_context: Option<bool>,
+) -> ProjectFile {
+    ProjectFile {
+        url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
+        id: row.file_id,
+        name: row.name,
+        media_type: row.media_type,
+        chars: row.chars,
+        status: row.status,
+        progress: row.progress,
+        pages: row.pages,
+        read_pages: row.read_pages,
+        empty_pages: row.empty_pages,
+        ocr_pages: row.ocr_pages,
+        error: row.error,
+        error_code: row.error_code,
+        description: row.description,
+        enabled: row.enabled != 0,
+        versions,
+        in_context,
+    }
 }
 
 async fn show(
@@ -545,6 +602,7 @@ async fn remove(
     Path(id): Path<String>,
     Query(removal): Query<Removal>,
 ) -> ApiResult<StatusCode> {
+    let held = held_files(&engine.pool, &id, None).await?;
     let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
     if removal.keep_chats {
         crate::filing::release(&mut tx, &user, &id).await?;
@@ -559,41 +617,103 @@ async fn remove(
         return Err(not_found());
     }
     tx.commit().await.map_err(anyhow::Error::from)?;
+    collect(&engine, &held).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The uploads a project, or one of its files, keeps: the files and their
+/// earlier versions.
+async fn held_files(
+    pool: &SqlitePool,
+    project: &str,
+    file: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT file_id FROM project_files WHERE project_id = ? AND (? IS NULL OR file_id = ?) \
+         UNION SELECT file_id FROM project_file_versions WHERE project_id = ? \
+           AND (? IS NULL OR current = ?)",
+    )
+    .bind(project)
+    .bind(file)
+    .bind(file)
+    .bind(project)
+    .bind(file)
+    .bind(file)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Deletes the uploads nothing refers to any more, row and bytes.
+async fn collect(engine: &Engine, ids: &[String]) {
+    let Some(files) = &engine.files else {
+        return;
+    };
+    for id in ids {
+        let gone = sqlx::query(
+            "DELETE FROM files WHERE id = ? \
+             AND NOT EXISTS (SELECT 1 FROM project_files WHERE file_id = ?) \
+             AND NOT EXISTS (SELECT 1 FROM project_file_versions WHERE file_id = ?) \
+             AND NOT EXISTS (SELECT 1 FROM message_images WHERE file_id = ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .execute(&engine.pool)
+        .await;
+        match gone {
+            Ok(done) if done.rows_affected() > 0 => {
+                if let Err(error) = files.remove(id).await {
+                    tracing::warn!(file = %id, "a removed project file stayed on disk: {error:#}");
+                }
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(file = %id, "could not drop a project file: {error:#}"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct NewFile {
     file: String,
+    /// Add it although a file of the same name or content is already there.
+    #[serde(default)]
+    duplicate: bool,
 }
 
-async fn add_file(
-    State(engine): State<Engine>,
-    CurrentUser(user): CurrentUser,
-    Path(id): Path<String>,
-    Json(body): Json<NewFile>,
-) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+fn unavailable() -> ApiError {
+    ApiError::coded(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "not_supported",
+        "documents are not available",
+    )
+}
+
+fn no_file() -> ApiError {
+    ApiError::coded(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "no such file in the project",
+    )
+}
+
+/// An upload of this person's, or a document a reply made for them, that a
+/// project can read, with its name and the hash of its bytes.
+async fn readable_upload(engine: &Engine, user: &str, file: &str) -> ApiResult<(String, String)> {
     let Some(files) = &engine.files else {
-        return Err(ApiError::coded(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "not_supported",
-            "documents are not available",
-        ));
+        return Err(unavailable());
     };
     if engine.extractor.is_none() {
-        return Err(ApiError::coded(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "not_supported",
-            "documents are not available",
-        ));
+        return Err(unavailable());
     }
     let stored = files
-        .meta(&body.file)
+        .meta(file)
         .await?
-        .filter(|f| f.user_id == user && f.kind == "upload" && !f.media_type.starts_with("image/"))
+        .filter(|f| {
+            f.user_id == user
+                && (f.kind == "upload" || f.kind == "generated")
+                && !f.media_type.starts_with("image/")
+        })
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file"))?;
     if stored.bytes > i64::try_from(crate::images::MAX_PROJECT_FILE_BYTES).unwrap_or(i64::MAX) {
         return Err(ApiError::coded(
@@ -606,58 +726,101 @@ async fn add_file(
         stored.prompt.as_deref().unwrap_or_default(),
         &stored.media_type,
     );
+    let path = files.path(file);
+    let sha256 = tokio::task::spawn_blocking(move || sha256_of(&path))
+        .await
+        .map_err(anyhow::Error::from)??;
+    Ok((name, sha256))
+}
+
+fn sha256_of(path: &std::path::Path) -> anyhow::Result<String> {
+    use sha2::Digest as _;
+    use std::io::Read as _;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        }))
+}
+
+/// `work` inside `BEGIN IMMEDIATE`, so a count and the write after it agree.
+async fn immediate<T>(
+    engine: &Engine,
+    work: impl AsyncFnOnce(&mut sqlx::SqliteConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
     let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
     sqlx::query("BEGIN IMMEDIATE")
         .execute(&mut *conn)
         .await
         .map_err(anyhow::Error::from)?;
-    let queued = async {
-        if let Some(existing) = file_in(&mut conn, &engine, &id, &body.file).await? {
-            return Ok(existing);
-        }
-        let count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM project_files WHERE project_id = ?")
-                .bind(&id)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(anyhow::Error::from)?;
-        if count >= MAX_FILES {
-            return Err(ApiError::coded(
-                StatusCode::BAD_REQUEST,
-                "too_many",
-                format!("a project holds at most {MAX_FILES} files"),
-            ));
-        }
-        // The same upload added twice is one file. Reading happens after this returns.
-        sqlx::query(
-            "INSERT INTO project_files (project_id, file_id, name, text, status, progress) \
-             VALUES (?, ?, ?, '', 'queued', 0)",
-        )
-        .bind(&id)
-        .bind(&body.file)
-        .bind(&name)
-        .execute(&mut *conn)
-        .await
-        .map_err(anyhow::Error::from)?;
-        touch(&mut conn, &id).await?;
-        file_in(&mut conn, &engine, &id, &body.file)
-            .await?
-            .ok_or_else(not_found)
-    }
-    .await;
-    let queued = match queued {
-        Ok(file) => {
+    match work(&mut conn).await {
+        Ok(value) => {
             sqlx::query("COMMIT")
                 .execute(&mut *conn)
                 .await
                 .map_err(anyhow::Error::from)?;
-            file
+            Ok(value)
         }
         Err(error) => {
             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            return Err(error);
+            Err(error)
         }
-    };
+    }
+}
+
+async fn add_file(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<NewFile>,
+) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    let (name, sha256) = readable_upload(&engine, &user, &body.file).await?;
+    let queued = immediate(&engine, async |conn| {
+        // The same upload added twice is one file.
+        if let Some(existing) = file_in(conn, &engine, &id, &body.file).await? {
+            return Ok(existing);
+        }
+        if !body.duplicate {
+            let same: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM project_files WHERE project_id = ? \
+                 AND (lower(name) = lower(?) OR sha256 = ?) LIMIT 1",
+            )
+            .bind(&id)
+            .bind(&name)
+            .bind(&sha256)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(anyhow::Error::from)?;
+            if let Some(same) = same {
+                return Err(ApiError::coded(
+                    StatusCode::CONFLICT,
+                    "duplicate",
+                    format!("the project already holds {same}"),
+                ));
+            }
+        }
+        insert_file(conn, &id, &body.file, &name, &sha256).await?;
+        file_in(conn, &engine, &id, &body.file)
+            .await?
+            .ok_or_else(not_found)
+    })
+    .await?;
     let status = if queued.status == "queued" {
         crate::ingest::poke();
         StatusCode::ACCEPTED
@@ -665,6 +828,433 @@ async fn add_file(
         StatusCode::OK
     };
     Ok((status, Json(queued)))
+}
+
+/// Queues a new file for reading, within the project's file limit. Reading
+/// happens after the request returns.
+async fn insert_file(
+    conn: &mut sqlx::SqliteConnection,
+    project: &str,
+    file: &str,
+    name: &str,
+    sha256: &str,
+) -> ApiResult<()> {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_files WHERE project_id = ?")
+        .bind(project)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+    if count >= MAX_FILES {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "too_many",
+            format!("a project holds at most {MAX_FILES} files"),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO project_files (project_id, file_id, name, text, status, progress, sha256) \
+         VALUES (?, ?, ?, '', 'queued', 0, ?)",
+    )
+    .bind(project)
+    .bind(file)
+    .bind(name)
+    .bind(sha256)
+    .execute(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    touch(conn, project).await?;
+    Ok(())
+}
+
+/// Puts `upload` where `current` was, keeping its name, description and
+/// switch, and keeps `current` as a version to go back to. The new upload is
+/// read from the start and the old one's passages go at once. Returns the
+/// versions dropped past [`MAX_VERSIONS`].
+async fn swap(
+    conn: &mut sqlx::SqliteConnection,
+    project: &str,
+    current: &str,
+    upload: &str,
+    sha256: Option<&str>,
+) -> ApiResult<Vec<String>> {
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM project_files WHERE project_id = ? AND file_id = ?")
+            .bind(project)
+            .bind(current)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(anyhow::Error::from)?;
+    let Some(name) = name else {
+        return Err(no_file());
+    };
+    clear_passages(conn, project, current).await?;
+    sqlx::query("DELETE FROM project_file_versions WHERE project_id = ? AND file_id = ?")
+        .bind(project)
+        .bind(upload)
+        .execute(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+    sqlx::query(
+        "UPDATE project_files SET file_id = ?, sha256 = ?, status = 'queued', progress = 0, \
+         text = '', pages = NULL, read_pages = 0, empty_pages = 0, ocr_pages = 0, \
+         error = NULL, error_code = NULL WHERE project_id = ? AND file_id = ?",
+    )
+    .bind(upload)
+    .bind(sha256)
+    .bind(project)
+    .bind(current)
+    .execute(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    sqlx::query(
+        "UPDATE project_file_versions SET current = ? WHERE project_id = ? AND current = ?",
+    )
+    .bind(upload)
+    .bind(project)
+    .bind(current)
+    .execute(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    sqlx::query(
+        "INSERT INTO project_file_versions (project_id, file_id, current, name) VALUES (?, ?, ?, ?)",
+    )
+    .bind(project)
+    .bind(current)
+    .bind(upload)
+    .bind(&name)
+    .execute(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let dropped: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM project_file_versions WHERE project_id = ? AND current = ? AND file_id IN ( \
+           SELECT file_id FROM project_file_versions WHERE project_id = ? AND current = ? \
+           ORDER BY replaced_at DESC LIMIT -1 OFFSET ?) RETURNING file_id",
+    )
+    .bind(project)
+    .bind(upload)
+    .bind(project)
+    .bind(upload)
+    .bind(MAX_VERSIONS)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    touch(conn, project).await?;
+    Ok(dropped)
+}
+
+async fn replace_file(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, file)): Path<(String, String)>,
+    Json(body): Json<NewFile>,
+) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    let (_, sha256) = readable_upload(&engine, &user, &body.file).await?;
+    let (dropped, replaced) = immediate(&engine, async |conn| {
+        let taken: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM project_files WHERE project_id = ? AND file_id = ?")
+                .bind(&id)
+                .bind(&body.file)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(anyhow::Error::from)?;
+        if taken.is_some() {
+            return Err(ApiError::coded(
+                StatusCode::CONFLICT,
+                "duplicate",
+                "that upload is already a file in the project",
+            ));
+        }
+        let dropped = swap(conn, &id, &file, &body.file, Some(&sha256)).await?;
+        let replaced = file_in(conn, &engine, &id, &body.file)
+            .await?
+            .ok_or_else(no_file)?;
+        Ok((dropped, replaced))
+    })
+    .await?;
+    collect(&engine, &dropped).await;
+    crate::ingest::poke();
+    Ok((StatusCode::ACCEPTED, Json(replaced)))
+}
+
+#[derive(Deserialize)]
+struct Restore {
+    version: String,
+}
+
+async fn restore_file(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, file)): Path<(String, String)>,
+    Json(body): Json<Restore>,
+) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    let (dropped, restored) = immediate(&engine, async |conn| {
+        let known: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM project_file_versions WHERE project_id = ? AND current = ? AND file_id = ?",
+        )
+        .bind(&id)
+        .bind(&file)
+        .bind(&body.version)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        if known.is_none() {
+            return Err(ApiError::coded(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "no such version of the file",
+            ));
+        }
+        let dropped = swap(conn, &id, &file, &body.version, None).await?;
+        let restored = file_in(conn, &engine, &id, &body.version)
+            .await?
+            .ok_or_else(no_file)?;
+        Ok((dropped, restored))
+    })
+    .await?;
+    collect(&engine, &dropped).await;
+    crate::ingest::poke();
+    Ok((StatusCode::ACCEPTED, Json(restored)))
+}
+
+#[derive(Deserialize)]
+struct FileChange {
+    name: Option<String>,
+    description: Option<String>,
+    enabled: Option<bool>,
+}
+
+async fn change_file(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, file)): Path<(String, String)>,
+    Json(body): Json<FileChange>,
+) -> ApiResult<Json<ProjectFile>> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    let name = body.name.as_deref().map(clean_file_name).transpose()?;
+    let description = body
+        .description
+        .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "));
+    if description
+        .as_ref()
+        .is_some_and(|d| d.chars().count() > MAX_FILE_NOTE_CHARS)
+    {
+        return Err(too_long(format!(
+            "a description is at most {MAX_FILE_NOTE_CHARS} characters"
+        )));
+    }
+    let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
+    let done = sqlx::query(
+        "UPDATE project_files SET name = coalesce(?, name), \
+         description = coalesce(?, description), enabled = coalesce(?, enabled) \
+         WHERE project_id = ? AND file_id = ?",
+    )
+    .bind(name)
+    .bind(description)
+    .bind(body.enabled.map(i64::from))
+    .bind(&id)
+    .bind(&file)
+    .execute(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if done.rows_affected() == 0 {
+        return Err(no_file());
+    }
+    touch(&mut conn, &id).await?;
+    Ok(Json(
+        file_in(&mut conn, &engine, &id, &file)
+            .await?
+            .ok_or_else(no_file)?,
+    ))
+}
+
+fn clean_file_name(name: &str) -> ApiResult<String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || name.contains(['/', '\\']) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("a file name is 1 to {MAX_NAME_CHARS} characters, without slashes"),
+        ));
+    }
+    Ok(name)
+}
+
+#[derive(Deserialize)]
+struct At {
+    part: Option<usize>,
+    page: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct Preview {
+    name: String,
+    /// From 1.
+    part: usize,
+    parts: usize,
+    text: String,
+}
+
+/// The text the model reads, a part at a time, so a person can see what was
+/// lost on the way from the file.
+async fn preview(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, file)): Path<(String, String)>,
+    Query(at): Query<At>,
+) -> ApiResult<Json<Preview>> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT name, text, status FROM project_files WHERE project_id = ? AND file_id = ?",
+    )
+    .bind(&id)
+    .bind(&file)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let Some((name, text, status)) = row else {
+        return Err(no_file());
+    };
+    if status != "ready" {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "not_ready",
+            "the file has not been read yet",
+        ));
+    }
+    let mut parts = parts(&text);
+    let index = match (at.page, at.part) {
+        (Some(page), _) => parts
+            .iter()
+            .position(|p| p.lines().any(|l| page_marker(l) == Some(page)))
+            .ok_or_else(|| ApiError::coded(StatusCode::NOT_FOUND, "not_found", "no such page"))?,
+        (None, Some(part)) => part.saturating_sub(1).min(parts.len() - 1),
+        (None, None) => 0,
+    };
+    Ok(Json(Preview {
+        name,
+        part: index + 1,
+        parts: parts.len(),
+        text: parts.swap_remove(index),
+    }))
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    message: String,
+}
+
+pub const MARKDOWN: &str = "text/markdown";
+
+/// A reply kept as a source: the documents it made, or else its text.
+async fn save_answer(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<Answer>,
+) -> ApiResult<(StatusCode, Json<Vec<ProjectFile>>)> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    let Some(files) = &engine.files else {
+        return Err(unavailable());
+    };
+    let found: Option<(String, String)> = sqlx::query_as(
+        "SELECT m.content, c.title FROM messages m JOIN chats c ON c.id = m.chat_id \
+         WHERE m.id = ? AND m.role = 'assistant' AND c.user_id = ?",
+    )
+    .bind(&body.message)
+    .bind(&user)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let Some((content, title)) = found else {
+        return Err(ApiError::coded(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such reply",
+        ));
+    };
+    let made: Vec<String> = sqlx::query_scalar(
+        "SELECT f.id FROM message_images mi JOIN files f ON f.id = mi.file_id \
+         WHERE mi.message_id = ? AND f.kind = 'generated' AND f.media_type NOT LIKE 'image/%' \
+         ORDER BY mi.position",
+    )
+    .bind(&body.message)
+    .fetch_all(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let mut uploads = Vec::new();
+    for file in made {
+        let (name, sha256) = readable_upload(&engine, &user, &file).await?;
+        uploads.push((file, name, sha256));
+    }
+    if uploads.is_empty() {
+        let text = content.trim();
+        if text.is_empty() {
+            return Err(ApiError::coded(
+                StatusCode::BAD_REQUEST,
+                "empty",
+                "the reply has no text to keep",
+            ));
+        }
+        let saved = files
+            .save(&user, "upload", MARKDOWN, text.as_bytes(), Some(&title))
+            .await?;
+        let (name, sha256) = readable_upload(&engine, &user, &saved.id).await?;
+        uploads.push((saved.id, name, sha256));
+    }
+    let added = immediate(&engine, async |conn| {
+        let mut added = Vec::new();
+        for (file, name, sha256) in &uploads {
+            if file_in(conn, &engine, &id, file).await?.is_none() {
+                let name = free_name(conn, &id, name).await?;
+                insert_file(conn, &id, file, &name, sha256).await?;
+            }
+            added.extend(file_in(conn, &engine, &id, file).await?);
+        }
+        Ok(added)
+    })
+    .await?;
+    crate::ingest::poke();
+    Ok((StatusCode::ACCEPTED, Json(added)))
+}
+
+/// `name`, or `name (2)` and on, so a saved answer never shadows a file.
+async fn free_name(
+    conn: &mut sqlx::SqliteConnection,
+    project: &str,
+    name: &str,
+) -> ApiResult<String> {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut candidate = name.to_owned();
+    for n in 2..100 {
+        let taken: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM project_files WHERE project_id = ? AND lower(name) = lower(?)",
+        )
+        .bind(project)
+        .bind(&candidate)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        if taken.is_none() {
+            break;
+        }
+        candidate = if ext.is_empty() {
+            format!("{stem} ({n})")
+        } else {
+            format!("{stem} ({n}).{ext}")
+        };
+    }
+    Ok(candidate)
 }
 
 async fn retry_file(
@@ -722,12 +1312,10 @@ async fn file_in(
     project: &str,
     file: &str,
 ) -> ApiResult<Option<ProjectFile>> {
-    let row: Option<FileRow> = sqlx::query_as(
-        "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, pf.progress, \
-         pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code \
-         FROM project_files pf JOIN files f ON f.id = pf.file_id \
-         WHERE pf.project_id = ? AND pf.file_id = ?",
-    )
+    let row: Option<FileRow> = sqlx::query_as(&format!(
+        "SELECT {FILE_COLUMNS} FROM project_files pf JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? AND pf.file_id = ?"
+    ))
     .bind(project)
     .bind(file)
     .fetch_optional(&mut *conn)
@@ -736,10 +1324,19 @@ async fn file_in(
     let Some(row) = row else {
         return Ok(None);
     };
-    let whole = if row.status == "ready" {
+    let versions: Vec<Version> = sqlx::query_as(
+        "SELECT file_id, name, replaced_at FROM project_file_versions \
+         WHERE project_id = ? AND current = ? ORDER BY replaced_at DESC",
+    )
+    .bind(project)
+    .bind(file)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let whole = if row.status == "ready" && row.enabled != 0 {
         let ready: Vec<(String, i64)> = sqlx::query_as(
             "SELECT file_id, length(text) FROM project_files \
-             WHERE project_id = ? AND status = 'ready' ORDER BY added_at, name",
+             WHERE project_id = ? AND status = 'ready' AND enabled = 1 ORDER BY added_at, name",
         )
         .bind(project)
         .fetch_all(&mut *conn)
@@ -754,7 +1351,7 @@ async fn file_in(
     } else {
         None
     };
-    Ok(Some(project_file(engine, row, whole)))
+    Ok(Some(shown(engine, row, versions, whole)))
 }
 
 async fn touch(conn: &mut sqlx::SqliteConnection, project: &str) -> anyhow::Result<()> {
@@ -775,6 +1372,7 @@ async fn remove_file(
     if !owns(&engine.pool, &user, &id).await? {
         return Err(not_found());
     }
+    let held = held_files(&engine.pool, &id, Some(&file)).await?;
     let done = sqlx::query("DELETE FROM project_files WHERE project_id = ? AND file_id = ?")
         .bind(&id)
         .bind(&file)
@@ -782,14 +1380,11 @@ async fn remove_file(
         .await
         .map_err(anyhow::Error::from)?;
     if done.rows_affected() == 0 {
-        return Err(ApiError::coded(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "no such file in the project",
-        ));
+        return Err(no_file());
     }
     let mut conn = engine.pool.acquire().await.map_err(anyhow::Error::from)?;
     touch(&mut conn, &id).await?;
+    collect(&engine, &held).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -882,6 +1477,8 @@ pub struct Context {
     pub pending: Vec<(String, String, Option<String>)>,
     /// Ready files that were partly OCR'd or had pages with nothing to read.
     pub gaps: Vec<String>,
+    /// What the person said about a file, as `(name, description)`.
+    pub notes: Vec<(String, String)>,
     pub web_search: bool,
     pub strict: bool,
     /// The project's own note.
@@ -924,14 +1521,14 @@ pub async fn context(
     };
     let files: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT file_id, name, length(text) FROM project_files \
-         WHERE project_id = ? AND status = 'ready' ORDER BY added_at, name",
+         WHERE project_id = ? AND status = 'ready' AND enabled = 1 ORDER BY added_at, name",
     )
     .bind(project)
     .fetch_all(pool)
     .await?;
     let gaps: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT name, ocr_pages, empty_pages FROM project_files \
-         WHERE project_id = ? AND status = 'ready' AND (ocr_pages > 0 OR empty_pages > 0) \
+         WHERE project_id = ? AND status = 'ready' AND enabled = 1 AND (ocr_pages > 0 OR empty_pages > 0) \
          ORDER BY added_at, name",
     )
     .bind(project)
@@ -943,7 +1540,15 @@ pub async fn context(
         .collect();
     let pending: Vec<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT name, status, error FROM project_files \
-         WHERE project_id = ? AND status != 'ready' ORDER BY added_at, name",
+         WHERE project_id = ? AND status != 'ready' AND enabled = 1 ORDER BY added_at, name",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    let notes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, description FROM project_files \
+         WHERE project_id = ? AND status = 'ready' AND enabled = 1 AND description != '' \
+         ORDER BY added_at, name",
     )
     .bind(project)
     .fetch_all(pool)
@@ -973,6 +1578,7 @@ pub async fn context(
         searched,
         pending,
         gaps,
+        notes,
         web_search,
         strict,
         memory,
@@ -1076,7 +1682,7 @@ pub async fn cited(
             sqlx::query_scalar(
                 "SELECT p.text FROM project_passages p JOIN project_files pf \
                    ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
-                 WHERE p.rowid = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready'",
+                 WHERE p.rowid = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready' AND pf.enabled = 1",
             )
             .bind(n.parse::<i64>().unwrap_or(-1))
             .bind(project)
@@ -1087,7 +1693,7 @@ pub async fn cited(
             sqlx::query_scalar(
                 "SELECT p.text FROM project_passages p JOIN project_files pf \
                    ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
-                 WHERE p.page = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready' \
+                 WHERE p.page = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready' AND pf.enabled = 1 \
                  ORDER BY p.rowid",
             )
             .bind(n.parse::<i64>().unwrap_or(-1))
@@ -1119,7 +1725,7 @@ pub async fn cited(
 /// Every ready file's text: what a figure said to come from the project must be in.
 pub async fn texts(pool: &SqlitePool, project: &str) -> anyhow::Result<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT text FROM project_files WHERE project_id = ? AND status = 'ready'",
+        "SELECT text FROM project_files WHERE project_id = ? AND status = 'ready' AND enabled = 1",
     )
     .bind(project)
     .fetch_all(pool)
@@ -1133,13 +1739,17 @@ pub async fn read(
     name: &str,
     part: Option<usize>,
     page: Option<i64>,
+    section: Option<&str>,
 ) -> Result<(String, String), String> {
     let (name, text) = file_text(pool, project, name).await?;
+    if let Some(section) = section.map(str::trim).filter(|s| !s.is_empty()) {
+        return read_section(&name, &text, section);
+    }
     let page = match page {
         Some(printed) => {
             let file: Option<String> = sqlx::query_scalar(
                 "SELECT file_id FROM project_files WHERE project_id = ? AND name = ? \
-                 AND status = 'ready' ORDER BY added_at LIMIT 1",
+                 AND status = 'ready' AND enabled = 1 ORDER BY added_at LIMIT 1",
             )
             .bind(project)
             .bind(&name)
@@ -1182,6 +1792,92 @@ pub async fn read(
     ))
 }
 
+/// One section of a file by its heading, from the heading to the next one of
+/// the same or a higher level, cut at [`PART_CHARS`].
+fn read_section(name: &str, text: &str, wanted: &str) -> Result<(String, String), String> {
+    let wanted_lower = wanted.to_lowercase();
+    let lines: Vec<&str> = text.lines().collect();
+    let found = lines.iter().enumerate().find_map(|(i, line)| {
+        heading(line)
+            .filter(|(_, title)| title.to_lowercase().contains(&wanted_lower))
+            .map(|(level, title)| (i, level, title.to_owned()))
+    });
+    let Some((start, level, title)) = found else {
+        return Err(format!(
+            "{name} has no heading \"{wanted}\"; call project_outline for its sections"
+        ));
+    };
+    // The page the section starts on, so the reader can cite it.
+    let mut body: String = lines[..start]
+        .iter()
+        .rev()
+        .find(|line| page_mark(line).is_some())
+        .map(|line| format!("{}\n", line.trim()))
+        .unwrap_or_default();
+    let mut more = None;
+    for (k, line) in lines[start..].iter().enumerate() {
+        if k > 0 && heading(line).is_some_and(|(l, _)| l <= level) {
+            break;
+        }
+        if body.chars().count() + line.chars().count() + 1 > PART_CHARS {
+            more = Some(lines[start + k..].iter().find_map(|l| page_mark(l)));
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    let end = match more {
+        Some(Some(mark)) => format!(
+            "[The section goes on; read page {} of {name} for the rest.]",
+            mark.label.unwrap_or_else(|| mark.number.to_string())
+        ),
+        Some(None) => "[The section goes on past this part.]".to_owned(),
+        None => format!("[End of {title}.]"),
+    };
+    Ok((
+        format!("{name}: {title}"),
+        format!("[{name}, section {title}.]\n{}\n{end}", body.trim_end()),
+    ))
+}
+
+/// The chapters and sections of a file, with the page each starts on.
+pub async fn outline_of(
+    pool: &SqlitePool,
+    project: &str,
+    name: &str,
+) -> Result<(String, String), String> {
+    let (name, text) = file_text(pool, project, name).await?;
+    let headings = outline(&text);
+    if headings.is_empty() {
+        return Err(format!(
+            "{name} marks no chapters or sections; search it or read it by page or part"
+        ));
+    }
+    let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
+    let mut out = format!("[Outline of {name}: {} headings.]\n", headings.len());
+    for h in headings.iter().take(MAX_OUTLINE) {
+        let indent = "  ".repeat(h.level.saturating_sub(top));
+        let at = match (&h.label, h.page, h.slide) {
+            (Some(label), Some(page), _) => format!(" (p. {label}, PDF page {page})"),
+            (None, Some(page), true) => format!(" (slide or sheet {page})"),
+            (None, Some(page), false) => format!(" (page {page})"),
+            _ => String::new(),
+        };
+        let _ = writeln!(out, "{indent}- {}{at}", h.title);
+    }
+    if headings.len() > MAX_OUTLINE {
+        let _ = writeln!(
+            out,
+            "[{} more headings not shown.]",
+            headings.len() - MAX_OUTLINE
+        );
+    }
+    Ok((format!("{name}: outline"), out.trim_end().to_owned()))
+}
+
+/// Enough lines for every section of a long textbook.
+const MAX_OUTLINE: usize = 400;
+
 /// The named file's text, and only that file's. Names are resolved first, so
 /// a project of other long files does not have to be loaded to read one.
 pub async fn file_text(
@@ -1190,7 +1886,7 @@ pub async fn file_text(
     name: &str,
 ) -> Result<(String, String), String> {
     let names: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM project_files WHERE project_id = ? AND status = 'ready' \
+        "SELECT name FROM project_files WHERE project_id = ? AND status = 'ready' AND enabled = 1 \
          ORDER BY added_at, name",
     )
     .bind(project)
@@ -1214,7 +1910,7 @@ pub async fn file_text(
         ));
     };
     let text: Option<String> = sqlx::query_scalar(
-        "SELECT text FROM project_files WHERE project_id = ? AND name = ? AND status = 'ready' \
+        "SELECT text FROM project_files WHERE project_id = ? AND name = ? AND status = 'ready' AND enabled = 1 \
          ORDER BY added_at LIMIT 1",
     )
     .bind(project)
@@ -1286,7 +1982,7 @@ pub async fn search(
              LEFT JOIN project_page_labels l ON l.project_id = project_passages.project_id \
                AND l.file_id = project_passages.file_id AND l.page = project_passages.page \
              WHERE project_passages.rowid = ? AND project_passages.project_id = ? \
-               AND pf.status = 'ready'",
+               AND pf.status = 'ready' AND pf.enabled = 1",
         )
         .bind(hit.rowid)
         .bind(project)
@@ -1397,45 +2093,183 @@ pub(crate) async fn clear_passages(
     Ok(())
 }
 
-/// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, each
-/// within one page, slide or sheet where the text marks them, as `extract.py` does.
+/// How much of a passage's end the next one repeats, so a sentence cut
+/// between them is whole in one of the two.
+const OVERLAP_CHARS: usize = 250;
+/// A page boundary ends a passage once it holds this much; a short page runs on.
+const PAGE_BREAK_CHARS: usize = PASSAGE_CHARS / 2;
+
+/// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, by
+/// section and then by size, each repeating the end of the one before. A
+/// passage starts at a heading, and runs past a page break unless it is
+/// already half full; slides and sheets are never mixed. Each begins with its
+/// section path, `§ Chapter 3 › 3.2 Supply`, which is searched and embedded
+/// with it. The page is where its own text, not the repeat, begins.
 pub(crate) fn passages(text: &str) -> Vec<(String, Option<i64>)> {
-    let mut out = Vec::new();
-    let mut page = None;
-    let mut ocr = false;
-    let mut current = String::new();
-    let mut flush = |current: &mut String, page: Option<i64>| {
-        let passage = current.trim();
-        // A page marker alone, or the OCR tag with nothing under it, is not a passage.
-        if !passage.is_empty() && passage != "(OCR)" {
-            out.push((passage.to_owned(), page));
-        }
-        current.clear();
-    };
+    let mut cut = Cutter::default();
     for line in text.lines() {
         if let Some(mark) = page_mark(line) {
-            flush(&mut current, page);
-            page = Some(mark.number);
-            ocr = mark.ocr;
+            if !mark.page || cut.chars() >= PAGE_BREAK_CHARS {
+                cut.flush(mark.page);
+            }
+            cut.page = Some(mark.number);
+            cut.ocr = mark.ocr;
+            if !cut.lines.is_empty() {
+                cut.lines.push((line.trim().to_owned(), cut.page, true));
+            }
             continue;
         }
+        if let Some((level, title)) = heading(line) {
+            // A chapter heading straight above a section's stays with it.
+            if !cut.only_headings() {
+                cut.flush(false);
+            }
+            cut.path.retain(|(l, _)| *l < level);
+            cut.path.push((level, title.to_owned()));
+        }
         for piece in pieces(line) {
-            if !current.is_empty()
-                && current.chars().count() + piece.chars().count() + 1 > PASSAGE_CHARS
-            {
-                flush(&mut current, page);
+            if cut.chars() + piece.chars().count() + 1 > PASSAGE_CHARS {
+                if cut.has_text() {
+                    cut.flush(true);
+                }
+                // The repeat gives way to a line too long for both.
+                if cut.chars() + piece.chars().count() + 1 > PASSAGE_CHARS {
+                    cut.lines.clear();
+                }
             }
-            if current.is_empty() && ocr {
-                current.push_str("(OCR)");
-            }
-            if !current.is_empty() {
-                current.push('\n');
-            }
-            current.push_str(piece);
+            cut.push(piece);
         }
     }
-    flush(&mut current, page);
+    cut.flush(false);
+    cut.out
+}
+
+#[derive(Default)]
+struct Cutter {
+    out: Vec<(String, Option<i64>)>,
+    /// Lines as (text, page, carried over from the passage before or a marker).
+    lines: Vec<(String, Option<i64>, bool)>,
+    path: Vec<(usize, String)>,
+    page: Option<i64>,
+    ocr: bool,
+    /// Whether the first new line of the passage was on an OCR'd page.
+    started_ocr: bool,
+}
+
+impl Cutter {
+    fn chars(&self) -> usize {
+        self.lines
+            .iter()
+            .map(|(l, _, _)| l.chars().count() + 1)
+            .sum()
+    }
+
+    fn only_headings(&self) -> bool {
+        self.lines
+            .iter()
+            .filter(|(_, _, carried)| !carried)
+            .all(|(line, _, _)| heading(line).is_some())
+    }
+
+    fn has_text(&self) -> bool {
+        self.lines.iter().any(|(_, _, carried)| !carried)
+    }
+
+    fn push(&mut self, piece: &str) {
+        if !self.has_text() {
+            self.started_ocr = self.ocr;
+        }
+        self.lines.push((piece.to_owned(), self.page, false));
+    }
+
+    /// Ends the passage. With `overlap`, its last lines start the next one.
+    fn flush(&mut self, overlap: bool) {
+        if !self.has_text() {
+            if !overlap {
+                self.lines.clear();
+            }
+            return;
+        }
+        let page = self
+            .lines
+            .iter()
+            .find(|(_, _, carried)| !carried)
+            .and_then(|(_, page, _)| *page);
+        let mut text = String::new();
+        if self.started_ocr {
+            text.push_str("(OCR)\n");
+        }
+        if !self.path.is_empty() {
+            let path: Vec<&str> = self.path.iter().map(|(_, t)| t.as_str()).collect();
+            let _ = writeln!(text, "§ {}", path.join(" › "));
+        }
+        for (line, _, _) in &self.lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        self.out.push((text.trim_end().to_owned(), page));
+        let lines = std::mem::take(&mut self.lines);
+        if overlap {
+            let mut kept = 0;
+            let mut tail = Vec::new();
+            for (line, page, _) in lines.into_iter().rev() {
+                let n = line.chars().count();
+                if kept + n > OVERLAP_CHARS {
+                    if tail.is_empty() {
+                        let start = n.saturating_sub(OVERLAP_CHARS);
+                        let rest: String = line.chars().skip(start).collect();
+                        let rest = rest.split_once(' ').map_or(rest.as_str(), |(_, r)| r);
+                        tail.push((rest.to_owned(), page, true));
+                    }
+                    break;
+                }
+                kept += n + 1;
+                tail.push((line, page, true));
+            }
+            tail.reverse();
+            self.lines = tail;
+        }
+    }
+}
+
+/// A Markdown heading, as the reader writes chapters, sections and slide titles.
+pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
+    let line = line.trim();
+    let level = line.chars().take_while(|c| *c == '#').count();
+    let title = line[level..].strip_prefix(' ')?.trim();
+    ((1..=6).contains(&level) && !title.is_empty() && title.chars().count() <= 200)
+        .then_some((level, title))
+}
+
+/// A file's headings with the page each starts on, as the reader marked them.
+pub(crate) fn outline(text: &str) -> Vec<Heading> {
+    let mut out = Vec::new();
+    let mut at: Option<(i64, Option<String>, bool)> = None;
+    for line in text.lines() {
+        if let Some(mark) = page_mark(line) {
+            at = Some((mark.number, mark.label, mark.page));
+            continue;
+        }
+        if let Some((level, title)) = heading(line) {
+            out.push(Heading {
+                level,
+                title: title.to_owned(),
+                page: at.as_ref().map(|a| a.0),
+                label: at.as_ref().and_then(|a| a.1.clone()),
+                slide: at.as_ref().is_some_and(|a| !a.2),
+            });
+        }
+    }
     out
+}
+
+pub(crate) struct Heading {
+    pub level: usize,
+    pub title: String,
+    pub page: Option<i64>,
+    pub label: Option<String>,
+    /// On a slide or sheet rather than a page.
+    pub slide: bool,
 }
 
 /// Runs of spaces made one and blank lines at most one, as PDF text is often
@@ -1467,6 +2301,8 @@ pub(crate) fn page_marker(line: &str) -> Option<i64> {
 struct PageMark {
     number: i64,
     ocr: bool,
+    /// A page of a PDF, which a passage may run past, not a slide or sheet.
+    page: bool,
     /// The number printed on the page, as in `[page 55: p. 35]`.
     label: Option<String>,
 }
@@ -1481,9 +2317,11 @@ fn page_mark(line: &str) -> Option<PageMark> {
         return Some(PageMark {
             number,
             ocr: false,
+            page: false,
             label: None,
         });
     }
+    let page = inner.starts_with("page ");
     let rest = inner
         .strip_prefix("page ")
         .or_else(|| inner.strip_prefix("slide "))?;
@@ -1495,6 +2333,7 @@ fn page_mark(line: &str) -> Option<PageMark> {
     Some(PageMark {
         number: number.parse().ok()?,
         ocr: notes.clone().any(|n| n == "ocr"),
+        page,
         label: notes
             .filter_map(|n| n.strip_prefix("p. "))
             .find(|l| !l.is_empty())
@@ -1607,14 +2446,84 @@ mod tests {
     }
 
     #[test]
+    fn passages_follow_sections_and_overlap() {
+        let filler = |page: i64| {
+            (0..30)
+                .map(|i| format!("Line {i} of page {page}, about supply and demand."))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = format!(
+            "[page 1]\n# Chapter 3 Markets\n## 3.1 Demand\n{}\nA definition that starts here\n\
+             [page 2: p. 12]\nand ends on the next page.\n{}\n## 3.2 Supply\nSupply text.",
+            filler(1),
+            filler(2)
+        );
+        let cut = passages(&text);
+        assert!(
+            cut[0].0.starts_with(
+                "§ Chapter 3 Markets › 3.1 Demand\n# Chapter 3 Markets\n## 3.1 Demand"
+            ),
+            "{cut:?}"
+        );
+        let whole = cut
+            .iter()
+            .find(|(p, _)| p.contains("A definition that starts here\n[page 2: p. 12]\nand ends"))
+            .expect("the definition is whole in one passage");
+        assert!(whole.0.starts_with("§ Chapter 3 Markets › 3.1 Demand\n"));
+        let last = cut.last().unwrap();
+        assert_eq!(
+            last,
+            &(
+                "§ Chapter 3 Markets › 3.2 Supply\n## 3.2 Supply\nSupply text.".to_owned(),
+                Some(2)
+            )
+        );
+        // Each cut by size repeats the end of the passage before it.
+        for pair in cut.windows(2).filter(|w| w[1].0.contains("Line ")) {
+            let tail = pair[0].0.lines().last().unwrap();
+            assert!(
+                pair[1].0.contains(tail) || pair[1].0.contains("## "),
+                "{pair:?}"
+            );
+        }
+        assert!(
+            cut.iter()
+                .all(|(p, _)| p.chars().count() <= PASSAGE_CHARS + 60)
+        );
+
+        let headings = outline(&text);
+        let found: Vec<(usize, &str, Option<i64>)> = headings
+            .iter()
+            .map(|h| (h.level, h.title.as_str(), h.page))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (1, "Chapter 3 Markets", Some(1)),
+                (2, "3.1 Demand", Some(1)),
+                (2, "3.2 Supply", Some(2))
+            ]
+        );
+        assert_eq!(headings[2].label.as_deref(), Some("12"));
+
+        let (_, read) = read_section("book.pdf", &text, "3.2").unwrap();
+        assert!(
+            read.contains("[page 2: p. 12]\n## 3.2 Supply\nSupply text."),
+            "{read}"
+        );
+        let (_, read) = read_section("book.pdf", &text, "3.1 demand").unwrap();
+        assert!(read.contains("and ends on the next page.") && !read.contains("Supply text"));
+        assert!(read_section("book.pdf", &text, "9.9").is_err());
+    }
+
+    #[test]
     fn passages_keep_to_a_page_and_a_size() {
+        // A short page runs on into the next.
         let text = "[page 1]\nFirst page.\n\n[page 2]\nSecond page.";
         assert_eq!(
             passages(text),
-            [
-                ("First page.".to_owned(), Some(1)),
-                ("Second page.".to_owned(), Some(2))
-            ]
+            [("First page.\n[page 2]\nSecond page.".to_owned(), Some(1))]
         );
         let long = "word ".repeat(1000);
         let cut = passages(&long);

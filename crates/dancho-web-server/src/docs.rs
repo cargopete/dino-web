@@ -35,9 +35,13 @@ impl DocGen {
         })
     }
 
-    /// Runs the generator on `spec` and returns the file's bytes.
-    pub async fn build(&self, spec: &Value) -> anyhow::Result<Vec<u8>> {
+    /// Runs the generator on `spec` and returns the file's bytes, and a PDF of
+    /// it when `spec` asks for one.
+    pub async fn build(&self, spec: &Value) -> anyhow::Result<Built> {
         let out: PathBuf = std::env::temp_dir().join(format!("dancho-doc-{}", crate::db::new_id()));
+        let mut pdf_out = out.clone().into_os_string();
+        pdf_out.push(".pdf");
+        let pdf_out = PathBuf::from(pdf_out);
         let mut child = tokio::process::Command::new(&self.program)
             .args(&self.args)
             .arg(&out)
@@ -53,21 +57,43 @@ impl DocGen {
         let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
             .await
             .context("the document took too long to build")??;
+        let said = String::from_utf8_lossy(&output.stderr);
         let result = async {
             if !output.status.success() {
-                let said = String::from_utf8_lossy(&output.stderr);
                 let last = said.lines().last().unwrap_or("no message");
                 bail!("the document could not be built: {last}");
             }
             if tokio::fs::metadata(&out).await?.len() > MAX_BYTES {
                 bail!("the document came out larger than expected");
             }
-            Ok(tokio::fs::read(&out).await?)
+            let bytes = tokio::fs::read(&out).await?;
+            let pdf = if spec["pdf"].as_bool() == Some(true) {
+                Some(match tokio::fs::read(&pdf_out).await {
+                    Ok(pdf) if pdf.len() as u64 <= MAX_BYTES => Ok(pdf),
+                    Ok(_) => Err("the PDF came out larger than expected".to_owned()),
+                    Err(_) => Err(said
+                        .lines()
+                        .rev()
+                        .find_map(|line| line.strip_prefix("pdf failed: "))
+                        .unwrap_or("no PDF was written")
+                        .to_owned()),
+                })
+            } else {
+                None
+            };
+            Ok(Built { bytes, pdf })
         }
         .await;
         let _ = tokio::fs::remove_file(&out).await;
+        let _ = tokio::fs::remove_file(&pdf_out).await;
         result
     }
+}
+
+/// A made file, and its PDF when one was asked for, or why there is none.
+pub struct Built {
+    pub bytes: Vec<u8>,
+    pub pdf: Option<Result<Vec<u8>, String>>,
 }
 
 /// Reads the text out of a document with `deploy/extract.py`.
@@ -376,6 +402,7 @@ pub fn extension(media_type: &str) -> &'static str {
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "application/pdf" => "pdf",
+        "text/markdown" => "md",
         _ => "png",
     }
 }

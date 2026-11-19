@@ -1489,6 +1489,7 @@ async fn documents(
                 url: files.url(id),
                 name: crate::docs::filename(&title, &file.media_type),
                 media_type: file.media_type,
+                pdf: None,
             },
             text,
             cut,

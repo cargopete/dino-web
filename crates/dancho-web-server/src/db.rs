@@ -80,11 +80,14 @@ pub async fn delete_ghost_chat(
     chat: &str,
 ) -> Result<Option<Vec<String>>> {
     let files: Vec<String> = sqlx::query_scalar(
-        "DELETE FROM files WHERE user_id = ? AND id IN (SELECT mi.file_id FROM message_images mi \
-         JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ?) RETURNING id",
+        "WITH shown AS (SELECT mi.file_id AS id FROM message_images mi \
+         JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ?) \
+         DELETE FROM files WHERE user_id = ? AND (id IN (SELECT id FROM shown) \
+         OR id IN (SELECT pdf_id FROM made_documents WHERE file_id IN (SELECT id FROM shown))) \
+         RETURNING id",
     )
-    .bind(user)
     .bind(chat)
+    .bind(user)
     .fetch_all(pool)
     .await?;
     Ok(delete_chat(pool, user, chat).await?.then_some(files))
@@ -335,6 +338,9 @@ pub async fn delete_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<bo
     Ok(done.rows_affected() > 0)
 }
 
+/// A file shown under a message: the message, the file, its type, its title and its PDF.
+type FileLink = (String, String, String, Option<String>, Option<String>);
+
 /// `files_base` prefixes image links: the API's public origin, or empty.
 pub async fn messages(pool: &SqlitePool, chat: &str, files_base: &str) -> Result<Vec<Message>> {
     let rows: Vec<MessageRow> = sqlx::query_as(&format!(
@@ -345,16 +351,17 @@ pub async fn messages(pool: &SqlitePool, chat: &str, files_base: &str) -> Result
     .bind(chat)
     .fetch_all(pool)
     .await?;
-    let links: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT mi.message_id, mi.file_id, f.media_type, f.prompt FROM message_images mi \
+    let links: Vec<FileLink> = sqlx::query_as(
+        "SELECT mi.message_id, mi.file_id, f.media_type, f.prompt, d.pdf_id FROM message_images mi \
          JOIN messages m ON m.id = mi.message_id JOIN files f ON f.id = mi.file_id \
+         LEFT JOIN made_documents d ON d.file_id = f.id \
          WHERE m.chat_id = ? ORDER BY mi.position",
     )
     .bind(chat)
     .fetch_all(pool)
     .await?;
     let mut messages: Vec<Message> = rows.into_iter().map(Message::from).collect();
-    for (message, file, media_type, title) in links {
+    for (message, file, media_type, title, pdf) in links {
         let Some(found) = messages.iter_mut().find(|m| m.id == message) else {
             continue;
         };
@@ -367,6 +374,7 @@ pub async fn messages(pool: &SqlitePool, chat: &str, files_base: &str) -> Result
                 id: file,
                 url,
                 media_type,
+                pdf: pdf.map(|pdf| format!("{files_base}/api/files/{pdf}")),
             });
         }
     }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Builds a .docx, .pptx or .xlsx from the outline dancho writes.
+"""Builds a .docx, .pptx or .xlsx from the outline dancho writes, and a PDF of
+a document or deck when asked.
 
 Reads one JSON object on stdin, writes the file to the path in argv[1]. The
 outline is checked here as well as in the server, because it came from a model.
@@ -89,6 +90,52 @@ def docx(spec, out):
     doc.save(out)
 
 
+# Arial Bold's advance widths in ems, rounded up, so a title is wrapped no
+# tighter than PowerPoint or LibreOffice will wrap it.
+NARROW = set("iljtfrI.,:;'!|()-[]")
+WIDE = set("mwжмшщыюфMWЖМШЩЫЮФ")
+
+
+def em(ch):
+    if ch.isspace():
+        return 0.28
+    if ch in NARROW:
+        return 0.33
+    if ch in WIDE:
+        return 0.96 if ch.isupper() else 0.87
+    if ch.isdigit():
+        return 0.56
+    return 0.74 if ch.isupper() else 0.61
+
+
+def wrapped(text, size, width):
+    """How many lines `text` takes at `size` points in a box `width` inches wide."""
+    room = width * 72 / size
+    lines, used = 1, 0.0
+    for word in str(text).split():
+        w = sum(em(c) for c in word)
+        if used and used + 0.28 + w > room:
+            lines, used = lines + 1, 0.0
+        while w > room:
+            lines, w = lines + 1, w - room
+        used += (0.28 if used else 0) + w
+    return lines
+
+
+# A text box's own margins, as python-pptx leaves them, and a line at single spacing.
+INSET_X, INSET_Y, LEADING = 0.1, 0.05, 1.2
+
+
+def fit_title(text, sizes, width):
+    """The largest of `sizes` that holds `text` in two lines, or the smallest,
+    and the box height in inches its lines take at that size."""
+    for size in sizes:
+        lines = wrapped(text, size, width - 2 * INSET_X)
+        if lines <= 2:
+            break
+    return size, lines * size * LEADING / 72 + 2 * INSET_Y
+
+
 def pptx(spec, out):
     from pptx import Presentation
     from pptx.dml.color import RGBColor
@@ -98,9 +145,12 @@ def pptx(spec, out):
     deck.slide_width, deck.slide_height = Inches(13.333), Inches(7.5)
     W, H = deck.slide_width, deck.slide_height
     blank = deck.slide_layouts[6]
+    margin = 0.8
+    wide = W.inches - 2 * margin
 
-    def text(slide, left, top, width, height, lines, size, color=INK, bold=False):
+    def text(slide, left, top, width, height, lines, size, color=INK, bold=False, name="text"):
         box = slide.shapes.add_textbox(left, top, width, height)
+        box.name = name
         frame = box.text_frame
         frame.word_wrap = True
         for i, line in enumerate(lines):
@@ -114,30 +164,40 @@ def pptx(spec, out):
         return frame
 
     def accent(slide, top):
-        bar = slide.shapes.add_shape(1, Inches(0.8), top, Inches(1.2), Emu(60000))
+        bar = slide.shapes.add_shape(1, Inches(margin), Inches(top), Inches(1.2), Emu(60000))
+        bar.name = "accent"
         bar.fill.solid()
         bar.fill.fore_color.rgb = RGBColor(*RUST)
         bar.line.fill.background()
 
+    # A title that wraps pushes the bar and what follows it down, rather than running into them.
     first = deck.slides.add_slide(blank)
-    text(first, Inches(0.8), Inches(2.4), W - Inches(1.6), Inches(1.4), [spec.get("title", "")], 44, bold=True)
-    accent(first, Inches(3.75))
-    if spec.get("subtitle"):
-        text(first, Inches(0.8), Inches(3.95), W - Inches(1.6), Inches(1.2), [spec["subtitle"]], 22, MUTED)
+    title = spec.get("title", "")
+    size, tall = fit_title(title, (44, 40, 36, 32), wide)
+    subtitle = [line for line in str(spec.get("subtitle") or "").splitlines() if line.strip()]
+    # Lines past the first lift the title by half their height, so the block stays centred.
+    top = max(0.8, 2.4 - (tall - 2 * INSET_Y - size * LEADING / 72) / 2)
+    text(first, Inches(margin), Inches(top), Inches(wide), Inches(tall), [title], size, bold=True, name="title")
+    accent(first, top + tall + 0.15)
+    if subtitle:
+        below = top + tall + 0.35
+        text(first, Inches(margin), Inches(below), Inches(wide), Inches(max(1.2, 7.5 - below - 0.5)), subtitle, 22, MUTED)
 
     for item in spec.get("slides", []):
         slide = deck.slides.add_slide(blank)
-        text(slide, Inches(0.8), Inches(0.55), W - Inches(1.6), Inches(1.0), [item.get("title", "")], 32, bold=True)
-        accent(slide, Inches(1.5))
+        size, tall = fit_title(item.get("title", ""), (32, 28, 24), wide)
+        text(slide, Inches(margin), Inches(0.55), Inches(wide), Inches(tall), [item.get("title", "")], size, bold=True, name="title")
+        accent(slide, 0.55 + tall + 0.12)
+        body = 0.55 + tall + 0.45
         image = item.get("image_path")
-        body_width = (W / 2 - Inches(1.0)) if image else (W - Inches(1.6))
+        body_width = (W / 2 - Inches(1.0)) if image else Inches(wide)
         bullets = [f"•  {b}" for b in item.get("bullets", [])]
         if bullets:
-            frame = text(slide, Inches(0.8), Inches(1.9), body_width, H - Inches(2.6), bullets, 20)
+            frame = text(slide, Inches(margin), Inches(body), body_width, H - Inches(body + 0.7), bullets, 20)
             for p in frame.paragraphs:
                 p.space_after = Pt(10)
         if image:
-            pic = slide.shapes.add_picture(image, W / 2 + Inches(0.2), Inches(1.9), height=H - Inches(2.7))
+            pic = slide.shapes.add_picture(image, W / 2 + Inches(0.2), Inches(body), height=H - Inches(body + 0.8))
             if pic.width > W / 2 - Inches(1.0):
                 ratio = (W / 2 - Inches(1.0)) / pic.width
                 pic.width, pic.height = int(pic.width * ratio), int(pic.height * ratio)
@@ -213,6 +273,46 @@ def xlsx(spec, out):
     book.save(out)
 
 
+def to_pdf(out, kind):
+    """Writes a PDF of `out` beside it, as `out`.pdf. A failure is printed, not
+    raised: the file itself is made either way."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        print("pdf failed: LibreOffice is not installed", file=sys.stderr)
+        return
+    with tempfile.TemporaryDirectory(prefix="dancho-pdf-") as work:
+        # LibreOffice picks its import filter by extension, and two conversions
+        # sharing a profile wait on each other's lock.
+        source = os.path.join(work, f"in.{kind}")
+        shutil.copyfile(out, source)
+        command = [
+            soffice,
+            "-env:UserInstallation=file://" + os.path.join(work, "profile"),
+            "--headless",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            work,
+            source,
+        ]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=40, check=False)
+        except subprocess.TimeoutExpired:
+            print("pdf failed: LibreOffice took too long", file=sys.stderr)
+            return
+        made = os.path.join(work, "in.pdf")
+        if not os.path.exists(made):
+            said = (done.stderr or done.stdout).strip().splitlines()
+            print(f"pdf failed: {said[-1] if said else f'exit {done.returncode}'}", file=sys.stderr)
+            return
+        shutil.move(made, out + ".pdf")
+
+
 def main():
     spec = json.load(sys.stdin)
     kind = spec.get("kind")
@@ -224,6 +324,8 @@ def main():
         xlsx(spec, sys.argv[1])
     else:
         sys.exit(f"unknown kind {kind!r}")
+    if spec.get("pdf") and kind in ("docx", "pptx"):
+        to_pdf(sys.argv[1], kind)
 
 
 if __name__ == "__main__":
