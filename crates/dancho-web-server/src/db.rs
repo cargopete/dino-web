@@ -589,6 +589,18 @@ pub async fn last_user_text(pool: &SqlitePool, chat: &str) -> Result<String> {
     .unwrap_or_default())
 }
 
+/// The latest reply in the chat, as its text and sources.
+pub async fn last_reply(pool: &SqlitePool, chat: &str) -> Result<Option<(String, Vec<Source>)>> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT content, sources FROM messages WHERE chat_id = ? AND role = 'assistant' \
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(chat)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(content, sources)| (content, serde_json::from_str(&sources).unwrap_or_default())))
+}
+
 pub async fn set_suggestions(
     pool: &SqlitePool,
     message: &str,
