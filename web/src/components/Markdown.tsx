@@ -4,7 +4,7 @@ import type { Element } from "hast";
 import { type MouseEvent, type ReactNode, memo, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { useI18n } from "@/lib/i18n";
-import { normaliseMath, plugins } from "@/lib/markdown";
+import { normaliseMath, plugins, rehypePositions } from "@/lib/markdown";
 import { STUDY_LANGUAGES, type StudyKind } from "@/lib/study";
 import { SourceViewerContext } from "./SourceViewer";
 import { StudyBlock, StudyContext } from "./Study";
@@ -42,10 +42,13 @@ function Link({ href, title, children }: { href?: string; title?: string; childr
 // A line of a quiz or a card: its paragraphs run on as one line.
 const inlineComponents: Components = { ...components, p: ({ children }) => <>{children}</> };
 
-export const Markdown = memo(function Markdown({ text, streaming = false, inline = false }: { text: string; streaming?: boolean; inline?: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, inline = false, positions = false }: { text: string; streaming?: boolean; inline?: boolean; positions?: boolean }) {
   const { t } = useI18n();
   const prefix = useId().replace(/[^\w-]/g, "");
-  const config = useMemo(() => plugins({ label: t.contents, prefix }), [t.contents, prefix]);
+  const config = useMemo(() => {
+    const base = plugins({ label: t.contents, prefix });
+    return positions ? { ...base, rehypePlugins: [...(base.rehypePlugins ?? []), rehypePositions] } : base;
+  }, [t.contents, prefix, positions]);
   const all = useMemo<Components>(
     () => ({
       ...(inline ? inlineComponents : components),

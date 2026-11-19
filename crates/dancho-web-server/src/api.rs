@@ -377,6 +377,9 @@ struct NewMessage {
     /// The Research switch, in a kept chat only.
     #[serde(default)]
     research: bool,
+    /// The document open beside the chat, which "this" may mean.
+    #[serde(default)]
+    document: Option<String>,
     /// The Socratic switch, kept with the chat; absent leaves it as it is.
     #[serde(default)]
     socratic: Option<bool>,
@@ -564,6 +567,7 @@ async fn send_message(
         sensitive: body.sensitive,
         call: body.call,
         research: body.research && !body.call && !engine.ghost,
+        document: body.document.filter(|_| !engine.ghost),
     };
     let plain = ask.images.is_empty() && ask.documents.is_empty() && ask.texts.is_empty();
     let (ticket, folded) = engine.queue.push(&ask.chat.id, ask.content.clone(), plain);

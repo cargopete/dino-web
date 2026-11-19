@@ -58,6 +58,56 @@ pub fn routes() -> Router<Engine> {
             post(restore_version),
         )
         .route("/api/documents/{id}/revise", post(revise))
+        .route("/api/documents/{id}/project", post(keep_in_project))
+}
+
+/// The newest version kept as a source of the chat's project, with the
+/// sources it cites listed under it.
+async fn keep_in_project(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, Json<Vec<crate::projects::ProjectFile>>)> {
+    let doc = load(&engine, &user, &id).await?;
+    let project: Option<String> =
+        sqlx::query_scalar("SELECT project_id FROM chats WHERE id = ? AND user_id = ?")
+            .bind(&doc.chat_id)
+            .bind(&user)
+            .fetch_optional(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?
+            .flatten();
+    let Some(project) = project else {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "not_in_project",
+            "the chat is not in a project",
+        ));
+    };
+    let text = with_cited_sources(&doc.markdown, &doc.sources);
+    let added = crate::projects::keep_markdown(&engine, &user, &project, &doc.title, &text).await?;
+    Ok((StatusCode::ACCEPTED, Json(added)))
+}
+
+/// Citations are links in the text; listed under it too, a later search of
+/// the kept file still finds where each came from.
+fn with_cited_sources(markdown: &str, sources: &[Source]) -> String {
+    use std::fmt::Write as _;
+
+    let cited: Vec<&Source> = sources
+        .iter()
+        .filter(|s| !s.url.is_empty() && markdown.contains(&format!("]({})", s.url)))
+        .collect();
+    let mut out = markdown.trim_end().to_owned();
+    if !cited.is_empty() {
+        out.push_str("\n\n## Sources\n");
+        for (n, source) in sources.iter().enumerate() {
+            if cited.iter().any(|c| c.url == source.url) {
+                let _ = write!(out, "\n{}. [{}]({})", n + 1, source.title, source.url);
+            }
+        }
+    }
+    out
 }
 
 fn not_found() -> ApiError {
@@ -417,10 +467,113 @@ struct Revise {
     selection: String,
     instruction: String,
     base: i64,
+    /// Look the selection up in the chat's project and cite what supports it.
+    #[serde(default)]
+    cite: bool,
+    #[serde(default)]
+    lang: crate::lang::Lang,
+}
+
+/// Of the project's passages found for a selection, how many go with it.
+const CITE_PASSAGES: usize = 6;
+const CITE_RULE: &str = "Passages from the project's files follow the document, each numbered \
+     after the document's own sources and with its link. Add a citation like [n](link) right \
+     after each claim in the selection that one of them supports, with that passage's number \
+     and link exactly as given. Cite only what a passage says; change the wording only as \
+     much as a citation needs, and leave a claim no passage supports as it is.";
+
+/// The chat's project passages for a selection, numbered after `known`.
+async fn passages_for(
+    engine: &Engine,
+    (user, chat): (&str, &str),
+    selection: &str,
+    known: &[Source],
+    lang: crate::lang::Lang,
+) -> ApiResult<Vec<crate::tools::Passage>> {
+    let project: Option<String> =
+        sqlx::query_scalar("SELECT project_id FROM chats WHERE id = ? AND user_id = ?")
+            .bind(chat)
+            .bind(user)
+            .fetch_optional(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?
+            .flatten();
+    let Some(project) = project else {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "not_in_project",
+            "the chat is not in a project",
+        ));
+    };
+    let ask = crate::retrieve::Ask {
+        queries: vec![selection.chars().take(1_000).collect()],
+        file: None,
+        page: None,
+        page_to: None,
+        section: None,
+    };
+    let found =
+        crate::projects::search(&engine.pool, engine.embeddings.as_deref(), &project, &ask).await?;
+    let mut passages: Vec<crate::tools::Passage> = Vec::new();
+    for hit in found {
+        let passage = engine.project_passage(&project, lang, hit);
+        let seen = known.iter().any(|s| s.url == passage.source.url)
+            || passages.iter().any(|p| p.source.url == passage.source.url);
+        if !seen && passages.len() < CITE_PASSAGES {
+            passages.push(passage);
+        }
+    }
+    Ok(passages)
+}
+
+fn with_passages(ask: String, passages: &[crate::tools::Passage], first: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = ask;
+    out.push_str("\n\n<passages>");
+    for (i, p) in passages.iter().enumerate() {
+        let _ = write!(
+            out,
+            "\n[{}] {} {}\n{}\n",
+            first + i,
+            p.source.title,
+            p.source.url,
+            p.text
+        );
+    }
+    out.push_str("</passages>");
+    out
+}
+
+/// The passages the rewrite cites join the document's sources, numbered in
+/// the order given; the rest are dropped and the numbers in `text` closed up.
+fn cited_passages(
+    text: &str,
+    passages: &[crate::tools::Passage],
+    known: usize,
+) -> (String, Vec<Source>) {
+    let mut text = text.to_owned();
+    let mut added = Vec::new();
+    for (i, p) in passages.iter().enumerate() {
+        let link = format!("]({})", p.source.url);
+        if !text.contains(&link) {
+            continue;
+        }
+        let (was, now) = (known + i + 1, known + added.len() + 1);
+        if was != now {
+            text = text.replace(&format!("[{was}{link}"), &format!("[{now}{link}"));
+        }
+        added.push(Source {
+            read: true,
+            ..p.source.clone()
+        });
+    }
+    (text, added)
 }
 
 /// Rewrites the selected passage as asked and keeps the rest of the document
 /// as it was, character for character.
+#[allow(clippy::too_many_lines)]
 async fn revise(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
@@ -459,6 +612,26 @@ async fn revise(
             "the selection is not in the document any more",
         ));
     };
+    let passages = if body.cite {
+        let found = passages_for(
+            &engine,
+            (&user, &current.chat_id),
+            &body.selection,
+            &current.sources,
+            body.lang,
+        )
+        .await?;
+        if found.is_empty() {
+            return Err(ApiError::coded(
+                StatusCode::NOT_FOUND,
+                "no_passages",
+                "nothing in the project's files was found for the selection",
+            ));
+        }
+        found
+    } else {
+        Vec::new()
+    };
     if !crate::auth::take_message(&engine.accounts, &user, engine.daily_limit).await? {
         return Err(ApiError::coded(
             StatusCode::TOO_MANY_REQUESTS,
@@ -469,31 +642,40 @@ async fn revise(
             ),
         ));
     }
-    let ask = format!(
+    let mut ask = format!(
         "{}\n\nWhat to do with the selection: {instruction}",
         marked(before, &body.selection, after)
     );
+    let mut prompt = REVISE_PROMPT.to_owned();
+    if !passages.is_empty() {
+        ask = with_passages(ask, &passages, current.sources.len() + 1);
+        prompt = format!("{REVISE_PROMPT} {CITE_RULE}");
+    }
     let model = reply_model(&engine, current.message_id.as_deref()).await?;
-    let replacement =
-        match tokio::time::timeout(REVISE_TIMEOUT, complete(&engine, &model, ask.clone())).await {
-            Ok(Ok(text)) => Ok(text),
-            Ok(Err(error)) => match crate::models::backup(&model, engine.offer) {
-                Some(backup) => {
-                    tracing::warn!("revise on {model} failed, trying {backup}: {error}");
-                    complete(&engine, backup, ask).await
-                }
-                None => Err(error),
-            },
-            Err(_) => Err("the model took too long".to_owned()),
-        }
-        .map_err(|error| {
-            tracing::error!(document = %id, "revise failed: {error}");
-            ApiError::coded(
-                StatusCode::BAD_GATEWAY,
-                "model_failed",
-                "the rewrite failed; try again",
-            )
-        })?;
+    let replacement = match tokio::time::timeout(
+        REVISE_TIMEOUT,
+        complete(&engine, &model, &prompt, ask.clone()),
+    )
+    .await
+    {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(error)) => match crate::models::backup(&model, engine.offer) {
+            Some(backup) => {
+                tracing::warn!("revise on {model} failed, trying {backup}: {error}");
+                complete(&engine, backup, &prompt, ask).await
+            }
+            None => Err(error),
+        },
+        Err(_) => Err("the model took too long".to_owned()),
+    }
+    .map_err(|error| {
+        tracing::error!(document = %id, "revise failed: {error}");
+        ApiError::coded(
+            StatusCode::BAD_GATEWAY,
+            "model_failed",
+            "the rewrite failed; try again",
+        )
+    })?;
     let replacement = cleaned(&replacement, &body.selection);
     if replacement.trim().is_empty() {
         return Err(ApiError::coded(
@@ -502,12 +684,236 @@ async fn revise(
             "the rewrite came back empty; try again",
         ));
     }
+    let (replacement, added) = cited_passages(&replacement, &passages, current.sources.len());
     let markdown = format!("{before}{replacement}{after}");
     checked_markdown(&markdown)?;
     let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
+    if !added.is_empty() {
+        let mut sources = current.sources.clone();
+        sources.extend(added);
+        sqlx::query("UPDATE documents SET sources = ? WHERE id = ?")
+            .bind(json_sources(&sources))
+            .bind(&id)
+            .execute(&mut *tx)
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
     add_version(&mut tx, &id, &markdown, "dancho", instruction).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(Json(load(&engine, &user, &id).await?))
+}
+
+/// A document Dancho wrote or changed in a reply, as the browser is told of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Written {
+    pub id: String,
+    pub title: String,
+    pub version: i64,
+    /// How many versions it has, the newest being this one.
+    pub versions: i64,
+    pub chars: usize,
+}
+
+/// The chat's documents, newest first, for the prompt: id, title and length.
+pub(crate) async fn listed(
+    pool: &sqlx::SqlitePool,
+    user: &str,
+    chat: &str,
+) -> anyhow::Result<Vec<(String, String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT d.id, d.title, (SELECT length(markdown) FROM document_versions v \
+         WHERE v.document_id = d.id ORDER BY v.id DESC LIMIT 1) FROM documents d \
+         WHERE d.chat_id = ? AND d.user_id = ? ORDER BY d.updated_at DESC LIMIT 20",
+    )
+    .bind(chat)
+    .bind(user)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The newest text of one of the person's documents in this chat: its title,
+/// markdown and version.
+pub(crate) async fn newest(
+    pool: &sqlx::SqlitePool,
+    (user, chat): (&str, &str),
+    id: &str,
+) -> anyhow::Result<Option<(String, String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT d.title, v.markdown, v.id FROM documents d JOIN document_versions v \
+         ON v.document_id = d.id WHERE d.id = ? AND d.user_id = ? AND d.chat_id = ? \
+         ORDER BY v.id DESC LIMIT 1",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(chat)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Writes a whole document for the model: a new one, or a new version of `id`.
+/// The sources are the reply's so far, which its citations are numbered by.
+pub(crate) async fn write(
+    pool: &sqlx::SqlitePool,
+    (user, chat): (&str, &str),
+    id: Option<&str>,
+    (title, markdown): (&str, &str),
+    sources: &[Source],
+    note: &str,
+) -> Result<Written, String> {
+    if markdown.trim().is_empty() {
+        return Err("the document is empty; give its whole text as markdown".into());
+    }
+    if markdown.chars().count() > MAX_DOCUMENT_CHARS {
+        return Err(format!(
+            "a document is at most {MAX_DOCUMENT_CHARS} characters"
+        ));
+    }
+    let failed = |e: sqlx::Error| e.to_string();
+    let mut tx = pool.begin().await.map_err(failed)?;
+    let id = if let Some(id) = id.map(str::trim).filter(|id| !id.is_empty()) {
+        let found: Option<String> = sqlx::query_scalar(
+            "SELECT title FROM documents WHERE id = ? AND user_id = ? AND chat_id = ?",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(chat)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let Some(kept) = found else {
+            return Err(format!(
+                "no document {id} in this chat; leave out the id to start a new one"
+            ));
+        };
+        let title = if title.trim().is_empty() {
+            kept
+        } else {
+            title_of(title, markdown)
+        };
+        sqlx::query("UPDATE documents SET title = ?, sources = ? WHERE id = ?")
+            .bind(&title)
+            .bind(json_sources(sources))
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        id.to_owned()
+    } else {
+        let id = db::new_id();
+        sqlx::query(
+            "INSERT INTO documents (id, user_id, chat_id, title, sources) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(user)
+        .bind(chat)
+        .bind(title_of(title, markdown))
+        .bind(json_sources(sources))
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        id
+    };
+    add_version(&mut tx, &id, markdown, "dancho", note)
+        .await
+        .map_err(|_| "the document could not be saved".to_owned())?;
+    tx.commit().await.map_err(failed)?;
+    written(pool, &id).await
+}
+
+/// Replaces passages of a document, each found exactly once in its newest
+/// version, so a long document is changed without being written again.
+pub(crate) async fn edit(
+    pool: &sqlx::SqlitePool,
+    (user, chat): (&str, &str),
+    id: &str,
+    edits: &[(String, String)],
+    sources: &[Source],
+    note: &str,
+) -> Result<Written, String> {
+    if edits.is_empty() {
+        return Err("give at least one edit, each with find and replace".into());
+    }
+    let (title, markdown, _) = newest(pool, (user, chat), id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no document {id} in this chat"))?;
+    let markdown = applied(&markdown, edits)?;
+    write(
+        pool,
+        (user, chat),
+        Some(id),
+        (&title, &markdown),
+        sources,
+        note,
+    )
+    .await
+}
+
+fn applied(markdown: &str, edits: &[(String, String)]) -> Result<String, String> {
+    let mut out = markdown.to_owned();
+    for (n, (find, replace)) in edits.iter().enumerate() {
+        let n = n + 1;
+        if find.is_empty() {
+            return Err(format!("edit {n}: find is empty"));
+        }
+        match out.matches(find.as_str()).count() {
+            1 => out = out.replacen(find.as_str(), replace, 1),
+            0 => {
+                return Err(format!(
+                    "edit {n}: the text to find is not in the document as it now stands; \
+                     copy it exactly, or write the document again with write_document"
+                ));
+            }
+            many => {
+                return Err(format!(
+                    "edit {n}: the text to find occurs {many} times; include more of it so \
+                     it is found once"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn json_sources(sources: &[Source]) -> String {
+    serde_json::to_string(sources).unwrap_or_else(|_| "[]".into())
+}
+
+async fn written(pool: &sqlx::SqlitePool, id: &str) -> Result<Written, String> {
+    let (title, version, chars, versions): (String, i64, i64, i64) = sqlx::query_as(
+        "SELECT d.title, v.id, length(v.markdown), \
+         (SELECT count(*) FROM document_versions WHERE document_id = d.id) \
+         FROM documents d JOIN document_versions v \
+         ON v.document_id = d.id WHERE d.id = ? ORDER BY v.id DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(Written {
+        id: id.to_owned(),
+        title,
+        version,
+        versions,
+        chars: usize::try_from(chars).unwrap_or_default(),
+    })
+}
+
+/// Documents written in a reply belong to it once it is stored, so opening
+/// that reply as a document opens the one it wrote.
+pub(crate) async fn belong_to(
+    pool: &sqlx::SqlitePool,
+    ids: &[String],
+    reply: &str,
+) -> anyhow::Result<()> {
+    for id in ids {
+        sqlx::query("UPDATE documents SET message_id = ? WHERE id = ? AND message_id IS NULL")
+            .bind(reply)
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// The text before and after the selection, when it is where the browser says.
@@ -594,10 +1000,15 @@ async fn reply_model(engine: &Engine, message: Option<&str>) -> ApiResult<String
         .unwrap_or_else(|| engine.default_model.clone()))
 }
 
-async fn complete(engine: &Engine, model: &str, ask: String) -> Result<String, String> {
+async fn complete(
+    engine: &Engine,
+    model: &str,
+    prompt: &str,
+    ask: String,
+) -> Result<String, String> {
     let mut session = engine
         .sessions
-        .create(model, REVISE_PROMPT.into(), Vec::new())
+        .create(model, prompt.into(), Vec::new())
         .map_err(|e| e.to_string())?;
     let mut stream = session
         .next(TurnInput::User { content: ask })
@@ -649,6 +1060,62 @@ mod tests {
         );
         assert_eq!(cleaned("<selection>New</selection>", " old "), " New ");
         assert_eq!(cleaned("  New.  ", "Old."), "New.");
+    }
+
+    #[test]
+    fn edits_apply_in_order_and_each_must_be_found_once() {
+        let doc = "# A\n\nOne. Two. Two.";
+        let edit = |f: &str, r: &str| (f.to_owned(), r.to_owned());
+        assert_eq!(
+            applied(doc, &[edit("One.", "Uno."), edit("Uno. Two.", "Both.")]).unwrap(),
+            "# A\n\nBoth. Two."
+        );
+        assert!(
+            applied(doc, &[edit("Two.", "x")])
+                .unwrap_err()
+                .contains("2 times")
+        );
+        assert!(
+            applied(doc, &[edit("Three", "x")])
+                .unwrap_err()
+                .contains("not in")
+        );
+    }
+
+    #[test]
+    fn only_cited_passages_join_the_sources_numbered_without_gaps() {
+        let passage = |url: &str| crate::tools::Passage {
+            source: Source {
+                title: url.into(),
+                url: url.into(),
+                ..Source::default()
+            },
+            text: String::new(),
+            score: 1.0,
+        };
+        let passages = [passage("https://a"), passage("https://b")];
+        let (text, added) = cited_passages("Claim [4](https://b).", &passages, 2);
+        assert_eq!(text, "Claim [3](https://b).");
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].url, "https://b");
+        assert!(added[0].read);
+    }
+
+    #[test]
+    fn a_kept_document_lists_only_the_sources_it_cites() {
+        let source = |url: &str| Source {
+            title: "T".into(),
+            url: url.into(),
+            ..Source::default()
+        };
+        let text = with_cited_sources(
+            "Text [2](https://b).",
+            &[source("https://a"), source("https://b")],
+        );
+        assert_eq!(
+            text,
+            "Text [2](https://b).\n\n## Sources\n\n2. [T](https://b)"
+        );
     }
 
     #[test]
