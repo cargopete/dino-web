@@ -1269,11 +1269,12 @@ impl Engine {
         if let Some(project) = &project {
             text = self.cite_whole(project, &text, &mut sources, lang).await;
         }
-        let (text, suggestions, topic) = self
+        let (mut text, suggestions, topic) = self
             .finish_text(&text, &sources, lang, model, finished, &mut recorder)
             .await;
         if let Some(project) = &project {
-            self.quote_sources(project, &text, &mut sources).await;
+            self.quote_sources(project, &mut text, &mut sources, lang)
+                .await;
         }
         let (text, sources) = reply_text::renumber(&text, &sources);
         let trace = match &ending {
@@ -1463,9 +1464,9 @@ impl Engine {
                 &mut draft.recorder,
             )
             .await;
-        let text = format!("{}{added}", &draft.text[..mark]);
+        let mut text = format!("{}{added}", &draft.text[..mark]);
         if let Some(project) = draft.project.clone() {
-            self.quote_sources(&project, &text, &mut draft.sources)
+            self.quote_sources(&project, &mut text, &mut draft.sources, job.lang)
                 .await;
         }
         let (text, sources) = reply_text::renumber(&text, &draft.sources);
@@ -2838,22 +2839,74 @@ impl Engine {
     }
 
     /// Each cited passage's snippet made the words of it that bear out what
-    /// the reply says where it cites it.
-    async fn quote_sources(&self, project: &str, text: &str, sources: &mut [Source]) {
+    /// the reply says where it cites it. A page citation whose words stand on
+    /// another page of the passage, as one that runs over a page break, is
+    /// moved to that page, in `text` as well.
+    async fn quote_sources(
+        &self,
+        project: &str,
+        text: &mut String,
+        sources: &mut [Source],
+        lang: Lang,
+    ) {
         let claims = crate::quotes::claims(text, sources);
         for (source, claim) in sources.iter_mut().zip(claims) {
             if claim.is_empty() {
                 continue;
             }
-            let passage =
+            let Some(passage) =
                 crate::projects::passage_text(&self.pool, project, self.files_base(), &source.url)
                     .await
                     .ok()
-                    .flatten();
-            if let Some(quote) = passage.and_then(|p| crate::quotes::best(&p, &claim)) {
-                source.snippet = quote;
+                    .flatten()
+            else {
+                continue;
+            };
+            let Some(quote) = crate::quotes::best(&passage, &claim) else {
+                continue;
+            };
+            if let Some((url, title)) = self.repoint(project, source, &passage, &quote, lang).await
+            {
+                *text = text.replace(&format!("]({})", source.url), &format!("]({url})"));
+                source.url = url;
+                source.title = title;
             }
+            source.snippet = quote;
         }
+    }
+
+    /// The link and title of `source` at the page of `passage` that holds
+    /// `quote`, when that is not the page it links.
+    async fn repoint(
+        &self,
+        project: &str,
+        source: &Source,
+        passage: &str,
+        quote: &str,
+        lang: Lang,
+    ) -> Option<(String, String)> {
+        let (file, linked) = crate::projects::cited_page(self.files_base(), project, &source.url)?;
+        let page = crate::quotes::page_of(passage, Some(linked), quote)?;
+        if page == linked {
+            return None;
+        }
+        let url = format!(
+            "{}page={page}",
+            source.url.strip_suffix(&format!("page={linked}"))?
+        );
+        let name = crate::projects::file_name(&self.pool, project, file)
+            .await
+            .ok()??;
+        let label = crate::projects::label_of(&self.pool, project, file, page)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| page.to_string());
+        let mut title = lang.page(&name, Some(&label));
+        if source.title.ends_with(" (OCR)") {
+            title.push_str(" (OCR)");
+        }
+        Some((url, title))
     }
 
     async fn search_project(

@@ -233,15 +233,23 @@ pub fn scored(passage: &str, claim: &str) -> Option<(usize, String)> {
         return None;
     }
     let sentences = sentences(passage);
+    // "Equation 3.30" names one line of a book, whose words may be fewer than
+    // those of a sentence that only shares the topic.
+    let numbered = numbers(claim);
     let hits = |text: &str| {
         let have = stems(text);
-        wanted
+        let words = wanted
             .iter()
             .filter(|w| {
                 have.iter()
                     .any(|h| h.starts_with(w.as_str()) || w.starts_with(h.as_str()))
             })
-            .count()
+            .count();
+        let named = numbers(text)
+            .iter()
+            .filter(|n| numbered.contains(n))
+            .count();
+        words + named * wanted.len()
     };
     let scored: Vec<usize> = sentences.iter().map(|s| hits(s)).collect();
     let mut best: Option<(usize, String)> = None;
@@ -271,11 +279,25 @@ pub fn scored(passage: &str, claim: &str) -> Option<(usize, String)> {
     Some((score, cut(&text)))
 }
 
+/// Numbers with a point inside, as equations, theorems and sections are numbered.
+fn numbers(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .map(|n| n.trim_matches('.'))
+        .filter(|n| n.split('.').count() > 1 && n.split('.').all(|part| !part.is_empty()))
+        .collect()
+}
+
 /// The page of `passage` that `quote` stands on: the last page mark before
 /// it, or the page the passage starts on.
 pub fn page_of(passage: &str, start: Option<i64>, quote: &str) -> Option<i64> {
-    let head: String = quote.chars().take(40).collect();
-    let Some(at) = passage.find(head.as_str()) else {
+    // A quote of two sentences joins their lines with a space, and may be
+    // cut by a page mark between them, so it is looked for by its start.
+    let flat = passage.replace('\n', " ");
+    let found = [40, 20, 10].into_iter().find_map(|n| {
+        let head: String = quote.chars().take(n).collect();
+        flat.find(head.as_str())
+    });
+    let Some(at) = found else {
         return start;
     };
     passage[..at]
@@ -371,6 +393,25 @@ mod tests {
             Some("At sea level, pure water boils at 100 degrees Celsius.")
         );
         assert_eq!(best(passage, "Mitochondria make energy"), None);
+    }
+
+    #[test]
+    fn a_numbered_equation_is_quoted_and_placed_on_its_page() {
+        let passage = "[page 332: p. 324]\nThe ratio is constant.\n(3.30) dy/dx = 1/x\n\
+                       [page 333: p. 325]\nA proof follows.\nThe derivative of the natural logarithm says the logarithm is natural.";
+        let claim = "Equation 3.30 says the derivative of the natural logarithm is 1/x";
+        let quote = best(passage, claim).unwrap();
+        assert!(quote.starts_with("(3.30) dy/dx = 1/x"), "{quote}");
+        assert_eq!(page_of(passage, Some(333), &quote), Some(332));
+        assert_eq!(
+            page_of(
+                passage,
+                Some(333),
+                "The ratio is constant. (3.30) dy/dx = 1/x"
+            ),
+            Some(332),
+            "two sentences on two lines"
+        );
     }
 
     #[test]
