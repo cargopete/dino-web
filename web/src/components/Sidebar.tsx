@@ -28,7 +28,8 @@ type Props = {
   projectsFailed: boolean;
   // The project open, or the one the open chat is in.
   activeProject: string | null;
-  onNewProject: () => void;
+  // A name, or "" to skip and let the first upload or chat name it.
+  onNewProject: (name: string) => void;
   onOpenProject: (id: string) => void;
   onMove: (id: string, project: string | null) => void;
   onPin: (id: string, pinned: boolean) => void;
@@ -79,6 +80,8 @@ export function Sidebar({
   const search = useChatSearch();
   const release = useRelease();
   const field = useRef<HTMLInputElement>(null);
+  const subject = useRef<HTMLInputElement>(null);
+  const [asking, setAsking] = useState(false);
   // A project's chats are listed under it while it is open, unless the projects did not load.
   const loose = pinnedFirst(projectsFailed ? chats : chats.filter((c) => !c.project_id));
   const [over, setOver] = useState<string | null>(null);
@@ -180,14 +183,67 @@ export function Sidebar({
             <p className="kicker">{t.projects}</p>
             <button
               type="button"
-              onClick={onNewProject}
+              onClick={() => (asking ? subject.current?.focus() : setAsking(true))}
               aria-label={t.newProject}
+              aria-expanded={asking}
               title={t.newProject}
               className="-mr-1 grid size-7 place-items-center rounded-[6px] text-muted hover:bg-elev hover:text-ink"
             >
               <IconPlus width={15} height={15} />
             </button>
           </div>
+          {asking && (
+            <form
+              className="mb-2 flex flex-col gap-1.5 px-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = subject.current?.value.trim() ?? "";
+                if (!name) {
+                  subject.current?.focus();
+                  return;
+                }
+                setAsking(false);
+                if (subject.current) subject.current.value = "";
+                onNewProject(name);
+              }}
+            >
+              <label htmlFor="project-subject" className="text-sm text-ink">
+                {t.projectSubject}
+              </label>
+              <input
+                id="project-subject"
+                ref={subject}
+                autoFocus
+                maxLength={80}
+                placeholder={t.projectSubjectHint}
+                enterKeyHint="done"
+                autoComplete="off"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setAsking(false);
+                  }
+                }}
+                className="w-full rounded-[6px] border border-line bg-inset px-2.5 py-1.5 text-base text-ink outline-none placeholder:text-faint focus:border-accent md:text-sm"
+              />
+              <div className="flex items-center gap-2">
+                <button type="submit" className="rounded-[6px] border border-line-hi px-2.5 py-1 text-sm text-ink hover:border-accent hover:text-accent">
+                  {t.createProject}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAsking(false);
+                    if (subject.current) subject.current.value = "";
+                    onNewProject("");
+                  }}
+                  className="label px-1 text-muted hover:text-ink"
+                >
+                  {t.skipProjectName}
+                </button>
+              </div>
+            </form>
+          )}
           {projectsFailed ? (
             <p className="px-2.5 pb-3 text-sm text-rust">{t.projectsFailed}</p>
           ) : (

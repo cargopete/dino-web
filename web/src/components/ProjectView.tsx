@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { DOCUMENT_ACCEPT, isPhoto, isRecording, kindOf, MAX_PROJECT_FILE_BYTES, PHOTO_TYPES, RECORDING_ACCEPT } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
-import { type Dropped, dropped, isZip, nameFor, picked, suggestedName } from "@/lib/dropped";
+import { type Dropped, dropped, isZip, nameFor, picked } from "@/lib/dropped";
+import { isPlaceholderName, nameFromUpload } from "@/lib/projectName";
 import { uploadProjectFile } from "@/lib/upload";
 import type { ChatSummary, GoogleStatus, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
 import { pickDriveFiles } from "@/lib/drive";
@@ -183,10 +184,10 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   // after the request has returned, so the page can be closed. A .zip is
   // unpacked by the server, and a folder's files keep their folder as a tag.
   const add = async (items: Dropped[]) => {
-    // A new subject takes the name of the folder dropped into it, unless one was typed.
-    const suggested = suggestedName(items);
+    // A new subject takes the folder's name, or else the first file's, unless one was typed.
+    const suggested = nameFromUpload(items);
     const untyped = !editingName || nameField.current?.value.trim() === project.name;
-    if (owner && suggested && !project.files.length && project.name === t.newProject && untyped) void rename(suggested);
+    if (owner && suggested && !project.files.length && isPlaceholderName(project.name) && untyped) await rename(suggested);
     const queue = [...items];
     const taken = new Set(project.files.map((f) => f.name.toLowerCase()));
     const track = (change: (b: Batch) => Batch) => setBatch((b) => (b ? change(b) : b));
@@ -262,6 +263,9 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
         const next = await api.projects.editNote(id, pasting.file, pasting.title, pasting.text);
         setOpen(next.id);
       } else {
+        const title = pasting.title.trim();
+        const untyped = !editingName || nameField.current?.value.trim() === project.name;
+        if (owner && untyped && title && !project.files.length && isPlaceholderName(project.name) && !isPlaceholderName(title)) await rename(title);
         await api.projects.addNote(id, pasting.title, pasting.text);
       }
       setPasting(null);

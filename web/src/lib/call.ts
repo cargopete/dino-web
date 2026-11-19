@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Addressed } from "./addressed";
 import { api } from "./api";
+import { fillerForTool } from "./filler";
 import type { Lang } from "./i18n";
 import { scriptLanguage, Sentences } from "./sentences";
 import { recordingType } from "./speech";
@@ -21,20 +22,13 @@ export type Voice = "you" | "dancho" | "thinking" | "idle";
 
 export type CallState = "starting" | "listening" | "hearing" | "thinking" | "speaking" | "failed";
 
+// Spoken only as a long search or a file starts. A pause while the model thinks stays quiet.
 const FILLER: Record<Lang, string> = { bg: "Момент, проверявам.", en: "One moment, let me check." };
-// Said when the model is still thinking this long after the person stopped,
-// though never sooner than this after the question went.
-const WAIT_FILLER: Record<Lang, string> = { bg: "Момент.", en: "One moment." };
-const WAIT_FILLER_MS = 3000;
-const WAIT_FILLER_AFTER_SENT_MS = 1000;
 // Said in the language the person spoke, which is not the call's.
 const WRONG_LANGUAGE: Record<Lang, string> = {
   bg: "Разговорът е на английски. Затвори и избери български, за да говорим на български.",
   en: "This call is in Bulgarian. Hang up and choose English to talk in English.",
 };
-// Every tool but this one is slow enough to leave a silence.
-const QUIET_TOOL = "update_memory";
-
 // Voice activity, from loudness against the room's own noise.
 const TICK_MS = 50;
 const ONSET_MS = 150;
@@ -108,7 +102,6 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     chain: Promise.resolve(),
     fetches: new AbortController(),
     filler: null as Promise<AudioBuffer | null> | null,
-    waitFiller: null as Promise<AudioBuffer | null> | null,
     muted: false,
     closed: false,
     run: 0,
@@ -257,13 +250,13 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     });
   }, [lang, decode, play]);
 
-  const sayFiller = useCallback((turn: number, kind: "tool" | "wait") => {
+  const sayFiller = useCallback((turn: number) => {
     const l = live.current;
-    const filler = kind === "tool" ? l.filler : l.waitFiller;
+    const filler = l.filler;
     if (!filler) return;
     l.chain = l.chain.then(async () => {
       const buffer = await filler;
-      if (buffer) await play(buffer, (kind === "tool" ? FILLER : WAIT_FILLER)[lang], turn);
+      if (buffer) await play(buffer, FILLER[lang], turn);
     });
   }, [lang, play]);
 
@@ -354,7 +347,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     let asked = "";
     const sentences = new Sentences();
     l.said = "";
-    let filled: "tool" | "wait" | undefined;
+    let filled: "tool" | undefined;
     let spoken = false;
     let failed = false;
     let firstText = 0;
@@ -364,14 +357,6 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       spoken = true;
       say(s, turn);
     };
-    const waiting = setTimeout(
-      () => {
-        if (filled || spoken || turn !== l.turn) return;
-        filled = "wait";
-        sayFiller(turn, "wait");
-      },
-      Math.max(WAIT_FILLER_MS - transcribed, WAIT_FILLER_AFTER_SENT_MS),
-    );
     const listen: Listener = {
       restart: () => sentences.restart(),
       event: (ev: StreamEvent) => {
@@ -387,9 +372,9 @@ export function useCall({ lang, send, stop, ctx }: Options) {
             sentences.feed(ev.data.text).forEach(speak);
             break;
           case "tool":
-            if (!filled && !spoken && ev.data.name !== QUIET_TOOL) {
+            if (!filled && !spoken && fillerForTool(ev.data.name)) {
               filled = "tool";
-              sayFiller(turn, "tool");
+              sayFiller(turn);
             }
             break;
           case "done":
@@ -403,7 +388,6 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       },
     };
     await sendRef.current(text, listen);
-    clearTimeout(waiting);
     l.answered = asked;
     if (asked && l.misheard === asked) markMisheard(asked);
     if (turn !== l.turn) return;
@@ -584,7 +568,6 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       return;
     }
     l.filler = api.speak(FILLER[lang], lang, new AbortController().signal).then(decode, () => null);
-    l.waitFiller = api.speak(WAIT_FILLER[lang], lang, new AbortController().signal).then(decode, () => null);
     // Sentences come back from separate requests at slightly different
     // loudness; a gentle compressor evens them out before they are heard.
     const level = audio.createDynamicsCompressor();

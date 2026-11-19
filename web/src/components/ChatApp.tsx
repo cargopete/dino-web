@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { unlockAudio } from "@/lib/call";
 import { useCallOffered } from "@/lib/speech";
 import { useI18n } from "@/lib/i18n";
 import { useModels } from "@/lib/models";
+import { isPlaceholderName, nameFromChat, ownedPlaceholder } from "@/lib/projectName";
 import { useProjects } from "@/lib/projects";
 import { type DocumentWritten, useChats } from "@/lib/useChats";
 import { api } from "@/lib/api";
@@ -50,7 +51,24 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const allModels = useModels();
   const names = Object.fromEntries(allModels.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
   const [socraticNext, setSocraticNext] = useState(false);
+  const projects = useProjects();
+  // A skipped project keeps the placeholder name until its first chat names it.
+  const nameFromFirstChat = (text: string) => {
+    const projectId = c.projectNext;
+    if (c.activeId || !projectId || c.chats.some((chat) => chat.project_id === projectId)) return;
+    const known = projects.projects.find((p) => p.id === projectId);
+    const next = nameFromChat(text);
+    if (!known || known.shared_by || !isPlaceholderName(known.name) || !next) return;
+    void api.projects
+      .get(projectId)
+      .then(async (fresh) => {
+        if (!isPlaceholderName(fresh.name) || fresh.role !== "owner") return;
+        projects.changed(await api.projects.update(projectId, { name: next }));
+      })
+      .catch(() => {});
+  };
   const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = [], research = false) => {
+    nameFromFirstChat(text);
     // A new chat has no row to keep the switch on until its first message makes one.
     const fresh = !c.activeId && socraticNext;
     if (fresh) setSocraticNext(false);
@@ -59,13 +77,13 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const { t, chatTitle } = useI18n();
   // The plan as the person left it; the notice question must come from this tap.
   const startResearch = (plan: string[]) => {
+    const ask = t.researchStartAsk(plan);
+    nameFromFirstChat(ask);
     void notifyWhenDone();
-    void c.send(t.researchStartAsk(plan), { model: models.current?.key, research: true, plan, document: openDoc?.id });
+    void c.send(ask, { model: models.current?.key, research: true, plan, document: openDoc?.id });
   };
   const [drawer, setDrawer] = useState(false);
-  const projects = useProjects();
-  // A project just made, whose page opens with its name ready to type.
-  const [naming, setNaming] = useState<string | null>(null);
+  const creatingProject = useRef(false);
   const [problem, setProblem] = useState<string | null>(null);
   // Set while a call is open; made in the tap that opened it.
   const [call, setCall] = useState<AudioContext | null>(null);
@@ -121,17 +139,28 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             ? projectName
             : t.newChat;
   const openProject = (id: string) => {
-    setNaming(null);
     c.openProject(id);
   };
-  const newProject = async () => {
-    setDrawer(false);
+  const newProject = async (name: string) => {
+    if (creatingProject.current) return;
+    creatingProject.current = true;
     try {
-      const project = await projects.create(t.newProject);
-      setNaming(project.id);
+      const trimmed = name.trim();
+      if (!trimmed) {
+        const existing = ownedPlaceholder(projects.projects);
+        if (existing) {
+          setDrawer(false);
+          c.openProject(existing.id);
+          return;
+        }
+      }
+      const project = await projects.create(trimmed || t.newProject);
+      setDrawer(false);
       c.openProject(project.id);
     } catch (e) {
       setProblem((e as Error).message);
+    } finally {
+      creatingProject.current = false;
     }
   };
   const ModeIcon = c.mode === "sensitive" ? IconLock : IconGhost;
@@ -172,7 +201,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         projects={projects.projects}
         projectsFailed={projects.failed}
         activeProject={activeProject}
-        onNewProject={() => void newProject()}
+        onNewProject={(name) => void newProject(name)}
         onOpenProject={close(openProject)}
         onMove={(id, project) => void c.move(id, project)}
         onPin={(id, pinned) => void c.pin(id, pinned)}
@@ -262,8 +291,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           <ProjectView
             key={c.projectNext}
             id={c.projectNext}
-            naming={naming === c.projectNext}
-            onNamed={() => setNaming(null)}
+            naming={false}
+            onNamed={() => {}}
             chats={c.chats.filter((x) => x.project_id === c.projectNext)}
             onOpenChat={(id) => c.select(id)}
             onRenameChat={c.rename}
@@ -304,7 +333,10 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
       {call && (
         <CallView
           ctx={call}
-          send={(text, listen) => c.send(text, { call: true, listen })}
+          send={(text, listen) => {
+            nameFromFirstChat(text);
+            return c.send(text, { call: true, listen });
+          }}
           stop={c.stop}
           onClose={() => setCall(null)}
         />

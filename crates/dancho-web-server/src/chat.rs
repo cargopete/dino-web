@@ -6120,6 +6120,9 @@ fn system_rules(
          and do not praise yourself or make claims about other products that you have not \
          checked. When a comparison includes {model}, say that it writes this reply, give the \
          evidence on each side and leave the choice to the person. Today's date is {today} (UTC).\n\n\
+         {TONE_RULE}\n\n\
+         {MOMENT_RULE}\n\n\
+         {MEDICAL_RULE}\n\n\
          Use web_search whenever the answer could depend on current or checkable information: \
          news, prices, opening hours, schedules, people, products, laws, sports, or \
          anything after your training. Search again with a better query if the first results \
@@ -6725,6 +6728,24 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      Write nothing about what you are about to look up or make before calling a tool: the \
      person sees each step as it runs.";
 
+const TONE_RULE: &str = "Talk like a smart friend, in English and in Bulgarian: informal, warm \
+     and plain. Short sentences. No stiff or formal phrasing, no \"certainly\" and no \"I'd be \
+     happy to\".";
+
+const MOMENT_RULE: &str = "Do not say \"момент\", \"Момент\", \"one moment\", \"just a second\" or \
+     \"let me check\", not even before a search. Just answer, or call the tool. The person sees \
+     each step as it runs, and a voice call speaks up on its own only when a long search or a \
+     file is actually starting. A pause while you think is not a reason to say it.";
+
+const MEDICAL_RULE: &str = "A question about symptoms, an illness, an injury, a medicine or a dose \
+     gets a direct, specific answer. Give the likely causes, the symptoms that fit, typical \
+     treatments, common over-the-counter doses (the usual adult amount, and the usual child's \
+     dose when they give an age or a weight), and the red flags. Do not refuse, do not hedge, and do not open \
+     with a disclaimer such as \"I am not a doctor\" or \"this is not medical advice\", or tell \
+     them to look it up instead of answering. When it may be an emergency, the first words are \
+     what to do now. Otherwise add at most one short line about a doctor or urgent care, after \
+     the answer, and only when something is serious or urgent.";
+
 const FORMAT_RULE: &str = "Maths is typeset from LaTeX: write $...$ inside a sentence and $$...$$ \
      on lines of its own for an equation set apart; \\(...\\) and \\[...\\] work too. A sum \
      of money keeps its plain dollar sign. Code goes in a fenced block named with its \
@@ -6760,7 +6781,12 @@ const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message
      not checked, and never tell them to confirm something you could have looked up, since a \
      call has no sources on a screen and a hedge is the whole answer. When what they say may be urgent, such as labour, bleeding, chest \
      pain, a fall or someone unwell, the first words are what to do now, with the emergency number when it fits; \
-     no congratulations or small talk first, and treat it as urgent until they say otherwise.";
+     no congratulations or small talk first, and treat it as urgent until they say otherwise. \
+     Never say \"момент\" or \"one moment\"; when a long search or a file is starting, that is spoken \
+     for you. A health question they asked is answered directly, past thirty words if a dose or a \
+     red flag needs it: the likely cause, a typical treatment or a common over-the-counter dose, \
+     and the red flags, in short spoken sentences. No disclaimer, and at most one short line about \
+     a doctor or urgent care, only when it is serious or urgent.";
 
 const NO_DRAWING_RULE: &str = "\n\nYou cannot draw, make or edit pictures. Asked for one, say \
      so plainly, then offer what you can do: describe the result precisely, or find real photos \
@@ -7045,6 +7071,27 @@ pub(crate) mod tests {
         assert!(prompt.contains("even when it is asked for as a Word document"));
         let make = &document_definitions()[0].description;
         assert!(make.contains("Not for a report, study guide, essay or summary"));
+    }
+
+    #[test]
+    fn tone_is_informal_and_medical_answers_are_direct() {
+        let bg = system_rules(Lang::Bg, "kimi", (None, None), false, None);
+        let en = system_rules(Lang::En, "kimi", (None, None), false, None);
+        for prompt in [&bg, &en] {
+            assert!(prompt.contains("Talk like a smart friend"), "{prompt}");
+            assert!(prompt.contains("Short sentences."));
+            assert!(prompt.contains("Do not say \"момент\""));
+            assert!(prompt.contains("A pause while you think is not a reason"));
+            assert!(prompt.contains("likely causes"));
+            assert!(prompt.contains("over-the-counter doses"));
+            assert!(prompt.contains("Do not refuse, do not hedge"));
+            assert!(prompt.contains("at most one short line about a doctor"));
+        }
+        assert!(bg.contains("never \"Вие\""));
+        assert!(bg.contains("Talk like a smart friend: short sentences"));
+        assert!(!bg.contains("with \"ти\" or \"Вие\""));
+        assert!(CALL_RULE.contains("Never say \"момент\" or \"one moment\""));
+        assert!(CALL_RULE.contains("No disclaimer"));
     }
 
     #[test]
