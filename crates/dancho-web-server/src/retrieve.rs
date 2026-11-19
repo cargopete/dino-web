@@ -1025,6 +1025,24 @@ fn terms(query: &str) -> Vec<Term> {
     out
 }
 
+/// Every content word of `text` as the stem search matches it by, uncapped.
+pub(crate) fn stems(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let word = word.to_lowercase();
+        let len = word.chars().count();
+        let number = !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
+        if (len < 3 && !number) || STOPWORDS.contains(&word.as_str()) {
+            continue;
+        }
+        let stem = term_for(&word, len, number).stem;
+        if !out.contains(&stem) {
+            out.push(stem);
+        }
+    }
+    out
+}
+
 fn term_for(word: &str, len: usize, number: bool) -> Term {
     if number {
         return Term {
