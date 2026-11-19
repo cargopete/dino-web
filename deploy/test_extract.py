@@ -365,6 +365,47 @@ def check_look(tmp):
     assert (out / "1.jpg").read_bytes()[:3] == b"\xff\xd8\xff"
 
 
+def check_docx_pictures(tmp):
+    """A Word file's pictures are marked where they stand and drawn by number;
+    an icon is not, and a picture used twice is marked once."""
+    import fitz
+    from docx import Document
+    from docx.shared import Cm
+
+    chart, photo, icon = tmp / "chart.png", tmp / "photo.jpg", tmp / "icon.png"
+    fitz.Pixmap(fitz.csRGB, 400, 300, bytes(400 * 300 * 3), False).save(chart)
+    photo.write_bytes(fitz.Pixmap(fitz.csRGB, 3000, 2000, bytes(3000 * 2000 * 3), False).tobytes("jpg"))
+    fitz.Pixmap(fitz.csRGB, 16, 16, bytes(16 * 16 * 3), False).save(icon)
+    doc = Document()
+    doc.add_paragraph("Rent by month, as charted below.")
+    doc.add_picture(str(icon), width=Cm(0.5))
+    doc.add_picture(str(chart), width=Cm(10))
+    doc.add_paragraph("The same chart again.")
+    doc.add_picture(str(chart), width=Cm(10))
+    table = doc.add_table(rows=1, cols=1)
+    table.cell(0, 0).paragraphs[0].add_run().add_picture(str(photo), width=Cm(6))
+    path = tmp / "pictures.docx"
+    doc.save(path)
+
+    lines = run_extract(path, DOCX).splitlines()
+    assert [line for line in lines if line.startswith("[picture")] == ["[picture 1]", "[picture 2]"], lines
+    assert lines.index("[picture 1]") > lines.index("Rent by month, as charted below."), lines
+    assert "[picture" not in run_extract(path, DOCX, ocr=False)
+
+    out = tmp / "pictures"
+    out.mkdir()
+    proc = subprocess.run(
+        [sys.executable, str(EXTRACT), str(path), DOCX, "render", str(out), "1,2,3"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.split() == [str(out / "1.png"), str(out / "2.jpg")], proc.stdout
+    assert (out / "1.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    drawn = fitz.Pixmap(str(out / "2.jpg"))
+    assert max(drawn.width, drawn.height) == 1568, (drawn.width, drawn.height)
+
+
 def check_legacy(tmp):
     """Word 97 and PowerPoint 97 files, made from the structured ones by LibreOffice."""
     import shutil
@@ -448,6 +489,7 @@ def check():
 
         check_structure(tmp)
         check_look(tmp)
+        check_docx_pictures(tmp)
         check_legacy(tmp)
         check_formats(tmp)
         check_photo(tmp)

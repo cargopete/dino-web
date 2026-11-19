@@ -273,6 +273,9 @@ async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
     if !still_reading(&engine.pool, &job.project, &job.file).await? {
         return Ok(());
     }
+    if job.media_type == crate::docs::DOCX {
+        wanted.extend(marked_pictures(&raw));
+    }
     if !wanted.is_empty() {
         look_at_pages(engine, job, &path, &mut raw, wanted).await;
         if !still_reading(&engine.pool, &job.project, &job.file).await? {
@@ -374,6 +377,33 @@ struct Wanted {
     end: usize,
     page: i64,
     look: Look,
+}
+
+/// A Word file's pictures, which the reader marks `[picture N]` where they
+/// stand, since it has no pages. Each is looked at as a page would be, and
+/// counts as one in the cache and the caps.
+fn marked_pictures(raw: &str) -> Vec<Wanted> {
+    let mut found = Vec::new();
+    let mut end = 0;
+    for line in raw.split_inclusive('\n') {
+        end += line.len();
+        let number = line
+            .trim_end()
+            .strip_prefix("[picture ")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|n| n.parse::<i64>().ok());
+        if let Some(page) = number {
+            found.push(Wanted {
+                end,
+                page,
+                look: Look {
+                    figure: true,
+                    maths: true,
+                },
+            });
+        }
+    }
+    found
 }
 
 /// Pages drawn and looked at together; a deck is turned into pages once per batch.

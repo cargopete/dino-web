@@ -10,8 +10,8 @@ repository = "https://github.com/cargopete/dancho-web"
 
 [workspace.dependencies]
 # The agent is now Dino; the old names are kept here so the code need not change.
-dancho-model = { package = "dino-model", git = "ssh://git@github.com/cargopete/dino.git", rev = "84ba8866bae4d76ba0f3fa0b583b716157abdd10" }
-dancho-protocol = { package = "dino-protocol", git = "ssh://git@github.com/cargopete/dino.git", rev = "84ba8866bae4d76ba0f3fa0b583b716157abdd10" }
+dancho-model = { package = "dino-model", git = "ssh://git@github.com/cargopete/dino.git", rev = "6cd92846ebcaba8d502f6434b29489bdd40ea36c" }
+dancho-protocol = { package = "dino-protocol", git = "ssh://git@github.com/cargopete/dino.git", rev = "6cd92846ebcaba8d502f6434b29489bdd40ea36c" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

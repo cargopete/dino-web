@@ -8,10 +8,12 @@ the background: pages are printed as they are read, a page with no real text
 layer is OCR'd (Bulgarian and English), and a page that still cannot be read
 is marked `[page N: no text]` instead of being dropped. A page worth showing to
 a vision model, for its figures or for maths drawn rather than written, is
-followed by `[look: figure, maths]`, which the server takes off.
+followed by `[look: figure, maths]`, which the server takes off. A Word file has
+no pages, so each picture in it is marked `[picture N]` where it stands.
 
-`extract.py FILE TYPE render DIR 3,7,12` writes those pages (or slides) as
-`DIR/3.png` and so on (a photo as `DIR/1.jpg`), for the server to show to that model.
+`extract.py FILE TYPE render DIR 3,7,12` writes those pages (or slides, or a Word
+file's pictures) as `DIR/3.png` and so on (a photo as `DIR/1.jpg`), for the server
+to show to that model.
 """
 
 import re
@@ -58,6 +60,8 @@ BRACKET_PIECES = frozenset(chr(c) for c in range(0x239B, 0x23B0))
 BIG_OPERATORS = frozenset("∫∑∏∮")
 # The longest side of a page shown to a vision model; larger is only resized away.
 LOOK_PIXELS = 1568
+# A picture in a Word file smaller than 1.5 cm a side is an icon, a bullet or a logo.
+MIN_PICTURE_EMU = 540_000
 _LANGS = None
 
 
@@ -441,8 +445,8 @@ def pdf_pages_pypdf(path):
         emit("page", number, "empty" if sparse(text) else "text", "" if sparse(text) else text)
 
 
-def docx(path, ocr=False):
-    text = docx_text(path)
+def docx(path, ocr=False, pictures=False):
+    text = docx_text(path, pictures)
     if not (ocr and sparse(text)):
         return text
     kind, body = from_images(text, docx_images(path))
@@ -452,17 +456,22 @@ def docx(path, ocr=False):
 
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
+EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
 
 
-def docx_text(path):
+def docx_text(path, pictures=False):
     """Paragraphs and tables in the order they stand, text boxes and the alt
     text of pictures where they are anchored, the page header first and the
-    footer and footnotes at the end."""
+    footer and footnotes at the end. With `pictures`, each picture worth
+    describing is marked `[picture N]` after the block that holds it."""
     from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
     doc = Document(path)
+    numbers = {rid: n for n, rid in enumerate(docx_picture_ids(doc), start=1)} if pictures else {}
     header, footer = docx_running(doc)
     lines = [f"Header: {line}" for line in header]
     for child in doc.element.body.iterchildren():
@@ -470,6 +479,11 @@ def docx_text(path):
             lines.extend(docx_paragraph(Paragraph(child, doc)))
         elif child.tag == f"{W}tbl":
             lines.append(markdown_table(docx_rows(Table(child, doc))))
+        for rid in docx_pictures(doc, child) if numbers else ():
+            # The same picture drawn twice is described once.
+            number = numbers.pop(rid, None)
+            if number is not None:
+                lines.append(f"[picture {number}]")
     lines.extend(f"Footer: {line}" for line in footer)
     notes = docx_footnotes(doc)
     if notes:
@@ -572,6 +586,62 @@ def docx_images(path):
         if "image" in rel.reltype and len(blobs) < MAX_IMAGES:
             blobs.append(rel.target_part.blob)
     return blobs
+
+
+def docx_pictures(doc, element):
+    """The relationship ids of the pictures drawn in `element`, in order,
+    leaving out icons."""
+    found = []
+    for drawing in element.iter(f"{W}drawing"):
+        extent = next(drawing.iter(f"{WP}extent"), None)
+        if extent is None or min(int(extent.get("cx", 0)), int(extent.get("cy", 0))) < MIN_PICTURE_EMU:
+            continue
+        blip = next(drawing.iter(BLIP), None)
+        rid = blip.get(EMBED) if blip is not None else None
+        if rid in doc.part.related_parts and rid not in found:
+            found.append(rid)
+    return found
+
+
+def docx_picture_ids(doc):
+    """The pictures of the body, in the order `[picture N]` numbers them from 1."""
+    ids = []
+    for child in doc.element.body.iterchildren():
+        ids.extend(rid for rid in docx_pictures(doc, child) if rid not in ids)
+    return ids
+
+
+def docx_render(path, out_dir, numbers):
+    """A Word file's pictures as `out_dir/N.png` (a JPEG kept as `N.jpg`). One
+    PyMuPDF cannot draw, as a Windows metafile, is left out."""
+    import os
+
+    import fitz
+    from docx import Document
+
+    doc = Document(path)
+    ids = docx_picture_ids(doc)
+    for number in numbers:
+        if not 1 <= number <= len(ids):
+            continue
+        part = doc.part.related_parts[ids[number - 1]]
+        kind = part.content_type.split("/")[-1]
+        try:
+            picture = fitz.open(stream=part.blob, filetype=kind)
+            page = picture[0]
+        except Exception:  # noqa: BLE001 - PyMuPDF has its own errors for formats it lacks
+            continue
+        zoom = min(1.0, LOOK_PIXELS / max(page.rect.width, page.rect.height, 1))
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        jpeg = kind in ("jpeg", "jpg")
+        target = os.path.join(out_dir, f"{number}.{'jpg' if jpeg else 'png'}")
+        if jpeg:
+            with open(target, "wb") as f:
+                f.write(pix.tobytes("jpg", jpg_quality=85))
+        else:
+            pix.save(target)
+        picture.close()
+        sys.stdout.write(target + "\n")
 
 
 def pptx(path, ocr=False):
@@ -949,7 +1019,7 @@ def image(path):
 
 
 def render(path, media_type, out_dir, pages):
-    """The pages (slides for a deck, the photo itself for an image) as PNGs
+    """The pages (slides for a deck, the pictures of a Word file, the photo itself for an image) as PNGs
     for a vision model, each `out_dir/N.png`, and their paths printed."""
     import os
     import shutil
@@ -957,6 +1027,9 @@ def render(path, media_type, out_dir, pages):
 
     import fitz
 
+    if media_type == DOCX:
+        docx_render(path, out_dir, pages)
+        return
     with tempfile.TemporaryDirectory(prefix="dancho-look-") as tmp:
         source = path
         if media_type in (PPTX, PPT):
@@ -1345,7 +1418,7 @@ def main():
     elif media_type == PDF:
         text = pdf(path, ocr=ocr)
     elif media_type == DOCX:
-        text = docx(path, ocr=ocr)
+        text = docx(path, ocr=ocr, pictures=ocr)
     elif media_type == PPTX:
         text = pptx(path, ocr=ocr)
     elif media_type == XLSX:

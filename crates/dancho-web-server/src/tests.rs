@@ -10859,6 +10859,10 @@ fn looking_extractor() -> crate::docs::Extractor {
   for n in $(echo "$5" | tr ',' ' '); do printf 'PNG %s' "$n" > "$4/$n.png"; echo "$4/$n.png"; done
   exit 0
 fi
+if [ "$2" = application/vnd.openxmlformats-officedocument.wordprocessingml.document ]; then
+  printf 'The lease, with its chart.\n[picture 1]\nThe deposit is one month.\n[picture 2]\n'
+  exit 0
+fi
 printf '[file pages=2]\n[page 1: p. 7]\nThe rent is paid monthly.\n\n[page 2: p. 8]\n[look: figure, maths]\n[figure] Figure 2.1 Rent by month\nThe deposit is shown below.\n'
 "#,
     )
@@ -10912,9 +10916,20 @@ fn looking_app(
     factory: Arc<Factory>,
     vision: Option<crate::vision::Vision>,
 ) -> Router {
+    looking_app_on(pool, factory, vision, crate::models::DEFAULT)
+}
+
+/// As `looking_app`, with `model` answering.
+fn looking_app_on(
+    pool: sqlx::SqlitePool,
+    factory: Arc<Factory>,
+    vision: Option<crate::vision::Vision>,
+    model: &str,
+) -> Router {
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
     let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
     let engine = Engine::new(pool, Tools::new(None), factory)
+        .with_model(model.into())
         .with_files(store)
         .with_extractor(looking_extractor());
     api::router(match vision {
@@ -11005,6 +11020,65 @@ async fn marked_pages_get_their_figures_described_and_maths_written_once() {
 }
 
 #[tokio::test]
+async fn the_pictures_in_a_word_file_are_described_within_the_files_cap() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (vision, asked) = fake_vision().await;
+    let vision = vision.with_limits(crate::vision::Limits {
+        file_pages: 1,
+        ..crate::vision::Limits::default()
+    });
+    let app = looking_app(pool.clone(), scripted(vec![]), Some(vision));
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, upload) = upload_named(&app, "lease.docx", b"PK\x03\x04....word/document.xml").await;
+    assert_eq!(upload["media_type"], crate::docs::DOCX, "{upload}");
+    let file = upload["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    let ready = await_file(&app, &project, &file).await;
+    assert_eq!(ready["status"], "ready", "{ready}");
+
+    let looked = asked.lock().unwrap().clone();
+    assert_eq!(looked.len(), 1, "past the file's cap");
+    assert_eq!(
+        looked[0]["messages"][0]["content"][0]["source"]["data"], "UE5HIDE=",
+        "picture 1 is the one drawn"
+    );
+    let text: String = sqlx::query_scalar("SELECT text FROM project_files WHERE file_id = ?")
+        .bind(&file)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        text.contains(
+            "[picture 1]\n[figure description: Figure 2.1] A bar chart: rent rises from 500 in \
+             May to 520 in June."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("The deposit is one month.\n[picture 2]"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn nothing_is_looked_at_past_the_days_cap() {
     let pool = db::open(&temp_db()).await.unwrap();
     let (vision, asked) = fake_vision().await;
@@ -11024,6 +11098,7 @@ async fn nothing_is_looked_at_past_the_days_cap() {
     assert!(!text.contains("[figure description"), "{text}");
 }
 
+/// `deepseek-v4-pro` cannot see, so the vision model describes the page to it.
 #[tokio::test]
 async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
     let pool = db::open(&temp_db()).await.unwrap();
@@ -11036,7 +11111,7 @@ async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
         ),
         saying("May is 500 and June 520 [1]."),
     ]]);
-    let app = looking_app(pool, factory.clone(), Some(vision));
+    let app = looking_app_on(pool, factory.clone(), Some(vision), "deepseek-v4-pro");
     let (project, file) = project_with_file(&app).await;
     let chat = project_chat(&app, &project).await;
     let (_, _, body) = call(
@@ -11047,6 +11122,10 @@ async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
         Some(json!({ "content": "Explain the chart on page 8" })),
     )
     .await;
+    assert_eq!(
+        factory.models.lock().unwrap().last().unwrap(),
+        "deepseek-v4-pro"
+    );
     assert!(
         factory
             .tools_offered
@@ -11073,12 +11152,77 @@ async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
     assert!(!results[0].output.is_error, "{output}");
     assert!(output.contains("[page 2: p. 8]"), "{output}");
     assert!(output.contains("520 for June"), "{output}");
+    assert!(results[0].output.images.is_empty());
     let events = sse_events(&body);
     let sources = &events.iter().find(|(n, _)| n == "sources").unwrap().1["sources"];
     assert_eq!(sources[0]["title"], "contract.pdf, p. 8", "{sources}");
     assert_eq!(sources[0]["url"], format!("/api/files/{file}#page=2"));
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(prompt.contains("call view_project_page"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_model_that_sees_is_shown_the_page_itself() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (vision, asked) = fake_vision().await;
+    let factory = scripted(vec![vec![
+        calling(
+            "v1",
+            "view_project_page",
+            json!({ "name": "contract.pdf", "page": 8, "question": "What does the chart show?" }),
+        ),
+        saying("May is 500 and June 520 [1]."),
+    ]]);
+    let app = looking_app(pool, factory.clone(), Some(vision));
+    let (project, file) = project_with_file(&app).await;
+    let chat = project_chat(&app, &project).await;
+    let looked_at_ingest = asked.lock().unwrap().len();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Explain the chart on page 8" })),
+    )
+    .await;
+    assert!(
+        crate::models::profile(&factory.models.lock().unwrap()[0])
+            .unwrap()
+            .image_input
+    );
+    assert_eq!(
+        asked.lock().unwrap().len(),
+        looked_at_ingest,
+        "the vision model was asked"
+    );
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("no tool results: {inputs:?}");
+    };
+    let output = &results[0].output;
+    assert!(!output.is_error, "{}", output.content);
+    assert!(
+        output
+            .content
+            .contains("[page 2: p. 8]\n[figure] Figure 2.1"),
+        "{}",
+        output.content
+    );
+    assert!(
+        output.content.contains("The deposit is shown below."),
+        "{}",
+        output.content
+    );
+    assert_eq!(
+        output.images,
+        [dancho_protocol::Image {
+            media_type: "image/png".into(),
+            data: "UE5HIDI=".into(),
+        }]
+    );
+    let events = sse_events(&body);
+    let sources = &events.iter().find(|(n, _)| n == "sources").unwrap().1["sources"];
+    assert_eq!(sources[0]["url"], format!("/api/files/{file}#page=2"));
 }
 
 #[tokio::test]
