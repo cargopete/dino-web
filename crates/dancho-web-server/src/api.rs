@@ -377,6 +377,9 @@ struct NewMessage {
     /// The Socratic switch, kept with the chat; absent leaves it as it is.
     #[serde(default)]
     socratic: Option<bool>,
+    /// The research plan as the person approved it.
+    #[serde(default)]
+    plan: Option<serde_json::Value>,
 }
 
 impl NewMessage {
@@ -562,6 +565,11 @@ async fn send_message(
         call: body.call,
         research: body.research && !body.call && !engine.ghost,
         document: body.document.filter(|_| !engine.ghost),
+        plan: body
+            .plan
+            .as_ref()
+            .map(crate::chat::plan_questions)
+            .filter(|plan| !plan.is_empty()),
     };
     let plain = ask.images.is_empty() && ask.documents.is_empty() && ask.texts.is_empty();
     let (ticket, folded) = engine.queue.push(&ask.chat.id, ask.content.clone(), plain);

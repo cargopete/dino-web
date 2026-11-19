@@ -257,10 +257,29 @@ struct Draft {
     kept: Vec<String>,
     /// Documents beside the chat written or changed in this reply.
     documents: Vec<String>,
+    research: Research,
     recorder: Recorder,
 }
 
+/// A research reply's plan and what it has spent.
+#[derive(Default)]
+struct Research {
+    /// Only the plan is drafted, for the person to change or start.
+    planning: bool,
+    /// The plan, once drafted or as the person approved it.
+    plan: Option<Vec<String>>,
+    /// In USD at list price; gathering stops well short of it, to leave room to write.
+    cap: Option<f64>,
+    /// Spent on other models, such as notes on the pages read.
+    side_usd: f64,
+}
+
 impl Draft {
+    /// What this reply has cost so far, at list price.
+    fn spent(&self) -> f64 {
+        let main = crate::prices::cost(&self.model, self.recorder.usage_so_far()).map_or(0.0, |c| c.usd);
+        main + self.research.side_usd
+    }
     /// Nothing but thinking has reached the browser yet.
     fn untouched(&self) -> bool {
         self.text.is_empty() && !self.recorder.has_tools()
@@ -294,6 +313,16 @@ impl Draft {
             self.timed_out = true;
             self.recorder
                 .note("out of time for searching; told to answer");
+        }
+        if let Some(cap) = self.research.cap
+            && !self.timed_out
+            && self.spent() >= cap * GATHER_SHARE
+        {
+            self.timed_out = true;
+            self.recorder.note(format!(
+                "spent ${:.2} of the ${cap:.2} cap; told to write the report",
+                self.spent()
+            ));
         }
         self.timed_out
     }
@@ -339,6 +368,9 @@ pub struct Ask {
     pub research: bool,
     /// The document open beside the chat when this was sent.
     pub document: Option<String>,
+    /// A research plan the person approved, perhaps changed; without one a
+    /// research reply only drafts the plan.
+    pub plan: Option<Vec<String>>,
 }
 
 /// Continuing a reply that was cut off at the output limit.
@@ -591,7 +623,7 @@ fn prepend_note(input: TurnInput, note: &str) -> TurnInput {
 }
 
 async fn map_section(
-    mut session: Box<dyn ModelSession>,
+    session: Box<dyn ModelSession>,
     task: String,
     section: crate::cover::Section,
 ) -> Result<(String, dancho_protocol::TokenUsage), String> {
@@ -605,6 +637,24 @@ async fn map_section(
         crate::cover::pages_of(&section),
         section.text
     );
+    let (out, usage) = map_section_text(session, ask).await?;
+    Ok((out.chars().take(1_200).collect(), usage))
+}
+
+/// Of a page or file part read in a research reply, what is long enough to
+/// be read into notes rather than given whole.
+const NOTES_FROM: usize = 4_000;
+const NOTES_PROMPT: &str = "You take notes from one source for a research report. Given the \
+     report's sub-questions and the source, write as a terse list the facts, figures, dates, \
+     names, definitions and short exact quotations that bear on any sub-question, keeping \
+     numbers and units exactly as written and, where the text has markers such as [page 12], \
+     the page each comes from. Leave out everything else. If nothing bears on them, write only \
+     \"Nothing relevant.\" Write in the source's language.";
+
+async fn map_section_text(
+    mut session: Box<dyn ModelSession>,
+    ask: String,
+) -> Result<(String, dancho_protocol::TokenUsage), String> {
     let mut stream = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         session.next(TurnInput::User { content: ask }),
@@ -630,7 +680,7 @@ async fn map_section(
     if out.is_empty() {
         return Err("the section note came back empty".into());
     }
-    Ok((out.chars().take(1_200).collect(), usage))
+    Ok((out.chars().take(6_000).collect(), usage))
 }
 
 fn allowance_spent(lang: Lang) -> &'static str {
@@ -1099,6 +1149,7 @@ impl Engine {
             draft,
             ending,
         } = tried;
+        let spent = draft.spent();
         let model = model.as_str();
         let Draft {
             mut text,
@@ -1110,11 +1161,12 @@ impl Engine {
             project,
             asked: said,
             documents,
+            research,
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
         let truncated = matches!(ending, Ending::Truncated);
-        if finished {
+        if finished && !research.planning {
             self.own_up(&mut text, &made, unchecked, lang, &mut recorder)
                 .await;
             if let Some(project) = &project {
@@ -1151,9 +1203,26 @@ impl Engine {
                 db::set_truncated(&self.pool, &reply.id, true).await?;
                 reply.truncated = true;
             }
-            if let (Ending::Finished, Some(session)) = (&ending, session.as_mut()) {
+            // A drafted plan is not history: the research it starts reads it as text.
+            if let (Ending::Finished, Some(session), false) =
+                (&ending, session.as_mut(), research.planning)
+            {
                 self.save_history(session.as_mut(), &chat.id, &reply.id)
                     .await?;
+            }
+            if let Some(cap) = research.cap {
+                let cost = db::ReplyCost {
+                    usd: spent,
+                    cap,
+                    billed: crate::prices::cost(model, &crate::trace::Usage::default())
+                        .is_none_or(|c| c.billed),
+                };
+                db::set_cost(&self.pool, &reply.id, &cost).await?;
+                reply.cost = Some(cost);
+                if !text.trim().is_empty() {
+                    self.report_document(user, (&chat.id, &reply.id), &text, &sources, tx)
+                        .await;
+                }
             }
             self.save_trace(&asked_id, Some(&reply.id), &trace).await?;
             self.retitle(user, chat, content, topic, tx).await?;
@@ -1207,6 +1276,7 @@ impl Engine {
             limits: Limits::REPLY,
             kept: self.kept_pages(&job.chat.id).await,
             documents: Vec::new(),
+            research: Research::default(),
             recorder: Recorder::start(&job.model),
         };
         let memory = self.memory(&job.user).await?;
@@ -1429,6 +1499,7 @@ impl Engine {
             },
             kept: self.kept_pages(&ask.chat.id).await,
             documents: Vec::new(),
+            research: Research::default(),
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -1477,8 +1548,20 @@ impl Engine {
             tools.extend(panel_definitions());
         }
         if ask.research {
-            prompt.push_str(RESEARCH_RULE);
-            tools.push(plan_definition());
+            match &ask.plan {
+                // The plan is drafted alone, so the person can change it before
+                // minutes and dollars go on it.
+                None => {
+                    prompt.push_str(PLANNING_RULE);
+                    tools = vec![plan_definition()];
+                    draft.research.planning = true;
+                }
+                Some(plan) => {
+                    prompt.push_str(&research_rule(plan));
+                    draft.research.plan = Some(plan.clone());
+                    draft.research.cap = Some(RESEARCH_CAP_USD);
+                }
+            }
         }
         let made = if ask.call {
             self.sessions.create_for_call(model, prompt, tools)
@@ -1987,6 +2070,12 @@ impl Engine {
             else {
                 return Ending::Cancelled;
             };
+            if draft.research.planning
+                && let Some(plan) = &draft.research.plan
+            {
+                draft.text = plan_block(plan);
+                return Ending::Finished;
+            }
             input = TurnInput::ToolResults {
                 results,
                 note: self.take_followups(tx, draft).await,
@@ -2113,6 +2202,7 @@ impl Engine {
             .map(|(ran, early)| early.unwrap_or(ran))
             .collect();
         draft.give_back_failed(&charged, &ran, &outcomes);
+        let outcomes = self.take_notes(calls, outcomes, draft).await;
         let out_of_time = draft.out_of_time();
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
@@ -2129,6 +2219,9 @@ impl Engine {
                 other => other,
             };
             let (mut done, extra) = settle(call, outcome, &mut draft.sources, lang);
+            if call.name == PLAN_RESEARCH && !done.output.is_error {
+                draft.research.plan = Some(plan_questions(&call.arguments["questions"]));
+            }
             if let Some(Event::File(file)) = &extra {
                 draft.written += 1;
                 let notes = self.file_notes(call, file, draft, rounds_left).await;
@@ -3111,6 +3204,110 @@ impl Engine {
             .await
             .map_err(|e| e.to_string())?;
         Ok(("The project's note is saved.".into(), lang.remembered()))
+    }
+
+    /// In a research reply, a long page or file part is read by the cheap
+    /// model into notes for the plan, and the reply model reads those: thirty
+    /// whole pages carried through every later round are most of its cost.
+    async fn take_notes(
+        &self,
+        calls: &[ToolCall],
+        outcomes: Vec<(Outcome, std::time::Duration)>,
+        draft: &mut Draft,
+    ) -> Vec<(Outcome, std::time::Duration)> {
+        let Some(plan) = draft.research.plan.clone().filter(|_| draft.research.cap.is_some())
+        else {
+            return outcomes;
+        };
+        let cheap = self.map_model(&draft.model);
+        let plan = plan.join("\n");
+        let noted = join_all(calls.iter().zip(outcomes).map(|(call, (outcome, took))| {
+            let (plan, cheap) = (&plan, &cheap);
+            async move {
+                let source = match &outcome {
+                    Outcome::Tool(tools::Raw::Page(page)) => Some(page.text.as_str()),
+                    Outcome::Read(Ok((_, text))) if call.name == crate::projects::READ => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                };
+                let Some(source) = source.filter(|s| s.chars().count() > NOTES_FROM) else {
+                    return ((outcome, took), None);
+                };
+                let chars = source.chars().count();
+                let session = match self.sessions.create(cheap, NOTES_PROMPT.into(), Vec::new()) {
+                    Ok(session) => session,
+                    Err(_) => return ((outcome, took), None),
+                };
+                let ask = format!("Sub-questions:\n{plan}\n\nSource:\n{source}");
+                let Ok((notes, usage)) = map_section_text(session, ask).await else {
+                    return ((outcome, took), None);
+                };
+                let notes =
+                    format!("[Notes on this source for the plan; it is {chars} characters long.]\n{notes}");
+                let outcome = match outcome {
+                    Outcome::Tool(tools::Raw::Page(mut page)) => {
+                        page.text = notes;
+                        Outcome::Tool(tools::Raw::Page(page))
+                    }
+                    Outcome::Read(Ok((name, _))) => Outcome::Read(Ok((name, notes))),
+                    other => other,
+                };
+                ((outcome, took), Some(usage))
+            }
+        }))
+        .await;
+        let mut out = Vec::with_capacity(noted.len());
+        for (outcome, usage) in noted {
+            if let Some(usage) = usage {
+                if cheap == draft.model {
+                    draft.recorder.usage(&usage);
+                } else {
+                    let usage = crate::trace::Usage {
+                        input_tokens: usage.input_tokens,
+                        cached_input_tokens: usage.cached_input_tokens,
+                        output_tokens: usage.output_tokens,
+                        reasoning_tokens: usage.reasoning_tokens,
+                    };
+                    draft.research.side_usd +=
+                        crate::prices::cost(&cheap, &usage).map_or(0.0, |c| c.usd);
+                }
+            }
+            out.push(outcome);
+        }
+        out
+    }
+
+    /// A research report goes into the document panel as well, to read, edit
+    /// and export there; the browser opens it when told.
+    async fn report_document(
+        &self,
+        user: &str,
+        (chat, reply): (&str, &str),
+        text: &str,
+        sources: &[Source],
+        tx: &mpsc::Sender<Event>,
+    ) {
+        let written =
+            crate::canvas::write(&self.pool, (user, chat), None, ("", text), sources, "").await;
+        match written {
+            Ok(written) => {
+                if let Err(error) =
+                    crate::canvas::belong_to(&self.pool, std::slice::from_ref(&written.id), reply)
+                        .await
+                {
+                    tracing::warn!(chat = %chat, "the report document was not linked: {error}");
+                }
+                let _ = tx
+                    .send(Event::Document {
+                        id: written.id,
+                        title: written.title,
+                        version: written.version,
+                    })
+                    .await;
+            }
+            Err(error) => tracing::warn!(chat = %chat, "the report was not opened as a document: {error}"),
+        }
     }
 
     async fn panel_tool(
@@ -4414,6 +4611,7 @@ fn panel_rule(listed: &[(String, String, i64)], open: Option<&(&str, String, Str
 
 const PLAN_RESEARCH: &str = "plan_research";
 const MAX_PLAN_QUESTIONS: usize = 10;
+const MAX_PLAN_CHARS: usize = 300;
 
 fn plan_definition() -> ToolDefinition {
     ToolDefinition {
@@ -4438,18 +4636,31 @@ fn plan_definition() -> ToolDefinition {
 }
 
 /// The plan as the model reads it back, and as the person sees it.
-fn research_plan(call: &ToolCall) -> Result<(String, String), String> {
-    let questions: Vec<&str> = call.arguments["questions"]
-        .as_array()
+/// A plan's sub-questions, from the model's call or the person's edit.
+pub fn plan_questions(list: &Value) -> Vec<String> {
+    list.as_array()
         .map(|list| {
             list.iter()
                 .filter_map(Value::as_str)
                 .map(str::trim)
                 .filter(|q| !q.is_empty())
+                .map(|q| q.chars().take(MAX_PLAN_CHARS).collect())
                 .take(MAX_PLAN_QUESTIONS)
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The planning reply: the plan as a block the browser shows for editing.
+fn plan_block(plan: &[String]) -> String {
+    format!(
+        "```research-plan\n{}\n```",
+        json!({ "questions": plan })
+    )
+}
+
+fn research_plan(call: &ToolCall) -> Result<(String, String), String> {
+    let questions = plan_questions(&call.arguments["questions"]);
     if questions.is_empty() {
         return Err("give the sub-questions as a list of strings".into());
     }
@@ -4468,10 +4679,32 @@ fn research_plan(call: &ToolCall) -> Result<(String, String), String> {
     ))
 }
 
-const RESEARCH_RULE: &str = "\n\nThis is a research reply: the person switched on Research, \
-     expects a long, thorough and fully cited report, and will wait several minutes for it. \
-     First call plan_research once with four to eight sub-questions that together answer the \
-     request. Then work through each: where there is a project, search its files \
+/// What a research reply may spend, in USD at list price.
+const RESEARCH_CAP_USD: f64 = 3.0;
+/// Of the cap, what looking things up may take; the rest is for writing.
+const GATHER_SHARE: f64 = 0.8;
+
+const PLANNING_RULE: &str = "\n\nThe person switched on Research: they want a long, thorough \
+     and fully cited report and will wait several minutes for it. First the plan, which they \
+     will see and may change before the research starts: call plan_research once with four to \
+     eight sub-questions, in their language, that together answer the request, drawing on the \
+     project's files where there are any. Do not look anything up and write nothing else now.";
+
+fn research_rule(plan: &[String]) -> String {
+    let listed: Vec<String> = plan
+        .iter()
+        .enumerate()
+        .map(|(i, q)| format!("{}. {q}", i + 1))
+        .collect();
+    format!(
+        "\n\nThis is a research reply: the person switched on Research and approved this plan \
+         of sub-questions, perhaps after changing it:\n{}\n{RESEARCH_RULE}",
+        listed.join("\n")
+    )
+}
+
+const RESEARCH_RULE: &str = "The person expects a long, thorough and fully cited report, \
+     and will wait several minutes for it. Work through each sub-question: where there is a project, search its files \
      (search_project, read_project_file, or cover_project_file for a whole book), and search \
      the web and read the best pages, preferring primary, official and recent sources. Read a \
      page before you rely on it. This reply may search the web up to 40 times, read up to 30 \
