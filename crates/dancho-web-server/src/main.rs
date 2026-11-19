@@ -3,6 +3,7 @@ mod alert;
 mod api;
 mod auth;
 mod balance;
+mod canvas;
 mod chat;
 mod config;
 mod cover;

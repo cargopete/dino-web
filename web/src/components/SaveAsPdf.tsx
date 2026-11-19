@@ -3,6 +3,7 @@
 import type { RefObject } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
+import type { Source } from "@/lib/types";
 import { hostOf } from "@/lib/url";
 import { IconDownload } from "./Icons";
 
@@ -33,8 +34,13 @@ function page(article: HTMLElement, turn: Turn, lang: string, sourcesLabel: stri
       return "";
     })
     .join("");
-  const sources = turn.sources.length
-    ? `<h2 class="sources">${escape(sourcesLabel)}</h2><ol>${turn.sources
+  return pageOf(body, turn.sources, lang, sourcesLabel);
+}
+
+/** A printable page of rendered Markdown, its sources listed at the end. */
+export function pageOf(body: string, sources: Source[], lang: string, sourcesLabel: string): string {
+  const listed = sources.length
+    ? `<h2 class="sources">${escape(sourcesLabel)}</h2><ol>${sources
         .map((s) => `<li>${escape(s.title || hostOf(s.url))} <span>${escape(s.url)}</span></li>`)
         .join("")}</ol>`
     : "";
@@ -44,10 +50,10 @@ function page(article: HTMLElement, turn: Turn, lang: string, sourcesLabel: stri
     year: "numeric",
   });
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>dancho</title><style>${STYLE}</style></head>
-<body><header><b>dancho.</b><span>${escape(date)}</span></header><main>${body}${sources}</main></body></html>`;
+<body><header><b>dancho.</b><span>${escape(date)}</span></header><main>${body}${listed}</main></body></html>`;
 }
 
-function print(html: string) {
+export function print(html: string) {
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
   frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
