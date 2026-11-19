@@ -814,8 +814,12 @@ const MAX_COMMENT_CHARS: usize = 2_000;
 #[derive(Deserialize)]
 struct CallTiming {
     transcribed: u32,
+    /// When the server said it had the question.
+    accepted: Option<u32>,
     first_text: Option<u32>,
     first_sound: Option<u32>,
+    /// `tool` or `wait` when the first sound was a filler.
+    filler: Option<String>,
     /// Times the microphone was reopened for silence since the last reply.
     #[serde(default)]
     revived: u32,
@@ -851,6 +855,14 @@ async fn call_timing(
         seconds(timing.first_text),
         seconds(timing.first_sound),
     );
+    match timing.filler.as_deref() {
+        Some("tool") => note.push_str(" (the tool filler)"),
+        Some("wait") => note.push_str(" (the waiting filler)"),
+        _ => {}
+    }
+    if let Some(accepted) = timing.accepted {
+        let _ = write!(note, ", accepted {}", seconds(Some(accepted)));
+    }
     if timing.revived > 0 {
         let _ = write!(note, ", mic revived {}", timing.revived);
     }
