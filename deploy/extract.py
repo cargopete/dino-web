@@ -220,7 +220,7 @@ def running_lines(plain):
     return {
         line
         for line, count in counts.items()
-        if count >= 3 and (("#" in line and len(line) <= 120) or count >= common)
+        if count >= 3 and len(line) <= 80 and ("#" in line or count >= common)
     }
 
 
@@ -242,7 +242,7 @@ def page_text(page, running, headings, sized):
     data = page.get_text("dict", flags=0)
     body_size = common_size(data)
     top, bottom = page.rect.height * 0.1, page.rect.height * 0.9
-    out, placed = [], set()
+    out, placed, dropped = [], set(), []
     for block in data["blocks"]:
         if block.get("type") != 0:
             continue
@@ -262,6 +262,7 @@ def page_text(page, running, headings, sized):
                 continue
             edge = line["bbox"][1] < top or line["bbox"][3] > bottom
             if edge and same_line(text) in running:
+                dropped.append(text)
                 continue
             size = max(span["size"] for span in line["spans"])
             if sized and body_size and len(text) <= 100 and letters(text) >= 3:
@@ -271,6 +272,8 @@ def page_text(page, running, headings, sized):
                     text = f"## {text}"
             out.append(text)
     out.extend(table for i, (_, table) in enumerate(tables) if i not in placed)
+    # A page that is nothing but such a line is a page of its own.
+    out = out or dropped
     return mark_headings("\n".join(out).splitlines(), headings or []).strip()
 
 
