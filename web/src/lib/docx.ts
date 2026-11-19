@@ -46,15 +46,28 @@ export function filename(title: string, extension: string): string {
   return `${stem || "dancho"}.${extension}`;
 }
 
-export function docxFromMarkdown(markdown: string, sources: Source[], sourcesLabel: string): Uint8Array {
+/** A link to the person's own project file, which only opens signed in to dancho. */
+export const ownFile = (url: string) => /^https?:\/\/[^/]+\/api\/(files|projects\/[\w-]+\/files)\//.test(url);
+
+/** "Sources" in the document's own language, whatever the app is set to (#308). */
+export function sourcesHeading(markdown: string): string {
+  const prose = markdown.replace(/```[\s\S]*?```|\$\$[\s\S]*?\$\$|\]\([^)]*\)|https?:\/\/\S+/g, " ");
+  const cyrillic = (prose.match(/\p{Script=Cyrillic}/gu) ?? []).length;
+  const latin = (prose.match(/\p{Script=Latin}/gu) ?? []).length;
+  return cyrillic > latin ? "Източници" : "Sources";
+}
+
+export function docxFromMarkdown(markdown: string, sources: Source[]): Uint8Array {
   const doc: Doc = { links: [], lists: [] };
   let body = report(parseMarkdown(markdown).children, doc);
   if (sources.length) {
-    body += para(run(sourcesLabel), "Heading2");
+    // Kept together, so a short list does not leave its last line alone on a page.
+    body += para(run(sourcesHeading(markdown)), "Heading2", undefined, undefined, true);
     const list = newList(doc, true);
-    for (const s of sources) {
-      body += para(run(`${s.title || s.url} `) + run(s.url, { color: "6E6A61" }), "ListParagraph", { list, level: 0 });
-    }
+    sources.forEach((s, i) => {
+      const where = ownFile(s.url) ? "" : run(` ${s.url}`, { color: "6E6A61" });
+      body += para(run(s.title || s.url) + where, "ListParagraph", { list, level: 0 }, undefined, i < sources.length - 1);
+    });
   }
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="${W}" xmlns:r="${R}" xmlns:m="${M}"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`;
@@ -223,7 +236,7 @@ function inline(node: PhrasingContent, doc: Doc, marks: Marks): string {
       // A numbered citation reads as a small raised number, as it does in the chat.
       const cite = /^\d{1,3}$/.test(label);
       const inner = cite ? run(`[${label}]`, { ...marks, sup: true, color: "8A5A3C" }) : inlines(node.children, doc, false, { ...marks, link: true });
-      if (!/^https?:\/\//i.test(node.url)) return inner;
+      if (!/^https?:\/\//i.test(node.url) || ownFile(node.url)) return inner;
       doc.links.push(node.url);
       return `<w:hyperlink r:id="rLink${doc.links.length}">${inner}</w:hyperlink>`;
     }
@@ -254,9 +267,10 @@ function run(text: string, marks: Marks = {}): string {
   return `<w:r>${props ? `<w:rPr>${props}</w:rPr>` : ""}<w:t xml:space="preserve">${esc(text)}</w:t></w:r>`;
 }
 
-function para(content: string, style?: string, numbered?: { list: number; level: number }, indent?: number): string {
+function para(content: string, style?: string, numbered?: { list: number; level: number }, indent?: number, keepNext?: boolean): string {
   const props = [
     style && `<w:pStyle w:val="${style}"/>`,
+    keepNext && "<w:keepNext/>",
     numbered && `<w:numPr><w:ilvl w:val="${numbered.level}"/><w:numId w:val="${numbered.list}"/></w:numPr>`,
     indent && `<w:ind w:left="${indent + 360}"/>`,
   ]

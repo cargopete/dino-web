@@ -103,6 +103,13 @@ impl Lang {
         }
     }
 
+    pub fn section(self, name: &str, section: &str) -> String {
+        match self {
+            Self::En => format!("{name}, section {section}"),
+            Self::Bg => format!("{name}, раздел {section}"),
+        }
+    }
+
     pub fn read(self, host: &str) -> String {
         match self {
             Self::En => format!("read {host}"),

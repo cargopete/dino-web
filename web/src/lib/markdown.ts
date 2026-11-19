@@ -6,6 +6,7 @@ import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { ownFile, sourcesHeading } from "./docx.ts";
 import type { Source } from "./types.ts";
 
 export { normaliseMath } from "./math.ts";
@@ -105,8 +106,13 @@ function slug(s: string): string {
 }
 
 /** The reply as a .md file, its sources listed at the end as the chat shows them. */
-export function markdownFile(markdown: string, sources: Source[], sourcesLabel: string): string {
+export function markdownFile(markdown: string, sources: Source[]): string {
   if (!sources.length) return `${markdown}\n`;
-  const list = sources.map((s, i) => `${i + 1}. [${(s.title || s.url).replace(/[[\]]/g, "\\$&")}](<${s.url}>)`).join("\n");
-  return `${markdown}\n\n## ${sourcesLabel}\n\n${list}\n`;
+  const list = sources
+    .map((s, i) => {
+      const title = (s.title || s.url).replace(/[[\]]/g, "\\$&");
+      return `${i + 1}. ${ownFile(s.url) ? title : `[${title}](<${s.url}>)`}`;
+    })
+    .join("\n");
+  return `${markdown}\n\n## ${sourcesHeading(markdown)}\n\n${list}\n`;
 }

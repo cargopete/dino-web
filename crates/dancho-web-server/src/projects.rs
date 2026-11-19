@@ -3240,6 +3240,8 @@ pub struct Found {
     pub label: Option<String>,
     /// Which passage of the project it is, for a file with no pages to cite.
     pub number: i64,
+    /// The heading the passage falls under, which names it when there is no page.
+    pub section: Option<String>,
     /// The page was read by OCR, so a citation can say so.
     pub ocr: bool,
     /// The passage, and the start of the next one in its file.
@@ -3291,6 +3293,7 @@ pub async fn search(
             continue;
         };
         let (ocr, mut text) = strip_ocr(text);
+        let section = section_of(&text);
         let number = hit.rowid;
         // Passages are written in order, so the next one has the next rowid.
         let next: Option<(String, Option<i64>)> = sqlx::query_as(
@@ -3318,6 +3321,7 @@ pub async fn search(
             page,
             label,
             number,
+            section,
             ocr,
             text,
             score: hit.score,
@@ -3336,6 +3340,13 @@ struct PassageRow {
     label: Option<String>,
     text: String,
     origin_url: Option<String>,
+}
+
+/// The innermost heading of a passage's `§ A › B` line.
+fn section_of(text: &str) -> Option<String> {
+    let path = text.lines().next()?.strip_prefix("§ ")?;
+    let last = path.rsplit(" › ").next()?.trim();
+    (!last.is_empty()).then(|| last.to_owned())
 }
 
 fn strip_ocr(text: String) -> (bool, String) {
@@ -3806,6 +3817,16 @@ fn pieces(line: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_passage_is_named_by_its_innermost_heading() {
+        assert_eq!(
+            section_of("§ Фотосинтеза › Цикъл на Калвин\nТекст.").as_deref(),
+            Some("Цикъл на Калвин")
+        );
+        assert_eq!(section_of("§ Limits\nA limit.").as_deref(), Some("Limits"));
+        assert_eq!(section_of("No heading.\n§ Later"), None);
+    }
 
     #[test]
     fn parts_cut_at_line_ends() {

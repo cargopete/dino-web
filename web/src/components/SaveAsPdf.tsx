@@ -2,7 +2,7 @@
 
 import { type RefObject, useState } from "react";
 import { api } from "@/lib/api";
-import { docxFromMarkdown, filename, titleOf } from "@/lib/docx";
+import { docxFromMarkdown, filename, ownFile, sourcesHeading, titleOf } from "@/lib/docx";
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
 import type { Source } from "@/lib/types";
@@ -23,12 +23,12 @@ export function SaveAsPdf({ turn, article, ghost, primary }: { turn: Turn; artic
     if (!ghost && markdown && !turn.parts.some((p) => p.kind === "image")) {
       setBusy(true);
       setFailed(false);
-      const done = await savePdf(markdown, turn.sources, t.sources, titleOf(markdown));
+      const done = await savePdf(markdown, turn.sources, titleOf(markdown));
       setBusy(false);
       setFailed(!done);
       return;
     }
-    if (article.current) print(page(article.current, turn, lang, t.sources));
+    if (article.current) print(page(article.current, turn, lang, sourcesHeading(markdown)));
   };
   return (
     <>
@@ -51,9 +51,9 @@ export const PRIMARY =
   "inline-flex items-center gap-1.5 rounded-[6px] border border-accent px-3 py-1 text-sm text-accent transition hover:bg-accent hover:text-bg disabled:opacity-60";
 
 /** Downloads `markdown` as a PDF made on the server; false when the server could not make one. */
-export async function savePdf(markdown: string, sources: Source[], sourcesLabel: string, title: string): Promise<boolean> {
+export async function savePdf(markdown: string, sources: Source[], title: string): Promise<boolean> {
   try {
-    const pdf = await api.pdf(docxFromMarkdown(markdown, sources, sourcesLabel));
+    const pdf = await api.pdf(docxFromMarkdown(markdown, sources));
     download(pdf, filename(title, "pdf"));
     return true;
   } catch {
@@ -78,7 +78,7 @@ function page(article: HTMLElement, turn: Turn, lang: string, sourcesLabel: stri
 export function pageOf(body: string, sources: Source[], lang: string, sourcesLabel: string): string {
   const listed = sources.length
     ? `<h2 class="sources">${escape(sourcesLabel)}</h2><ol>${sources
-        .map((s) => `<li>${escape(s.title || hostOf(s.url))} <span>${escape(s.url)}</span></li>`)
+        .map((s) => `<li>${escape(s.title || hostOf(s.url))}${ownFile(s.url) ? "" : ` <span>${escape(s.url)}</span>`}</li>`)
         .join("")}</ol>`
     : "";
   const date = new Date().toLocaleDateString(lang === "bg" ? "bg-BG" : "en-GB", {

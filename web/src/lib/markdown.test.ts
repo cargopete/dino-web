@@ -89,7 +89,12 @@ test("a long report gets a table of contents linking its headings", () => {
 });
 
 test("the .md file ends with the reply's sources", () => {
-  const md = markdownFile("Answer [1](https://a.example).", [{ title: "A [site]", url: "https://a.example/x y", snippet: "" }], "Sources");
+  const md = markdownFile("Answer [1](https://a.example).", [{ title: "A [site]", url: "https://a.example/x y", snippet: "" }]);
   assert.equal(md, "Answer [1](https://a.example).\n\n## Sources\n\n1. [A \\[site\\]](<https://a.example/x y>)\n");
-  assert.equal(markdownFile("Plain.", [], "Sources"), "Plain.\n");
+  assert.equal(markdownFile("Plain.", []), "Plain.\n");
+});
+
+test("a project file is listed by name, under a heading in the report's language", () => {
+  const own = { title: "notes.md, раздел Цикъл на Калвин", url: "https://api.dancho.online/api/projects/p1/files/f2/text?passage=9", snippet: "" };
+  assert.equal(markdownFile("Фотосинтезата [1].", [own]), "Фотосинтезата [1].\n\n## Източници\n\n1. notes.md, раздел Цикъл на Калвин\n");
 });

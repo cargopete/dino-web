@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { changed, diff, type Piece } from "@/lib/diff";
-import { DOCX_TYPE, docxFromMarkdown, filename } from "@/lib/docx";
+import { DOCX_TYPE, docxFromMarkdown, filename, sourcesHeading } from "@/lib/docx";
 import { useI18n } from "@/lib/i18n";
 import { markdownFile, normaliseMath } from "@/lib/markdown";
 import { locate } from "@/lib/pick";
@@ -216,17 +216,17 @@ export function DocumentPanel({ doc: opened, onClose, project, revision = 0 }: P
 
   const shown = viewing?.markdown ?? text;
   const name = title.trim() || doc.title;
-  const exportWord = () => download(new Blob([docxFromMarkdown(shown, doc.sources, t.sources) as BlobPart], { type: DOCX_TYPE }), filename(name, "docx"));
+  const exportWord = () => download(new Blob([docxFromMarkdown(shown, doc.sources) as BlobPart], { type: DOCX_TYPE }), filename(name, "docx"));
   const exportMarkdown = () =>
-    download(new Blob([markdownFile(shown, doc.sources, t.sources)], { type: "text/markdown;charset=utf-8" }), filename(name, "md"));
+    download(new Blob([markdownFile(shown, doc.sources)], { type: "text/markdown;charset=utf-8" }), filename(name, "md"));
   const exportPdf = async () => {
-    if (await savePdf(shown, doc.sources, t.sources, name)) return;
+    if (await savePdf(shown, doc.sources, name)) return;
     // The preview is what prints, so it is drawn first if the editor was showing.
     setComparing(null);
     setMode("preview");
     requestAnimationFrame(() => {
       const html = preview.current?.querySelector(".md")?.innerHTML;
-      if (html) print(pageOf(html, doc.sources, lang, t.sources));
+      if (html) print(pageOf(html, doc.sources, lang, sourcesHeading(shown)));
     });
   };
 

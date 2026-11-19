@@ -12,7 +12,7 @@ export function SaveAsWord({ turn, primary }: { turn: Turn; primary?: boolean })
   const { t } = useI18n();
   const save = () => {
     const markdown = markdownOf(turn, t);
-    const bytes = docxFromMarkdown(markdown, turn.sources, t.sources);
+    const bytes = docxFromMarkdown(markdown, turn.sources);
     download(new Blob([bytes as BlobPart], { type: DOCX_TYPE }), filename(titleOf(markdown), "docx"));
   };
   return (
@@ -32,7 +32,7 @@ export function SaveAsMarkdown({ turn }: { turn: Turn }) {
   const { t } = useI18n();
   const save = () => {
     const markdown = markdownOf(turn, t);
-    download(new Blob([markdownFile(markdown, turn.sources, t.sources)], { type: "text/markdown;charset=utf-8" }), filename(titleOf(markdown), "md"));
+    download(new Blob([markdownFile(markdown, turn.sources)], { type: "text/markdown;charset=utf-8" }), filename(titleOf(markdown), "md"));
   };
   return (
     <button
