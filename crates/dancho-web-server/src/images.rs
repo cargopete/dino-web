@@ -37,6 +37,9 @@ pub struct FileRef {
     pub url: String,
     pub name: String,
     pub media_type: String,
+    /// The same document as a PDF, for a phone that cannot open the original.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<String>,
 }
 
 pub struct StoredFile {

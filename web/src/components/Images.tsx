@@ -72,10 +72,35 @@ export function Badge({ kind, small }: { kind: FileKind | string; small?: boolea
   );
 }
 
-// A document or deck a reply made: one tap downloads it under its title.
+// A document or deck a reply made: one tap downloads it under its title. With
+// a PDF beside it, that comes first, since a phone may have nothing to open the original.
 export function FileCard({ file }: { file: FileRef }) {
   const { t } = useI18n();
   const kind = kindOf(file.media_type, file.name) ?? "DOCX";
+  if (file.pdf) {
+    const button = "flex flex-1 items-center justify-center gap-2 rounded-[8px] border border-line px-3 py-2 text-sm transition-colors hover:border-line-hi";
+    return (
+      <div className="my-3 flex w-full max-w-sm flex-col gap-3 rounded-[10px] border border-line bg-elev px-3.5 py-3">
+        <span className="flex min-w-0 items-center gap-3">
+          <Badge kind={kind} />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-sm text-ink">{file.name.replace(/\.[^.]+$/, "")}</span>
+            <span className="label text-faint">{kind === "PPTX" ? t.presentation : t.wordDocument}</span>
+          </span>
+        </span>
+        <span className="flex gap-2">
+          <a href={file.pdf} download={file.name.replace(/\.[^.]+$/, ".pdf")} className={`${button} text-ink`}>
+            <IconDownload width={14} height={14} className="shrink-0" />
+            PDF
+          </a>
+          <a href={file.url} download={file.name} className={`${button} text-muted`}>
+            <IconDownload width={14} height={14} className="shrink-0" />
+            {kind} · {t.editable}
+          </a>
+        </span>
+      </div>
+    );
+  }
   return (
     <a
       href={file.url}

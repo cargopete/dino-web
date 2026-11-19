@@ -2100,7 +2100,8 @@ fn fake_docgen() -> (crate::docs::DocGen, std::path::PathBuf) {
     std::fs::write(
         &script,
         format!(
-            "cat >> {seen}; echo >> {seen}; printf 'PK-fake-office-file' > \"$1\"\n",
+            "cat >> {seen}; echo >> {seen}; printf 'PK-fake-office-file' > \"$1\"; \
+             printf 'PDF-fake' > \"$1.pdf\"\n",
             seen = seen.display()
         ),
     )
@@ -2298,6 +2299,177 @@ async fn documents_and_slides() {
         .unwrap()
         .1;
     assert_eq!(refused["ok"], false);
+}
+
+/// The deck chat of 2026-11-18: a name for the title slide, then "expand it".
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_deck_is_changed_in_place_from_its_kept_outline_and_pages() {
+    let (docgen, seen) = fake_docgen();
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let page = "https://www.bis.org/publ/arpdf/ar2025e3.htm";
+    let factory = scripted(vec![
+        vec![
+            searching("s1"),
+            calling(
+                "m1",
+                "make_slides",
+                json!({ "title": "Геоикономика", "subtitle": "Курсова работа", "slides": [
+                    { "title": "Въведение", "bullets": ["a"] },
+                    { "title": "Пари", "bullets": ["b"] }
+                ]}),
+            ),
+            saying("Ready."),
+        ],
+        vec![
+            calling(
+                "e1",
+                "edit_slides",
+                json!({ "subtitle": "Курсова работа\nМария Иванова, фак. № 12345" }),
+            ),
+            saying("Added to the title slide."),
+        ],
+        vec![
+            calling("r1", "read_document", json!({})),
+            calling("f1", "web_fetch", json!({ "url": page })),
+            calling(
+                "c1",
+                "make_slides",
+                json!({ "title": "Геоикономика", "outline": crate::chat::OUTLINE_KEPT }),
+            ),
+            calling(
+                "e2",
+                "edit_slides",
+                json!({
+                    "change": [{ "slide": 2, "notes": "обяснение" }],
+                    "insert": [{ "after": 3, "title": "Токенизация", "bullets": ["c"] }]
+                }),
+            ),
+            saying("Expanded."),
+        ],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(
+        Engine::new(pool.clone(), tools, factory.clone())
+            .with_files(store)
+            .with_docgen(docgen)
+            .with_extractor(fake_extractor()),
+    );
+    let id = new_chat(&app).await;
+    let ask = |content: &'static str| {
+        let (app, id) = (app.clone(), id.clone());
+        async move {
+            let (_, body) = send(
+                &app,
+                "POST",
+                &format!("/api/chats/{id}/messages"),
+                Some(json!({ "content": content })),
+            )
+            .await;
+            sse_events(&body)
+        }
+    };
+    let results = |from: usize| -> Vec<String> {
+        factory.inputs.lock().unwrap()[from..]
+            .iter()
+            .filter_map(|input| match input {
+                TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let specs = || -> Vec<Value> {
+        std::fs::read_to_string(&seen)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+
+    let events = ask("Make me a deck on geoeconomics").await;
+    let file = &events.iter().find(|(n, _)| n == "file").unwrap().1;
+    assert!(
+        file["pdf"].as_str().unwrap().contains("/api/files/"),
+        "{file}"
+    );
+    let made = results(0);
+    assert!(
+        made[1].contains(
+            "The deck has 3 slides: 1 (title slide) \"Геоикономика\", under it \"Курсова работа\"; \
+             2 \"Въведение\"; 3 \"Пари\"."
+        ),
+        "{}",
+        made[1]
+    );
+    // A page read while making it, kept with the deck as a fetch would keep it.
+    sqlx::query("UPDATE made_documents SET sources = ?")
+        .bind(
+            json!([{ "url": page, "title": "BIS", "text": "Tokenisation unifies ledgers." }])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let before = factory.inputs.lock().unwrap().len();
+    ask("add my name and faculty number to the title slide").await;
+    let edited = specs().pop().unwrap();
+    assert_eq!(
+        edited["subtitle"],
+        "Курсова работа\nМария Иванова, фак. № 12345"
+    );
+    assert_eq!(
+        edited["slides"].as_array().unwrap().len(),
+        2,
+        "no new slide"
+    );
+    assert_eq!(edited["pdf"], true);
+    let said = results(before);
+    assert!(
+        said[0].contains("The deck has 3 slides")
+            && said[0].contains("under it \"Курсова работа / Мария Иванова, фак. № 12345\""),
+        "{}",
+        said[0]
+    );
+
+    let before = factory.inputs.lock().unwrap().len();
+    ask("add explanation and expand").await;
+    let said = results(before);
+    assert!(
+        said[0].contains("pages read when it was made")
+            && said[0].contains("Tokenisation unifies ledgers.")
+            && said[0].contains("edit_slides"),
+        "{}",
+        said[0]
+    );
+    assert!(said[1].contains("kept with it"), "{}", said[1]);
+    assert!(
+        said[2].contains("nothing was made") && said[2].contains("edit_slides"),
+        "{}",
+        said[2]
+    );
+    let expanded = specs().pop().unwrap();
+    let titles: Vec<&str> = expanded["slides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Въведение", "Пари", "Токенизация"]);
+    assert_eq!(expanded["slides"][0]["notes"], "обяснение");
+    assert_eq!(expanded["slides"][0]["bullets"], json!(["a"]));
+    assert!(said[3].contains("The deck has 4 slides"), "{}", said[3]);
+
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    let chat: Value = serde_json::from_str(&body).unwrap();
+    let last = &chat["messages"][5]["files"][0];
+    assert_eq!(last["name"], "Геоикономика.pptx");
+    let (status, _, pdf) = call(&app, "GET", last["pdf"].as_str().unwrap(), None, None).await;
+    assert_eq!((status, pdf.as_str()), (StatusCode::OK, "PDF-fake"));
 }
 
 #[tokio::test]
@@ -5097,8 +5269,11 @@ async fn a_refused_file_can_be_sent_again_after_the_time_for_searching() {
     };
     let said = &results[0].output.content;
     assert!(results[0].output.is_error);
+    // Not "in your own words": the file is there to be read or changed in place.
     assert!(
-        said.contains("nothing was made") && said.contains("call again"),
+        said.contains("nothing was made")
+            && said.contains("edit_slides")
+            && said.contains("read_document"),
         "{said}"
     );
     assert!(!said.contains("No more tool calls"), "{said}");
