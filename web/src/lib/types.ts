@@ -258,3 +258,6 @@ export type ChatDocument = {
 };
 
 export type DocumentSummary = { id: string; title: string; message_id: string | null; updated_at: string };
+
+// Private Drive files through a connected Google account, when the server has it set up.
+export type GoogleStatus = { available: boolean; connected: boolean; client_id?: string; picker_key?: string; app_id?: string };
