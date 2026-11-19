@@ -436,10 +436,7 @@ fn with_alerts(engine: Engine, config: &Config) -> Engine {
         tokio::spawn(daily.watch());
     }
     let disks = disk::Watch {
-        disks: vec![
-            ("data", config.files_dir()),
-            ("temp", std::env::temp_dir()),
-        ],
+        disks: vec![("data", config.files_dir()), ("temp", std::env::temp_dir())],
         alerter: config.alert_webhook.clone().map(alert::Alerter::new),
     };
     tokio::spawn(disks.watch());
