@@ -10,7 +10,7 @@ import { locate } from "@/lib/pick";
 import type { ChatDocument } from "@/lib/types";
 import { IconAddSquare, IconClose, IconDownload } from "./Icons";
 import { Markdown } from "./Markdown";
-import { pageOf, print } from "./SaveAsPdf";
+import { pageOf, print, savePdf } from "./SaveAsPdf";
 import { download } from "./SaveAsWord";
 
 const SAVE_AFTER_MS = 1500;
@@ -219,7 +219,8 @@ export function DocumentPanel({ doc: opened, onClose, project, revision = 0 }: P
   const exportWord = () => download(new Blob([docxFromMarkdown(shown, doc.sources, t.sources) as BlobPart], { type: DOCX_TYPE }), filename(name, "docx"));
   const exportMarkdown = () =>
     download(new Blob([markdownFile(shown, doc.sources, t.sources)], { type: "text/markdown;charset=utf-8" }), filename(name, "md"));
-  const exportPdf = () => {
+  const exportPdf = async () => {
+    if (await savePdf(shown, doc.sources, t.sources, name)) return;
     // The preview is what prints, so it is drawn first if the editor was showing.
     setComparing(null);
     setMode("preview");
@@ -299,7 +300,7 @@ export function DocumentPanel({ doc: opened, onClose, project, revision = 0 }: P
         <button type="button" onClick={exportMarkdown} className={exportButton}>
           <IconDownload width={13} height={13} /> Markdown
         </button>
-        <button type="button" onClick={exportPdf} className={exportButton}>
+        <button type="button" onClick={() => void exportPdf()} className={exportButton}>
           <IconDownload width={13} height={13} /> PDF
         </button>
         {project && (

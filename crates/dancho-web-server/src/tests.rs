@@ -2507,6 +2507,51 @@ fn fake_docgen() -> (crate::docs::DocGen, std::path::PathBuf) {
     )
 }
 
+async fn post_raw(app: &Router, uri: &str, bytes: &'static [u8]) -> (StatusCode, String, Vec<u8>) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/octet-stream")
+        .body(Body::from(bytes))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let kind = response
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, kind, body.to_vec())
+}
+
+#[tokio::test]
+async fn a_reply_saved_as_pdf_is_converted_from_its_docx() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let bare = api::router(Engine::new(pool, Tools::new(None), scripted(vec![])));
+    let (status, _, _) = post_raw(&bare, "/api/pdf", b"PK\x03\x04docx").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the browser prints instead");
+
+    let (docgen, seen) = fake_docgen();
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app =
+        api::router(Engine::new(pool, Tools::new(None), scripted(vec![])).with_docgen(docgen));
+    let (status, _, _) = post_raw(&app, "/api/pdf", b"<html>not a docx</html>").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, kind, body) = post_raw(&app, "/api/pdf", b"PK\x03\x04docx").await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(kind, "application/pdf");
+    assert_eq!(body, b"PK-fake-office-file");
+    let spec: Value = serde_json::from_str(std::fs::read_to_string(&seen).unwrap().trim()).unwrap();
+    assert_eq!(spec["kind"], "pdf");
+    let source = spec["source"].as_str().unwrap();
+    assert!(source.ends_with(".docx"), "{spec}");
+    assert!(
+        !std::path::Path::new(source).exists(),
+        "the reply is not left on disk"
+    );
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn documents_and_slides() {

@@ -61,6 +61,12 @@ pub fn router(engine: Engine) -> Router {
                 crate::images::MAX_PROJECT_FILE_BYTES,
             )),
         )
+        .route(
+            "/api/pdf",
+            post(pdf).layer(axum::extract::DefaultBodyLimit::max(
+                crate::docs::MAX_REPLY_DOCX_BYTES,
+            )),
+        )
         .route("/api/uploads/{id}", get(upload_status))
         .route("/api/files/{id}", get(file))
         .route("/api/voice", get(voice))
@@ -1058,6 +1064,36 @@ struct SpeakBody {
 }
 
 /// A piece of a spoken answer, as MP3 passed through while it is made.
+/// A reply or document as PDF, from the .docx the browser builds of it, so maths, tables and
+/// Cyrillic come out as they do in Word rather than as a browser prints them.
+async fn pdf(
+    State(engine): State<Engine>,
+    CurrentUser(_): CurrentUser,
+    body: axum::body::Bytes,
+) -> ApiResult<Response> {
+    let Some(docgen) = &engine.docgen else {
+        return Err(ApiError::coded(
+            StatusCode::NOT_FOUND,
+            "not_available",
+            "PDFs are not set up",
+        ));
+    };
+    if !body.starts_with(b"PK\x03\x04") {
+        return Err(ApiError::bad_request("send a .docx"));
+    }
+    let pdf = docgen.pdf_of_docx(&body).await.map_err(|error| {
+        ApiError::coded(StatusCode::BAD_GATEWAY, "failed", format!("{error:#}"))
+    })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/pdf"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        pdf,
+    )
+        .into_response())
+}
+
 async fn speak(
     State(engine): State<Engine>,
     CurrentUser(_): CurrentUser,

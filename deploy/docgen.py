@@ -273,9 +273,9 @@ def xlsx(spec, out):
     book.save(out)
 
 
-def to_pdf(out, kind):
-    """Writes a PDF of `out` beside it, as `out`.pdf. A failure is printed, not
-    raised: the file itself is made either way."""
+def to_pdf(out, kind, dest=None):
+    """Writes a PDF of `out` to `dest`, by default beside it as `out`.pdf. A
+    failure is printed, not raised: the file itself is made either way."""
     import os
     import shutil
     import subprocess
@@ -310,7 +310,7 @@ def to_pdf(out, kind):
             said = (done.stderr or done.stdout).strip().splitlines()
             print(f"pdf failed: {said[-1] if said else f'exit {done.returncode}'}", file=sys.stderr)
             return
-        shutil.move(made, out + ".pdf")
+        shutil.move(made, dest or out + ".pdf")
 
 
 def main():
@@ -322,6 +322,10 @@ def main():
         pptx(spec, sys.argv[1])
     elif kind == "xlsx":
         xlsx(spec, sys.argv[1])
+    elif kind == "pdf":
+        # A reply the browser already wrote as .docx, maths as OMML, which needs libreoffice-math.
+        to_pdf(spec["source"], "docx", sys.argv[1])
+        return
     else:
         sys.exit(f"unknown kind {kind!r}")
     if spec.get("pdf") and kind in ("docx", "pptx"):

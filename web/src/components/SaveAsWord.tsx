@@ -6,8 +6,9 @@ import { markdownFile } from "@/lib/markdown";
 import { studyAsMarkdown } from "@/lib/study";
 import type { Turn } from "@/lib/thread";
 import { IconDownload } from "./Icons";
+import { PRIMARY } from "./SaveAsPdf";
 
-export function SaveAsWord({ turn }: { turn: Turn }) {
+export function SaveAsWord({ turn, primary }: { turn: Turn; primary?: boolean }) {
   const { t } = useI18n();
   const save = () => {
     const markdown = markdownOf(turn, t);
@@ -19,7 +20,7 @@ export function SaveAsWord({ turn }: { turn: Turn }) {
       type="button"
       onClick={save}
       title={t.saveAsWord}
-      className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink"
+      className={primary ? PRIMARY : "label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink"}
     >
       <IconDownload width={13} height={13} />
       {t.saveAsWord}
