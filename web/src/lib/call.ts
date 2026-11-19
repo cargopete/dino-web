@@ -33,8 +33,18 @@ const WRONG_LANGUAGE: Record<Lang, string> = {
   bg: "Разговорът е на английски. Затвори и избери български, за да говорим на български.",
   en: "This call is in Bulgarian. Hang up and choose English to talk in English.",
 };
-// Every tool but this one is slow enough to leave a silence.
-const QUIET_TOOL = "update_memory";
+// Tools that answer quickly, before which "let me check" is only noise.
+const QUIET_TOOLS = new Set([
+  "update_memory",
+  "update_project_memory",
+  "weather",
+  "sofia_transport",
+  "food_diary",
+  "read_project_file",
+  "project_outline",
+  "list_project_files",
+  "read_document",
+]);
 
 // Voice activity, from loudness against the room's own noise.
 const TICK_MS = 50;
@@ -388,7 +398,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
             sentences.feed(ev.data.text).forEach(speak);
             break;
           case "tool":
-            if (!filled && !spoken && ev.data.name !== QUIET_TOOL) {
+            if (!filled && !spoken && !QUIET_TOOLS.has(ev.data.name)) {
               filled = "tool";
               sayFiller(turn, "tool");
             }
