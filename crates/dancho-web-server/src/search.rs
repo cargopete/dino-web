@@ -128,6 +128,13 @@ pub async fn chats(
     Ok(found)
 }
 
+/// [`match_query`], and the same words joined by OR.
+pub fn match_queries(query: &str) -> Option<(String, String)> {
+    let every = match_query(query)?;
+    let any = every.split(' ').collect::<Vec<_>>().join(" OR ");
+    Some((every, any))
+}
+
 /// An FTS5 query for text holding every word typed, each as the start of a
 /// word. Each is quoted, so nothing typed is read as FTS5 syntax.
 fn match_query(query: &str) -> Option<String> {
