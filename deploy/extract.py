@@ -452,23 +452,42 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 def docx_text(path):
     """Paragraphs and tables in the order they stand, text boxes and the alt
-    text of pictures where they are anchored, and footnotes at the end."""
+    text of pictures where they are anchored, the page header first and the
+    footer and footnotes at the end."""
     from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
     doc = Document(path)
-    lines = []
+    header, footer = docx_running(doc)
+    lines = [f"Header: {line}" for line in header]
     for child in doc.element.body.iterchildren():
         if child.tag == f"{W}p":
             lines.extend(docx_paragraph(Paragraph(child, doc)))
         elif child.tag == f"{W}tbl":
             lines.append(markdown_table(docx_rows(Table(child, doc))))
+    lines.extend(f"Footer: {line}" for line in footer)
     notes = docx_footnotes(doc)
     if notes:
         lines.append("Footnotes:")
         lines.extend(notes)
     return "\n".join(line for line in lines if line)
+
+
+def docx_running(doc):
+    """The distinct lines of every section's headers and footers, which Word
+    repeats on each page; once is enough."""
+    found = {"header": [], "footer": []}
+    for section in doc.sections:
+        for kind in found:
+            for part in (getattr(section, kind), getattr(section, f"first_page_{kind}"), getattr(section, f"even_page_{kind}")):
+                if part.is_linked_to_previous and part is not getattr(section, kind):
+                    continue
+                for line in [para.text for para in part.paragraphs] + [cell.text for table in part.tables for row in table.rows for cell in row.cells]:
+                    line = " ".join(line.split())
+                    if line and line not in found[kind]:
+                        found[kind].append(line)
+    return found["header"], found["footer"]
 
 
 def docx_paragraph(p):

@@ -162,6 +162,8 @@ def structured_docx(path):
             table.cell(r, c).text = text
     doc.add_heading("Deposit", level=1)
     doc.add_paragraph("One month's rent.")
+    doc.sections[0].header.paragraphs[0].text = "Lease No. 7"
+    doc.sections[0].footer.paragraphs[0].text = "Confidential"
     doc.save(path)
 
 
@@ -300,6 +302,7 @@ def check_structure(tmp):
     table = next(i for i, line in enumerate(lines) if "Month" in line)
     assert lines.index("## Deposit") > table > lines.index("## Lease"), text
     assert lines[table] == "| Month | Rent |", text
+    assert lines[0] == "Header: Lease No. 7" and lines[-1] == "Footer: Confidential", text
 
     text = run_extract(pptx_path, PPTX, ocr=False)
     assert "## Rent in 2027" in text, text
