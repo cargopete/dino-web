@@ -11196,7 +11196,7 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn project_settings_pick_the_model_and_the_web_starts_off() {
+async fn project_settings_pick_the_model_and_the_web_starts_on() {
     let factory = scripted(vec![
         vec![saying("На Ultra, без уеб.")],
         vec![saying("С уеб.")],
@@ -11245,7 +11245,9 @@ async fn project_settings_pick_the_model_and_the_web_starts_off() {
         saved["starters"],
         json!(["Изпитай ме по глава 1", "Напиши доклад"])
     );
-    assert_eq!(saved["web_search"], false);
+    assert_eq!(saved["web_search"], true, "a new project searches the web");
+    let (status, _, _) = patch(json!({ "web_search": false })).await;
+    assert_eq!(status, StatusCode::OK);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body)[0]["default_model"], "claude-opus-5.5");
 
