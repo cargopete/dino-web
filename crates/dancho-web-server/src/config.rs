@@ -72,6 +72,7 @@ pub struct Config {
     pub vision: Option<String>,
     pub vision_model: Option<String>,
     pub vision_limits: crate::vision::Limits,
+    pub research_cap: f64,
 }
 
 impl Config {
@@ -211,6 +212,7 @@ impl Config {
             vision: non_empty("DANCHO_WEB_VISION"),
             vision_model: non_empty("DANCHO_WEB_VISION_MODEL"),
             vision_limits: vision_limits()?,
+            research_cap: research_cap()?,
         })
     }
 }
@@ -234,6 +236,16 @@ fn embedding_from_env(
         bail!("DANCHO_WEB_EMBED_DIMS={dims} is not a dimension this embedding model can return");
     }
     Ok((embed, model, dims))
+}
+
+fn research_cap() -> Result<f64> {
+    let Some(raw) = non_empty("DANCHO_WEB_RESEARCH_USD") else {
+        return Ok(crate::chat::RESEARCH_CAP_USD);
+    };
+    raw.parse()
+        .ok()
+        .filter(|usd: &f64| usd.is_finite() && *usd > 0.0)
+        .with_context(|| format!("DANCHO_WEB_RESEARCH_USD={raw} is not USD"))
 }
 
 fn vision_limits() -> Result<crate::vision::Limits> {
