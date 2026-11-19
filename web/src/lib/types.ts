@@ -50,7 +50,10 @@ export type ProjectSettings = {
   strict_grounding: boolean;
   starters: string[];
 };
-export type ProjectSummary = { id: string; name: string; updated_at: string } & Partial<ProjectSettings>;
+export type ProjectRole = "owner" | "editor" | "viewer";
+// `shared_by` is the owner's name, on a project shared with this person.
+export type ProjectSummary = { id: string; name: string; updated_at: string; role?: ProjectRole; shared_by?: string | null } & Partial<ProjectSettings>;
+export type ProjectMember = { id: string; name: string; role: ProjectRole };
 // A project page's search: its chats, and passages of its files.
 export type ProjectPassage = { file_id: string; name: string; page: number | null; url: string; snippet: string };
 export type ProjectFound = { chats: ChatHit[]; files: ProjectPassage[] };
@@ -93,6 +96,9 @@ export type Project = ProjectSummary & ProjectSettings & {
   used: { files: number; chars: number };
   in_context: { files: number; chars: number };
   searched: { files: number; chars: number };
+  role: ProjectRole;
+  owner: ProjectMember;
+  members: ProjectMember[];
 };
 
 // `answering` is true while a reply is being written, perhaps from another tab.

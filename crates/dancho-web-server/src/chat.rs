@@ -1974,7 +1974,10 @@ impl Engine {
                     None => Err("this chat is not in a project".into()),
                 })
             } else if call.name == crate::projects::MEMORY {
-                Outcome::Project(self.project_memory_tool(call, project, asked, lang).await)
+                Outcome::Project(
+                    self.project_memory_tool(call, user, project, asked, lang)
+                        .await,
+                )
             } else if call.name == crate::projects::CHATS {
                 Outcome::Project(self.project_chats_tool(call, project, (user, chat)).await)
             } else if call.name == crate::projects::COVER {
@@ -2931,6 +2934,7 @@ impl Engine {
     async fn project_memory_tool(
         &self,
         call: &ToolCall,
+        user: &str,
         project: Option<&str>,
         asked: &str,
         lang: Lang,
@@ -2938,6 +2942,15 @@ impl Engine {
         let Some(project) = project.filter(|_| !self.ghost) else {
             return Err("this chat is not in a project".into());
         };
+        let role = crate::projects::role(&self.pool, user, project)
+            .await
+            .map_err(|e| e.to_string())?;
+        if role < Some(crate::projects::Role::Editor) {
+            return Err(
+                "the project is shared with this person to read only, so its note is not changed"
+                    .into(),
+            );
+        }
         let note = call.arguments["memory"]
             .as_str()
             .unwrap_or_default()
