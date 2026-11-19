@@ -7205,3 +7205,345 @@ async fn the_model_can_cover_a_file_itself_but_only_once_a_reply() {
         "one note per section, on the task given"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_chat_moves_into_and_out_of_a_project_and_the_project_is_searched() {
+    let factory = scripted(vec![
+        vec![saying("Без проект.")],
+        vec![saying("В проекта.")],
+        vec![saying("Пак без проект.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (project, file) = project_with_file(&app).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("/api/projects/{project}"),
+        None,
+        Some(json!({ "instructions": "Отговаряй кратко." })),
+    )
+    .await;
+    let ask = async |chat: &str, content: &str| {
+        let (status, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/chats/{chat}/messages"),
+            None,
+            Some(json!({ "content": content })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        factory.prompt.lock().unwrap().clone()
+    };
+    let chat = new_chat(&app).await;
+    let elsewhere = new_chat(&app).await;
+    db::add_message(&pool, &elsewhere, "user", "Колко е наемът тук?", &[], None)
+        .await
+        .unwrap();
+
+    let prompt = ask(&chat, "Колко е наемът?").await;
+    assert!(!prompt.contains("<instructions>"), "{prompt}");
+    let moved = |to: Value| {
+        let app = app.clone();
+        let chat = chat.clone();
+        async move {
+            call(
+                &app,
+                "PUT",
+                &format!("/api/chats/{chat}/project"),
+                None,
+                Some(json!({ "project_id": to })),
+            )
+            .await
+        }
+    };
+    let (status, _, body) = moved(json!("nope")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, _, body) = moved(json!(project)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["project_id"], project.as_str());
+    let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_state WHERE chat_id = ?")
+        .bind(&chat)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(saved, 0, "the old history may call tools the project lacks");
+    let prompt = ask(&chat, "А сега?").await;
+    assert!(
+        prompt.contains("<instructions>\nОтговаряй кратко.\n</instructions>"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Договор за наем"), "{prompt}");
+
+    // Only this project's chats, and its files' passages.
+    let (status, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/search?q=%D0%BD%D0%B0%D0%B5%D0%BC"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = json(&body);
+    let chats: Vec<&str> = found["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(chats, [chat.as_str()], "{found}");
+    assert_eq!(found["files"][0]["file_id"], file.as_str(), "{found}");
+    assert!(
+        found["files"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("Наем: 500 лв."),
+        "{found}"
+    );
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/search?q=x"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, body) = moved(Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["project_id"], Value::Null);
+    let prompt = ask(&chat, "И без проекта?").await;
+    assert!(!prompt.contains("<instructions>"), "{prompt}");
+
+    // Deleting a project can leave its chats, out of it.
+    moved(json!(project)).await;
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}?keep_chats=true"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["project_id"], Value::Null);
+    assert_eq!(json(&body)["messages"].as_array().unwrap().len(), 6);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let ghosts = db::open_ghosts().await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), scripted(vec![]))
+            .with_auth(auth, 10)
+            .with_ghosts(ghosts, None),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, alice, _) = account(&app, "register", "alice", "correct horse").await;
+    let alice = alice.unwrap();
+    let (_, bob, _) = account(&app, "register", "bob", "bobs password").await;
+    let bob = bob.unwrap();
+    let made = async |cookie: &str, uri: &str, body: Value| {
+        let (status, _, body) = call(&app, "POST", uri, Some(cookie), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        json(&body)["id"].as_str().unwrap().to_owned()
+    };
+    let project = made(&alice, "/api/projects", json!({ "name": "Дипломна" })).await;
+    let theirs = made(&bob, "/api/projects", json!({ "name": "Чужд" })).await;
+    let chat = made(&alice, &format!("/api/chats?project={project}"), json!({})).await;
+    let bobs = made(&bob, "/api/chats", json!({})).await;
+    let ghost = made(&alice, "/api/chats?ghost=true", json!({})).await;
+    let mut said = Vec::new();
+    for (role, content) in [
+        ("user", "Първи въпрос"),
+        ("assistant", "Първи отговор"),
+        ("user", "Втори въпрос"),
+        ("assistant", "Втори отговор"),
+    ] {
+        said.push(
+            db::add_message(&pool, &chat, role, content, &[], None)
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    let put = async |cookie: &str, uri: String, body: Value| {
+        let (status, _, body) = call(&app, "PUT", &uri, Some(cookie), Some(body)).await;
+        (status, json(&body))
+    };
+
+    // Moving: only one's own chat, only into one's own project, never a ghost.
+    let to = |p: &str| json!({ "project_id": p });
+    let (status, _) = put(
+        &bob,
+        format!("/api/chats/{chat}/project"),
+        json!({ "project_id": null }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot move alice's chat"
+    );
+    let (status, _) = put(&bob, format!("/api/chats/{bobs}/project"), to(&project)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nor into alice's project");
+    let (status, _) = put(&alice, format!("/api/chats/{chat}/project"), to(&theirs)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nor alice into bob's");
+    let (status, body) = put(&alice, format!("/api/chats/{ghost}/project"), to(&project)).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("not_in_ghost"))
+    );
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{chat}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(json(&body)["project_id"], project.as_str());
+
+    // Pinning.
+    let (status, _) = put(
+        &bob,
+        format!("/api/chats/{chat}/pin"),
+        json!({ "pinned": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "bob cannot pin alice's chat");
+    let (status, body) = put(
+        &alice,
+        format!("/api/chats/{chat}/pin"),
+        json!({ "pinned": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pinned"], true);
+    let (_, _, body) = call(&app, "GET", "/api/chats", Some(&alice), None).await;
+    let listed = json(&body);
+    let pinned = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == chat.as_str())
+        .unwrap();
+    assert_eq!(pinned["pinned"], true, "{listed}");
+    let (_, _, body) = call(&app, "GET", "/api/chats", Some(&bob), None).await;
+    assert_eq!(json(&body)[0]["pinned"], false);
+
+    // Branching copies up to a reply, into the same project.
+    let branch = |cookie: &str, reply: &str| {
+        let cookie = cookie.to_owned();
+        let app = app.clone();
+        let uri = format!("/api/chats/{chat}/branch");
+        let body = json!({ "reply": reply });
+        async move { call(&app, "POST", &uri, Some(&cookie), Some(body)).await }
+    };
+    let (status, _, _) = branch(&bob, &said[1]).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot branch alice's chat"
+    );
+    let (status, _, _) = branch(&alice, &said[0]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a branch ends on a reply");
+    let (status, _, body) = branch(&alice, &said[1]).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let copy = json(&body);
+    assert_eq!(copy["project_id"], project.as_str());
+    assert_ne!(copy["id"], chat.as_str());
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{}", copy["id"].as_str().unwrap()),
+        Some(&alice),
+        None,
+    )
+    .await;
+    let copied: Vec<String> = json(&body)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(copied, ["Първи въпрос", "Първи отговор"]);
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{chat}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(json(&body)["messages"].as_array().unwrap().len(), 4);
+
+    // Searching a project.
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/search?q=%D0%B2%D1%8A%D0%BF%D1%80%D0%BE%D1%81"),
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot search alice's project"
+    );
+    let (status, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/search?q=%D0%B2%D1%8A%D0%BF%D1%80%D0%BE%D1%81"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["chats"].as_array().unwrap().len(), 2, "{body}");
+
+    // Deleting with the chats kept leaves only one's own project's chats.
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}?keep_chats=true"),
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "bob cannot delete alice's project"
+    );
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{chat}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(json(&body)["project_id"], project.as_str());
+}

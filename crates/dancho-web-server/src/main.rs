@@ -10,6 +10,7 @@ mod db;
 mod diary;
 mod docs;
 mod figures;
+mod filing;
 mod images;
 mod ingest;
 mod lang;

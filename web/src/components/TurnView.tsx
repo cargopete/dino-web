@@ -5,7 +5,7 @@ import { Feedback } from "./Feedback";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { SaveAsPdf } from "./SaveAsPdf";
-import { SaveAsWord } from "./SaveAsWord";
+import { SaveAsMarkdown, SaveAsWord } from "./SaveAsWord";
 import { SaveToProject } from "./SaveToProject";
 import { Pictures, Sources } from "./Sources";
 import { Thinking } from "./Thinking";
@@ -23,15 +23,16 @@ type Props = {
   onSend?: (text: string) => void;
   onContinue?: () => void;
   onSplit?: (replyId: string) => void;
+  onBranch?: (replyId: string) => void;
   // The chat's project, which a reply can be saved to.
   project?: string;
 };
 
-export function TurnView({ turn, names, latest, ghost, restore, onSend, onContinue, onSplit, project }: Props) {
+export function TurnView({ turn, names, latest, ghost, restore, onSend, onContinue, onSplit, onBranch, project }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
   // A sensitive chat stores stand-ins, which would be saved in place of the words.
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onContinue={onContinue} onSplit={onSplit} project={restore ? undefined : project} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} project={restore ? undefined : project} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -66,7 +67,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit, project }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit, onBranch, project }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -78,7 +79,7 @@ function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit
         {turn.model && <span className="label text-faint">{names[turn.model] ?? turn.model}</span>}
       </p>
       {turn.parts.map((p, i) => {
-        if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? withoutSuggestions(p.text) : p.text} />;
+        if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? withoutSuggestions(p.text) : p.text} streaming={turn.streaming} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;
         if (p.kind === "image") return <GeneratedImage key={p.id} url={p.url} prompt={p.prompt} />;
         if (p.kind === "file") return <FileCard key={p.id} file={p} />;
@@ -130,7 +131,17 @@ function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit
           {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
               <SaveAsPdf turn={turn} article={article} />
-              {turn.parts.some((p) => p.kind === "text" && p.text.trim()) && <SaveAsWord turn={turn} />}
+              {turn.parts.some((p) => p.kind === "text" && p.text.trim()) && (
+                <>
+                  <SaveAsWord turn={turn} />
+                  <SaveAsMarkdown turn={turn} />
+                </>
+              )}
+              {onBranch && (
+                <button type="button" onClick={() => onBranch(turn.messageId!)} title={t.branchHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
+                  {t.branch}
+                </button>
+              )}
               {project && !ghost && <SaveToProject project={project} messageId={turn.messageId} />}
             </div>
           )}

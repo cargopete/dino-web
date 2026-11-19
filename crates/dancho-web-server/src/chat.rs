@@ -3555,6 +3555,7 @@ fn system_prompt(
          {}\n\n\
          People read this on a phone. Answer the question first, in a few short paragraphs \
          or a list; use at most one table unless asked for more, and few emoji or none. \
+         {FORMAT_RULE} \
          Be concise unless the user asks for depth, but give a lookup the figures a person \
          would want next: weather with the date and the high and low, an election with turnout \
          and votes or shares, a recipe with every step and amount.\n\n\
@@ -3839,7 +3840,7 @@ const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the pers
 const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
      A report, study guide, essay, summary or anything else written to be read goes in full \
      in the reply, with Markdown headings, however long, even when it is asked for as a \
-     Word document: every reply has buttons under it that download it as Word or PDF, so \
+     Word document: every reply has buttons under it that download it as Word, PDF or Markdown, so \
      say that in one line instead of making a file. A letter, CV or form to print, send or \
      fill in is made with make_document. If you find a mistake in a document, deck or spreadsheet you just made, make it \
      again with the fix rather than describing the mistake. When new material arrives \
@@ -3854,6 +3855,12 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      leave a blank only for what they have not said. Never call a file ready to hand in. \
      Write nothing about what you are about to look up or make before calling a tool: the \
      person sees each step as it runs.";
+
+const FORMAT_RULE: &str = "Maths is typeset from LaTeX: write $...$ inside a sentence and $$...$$ \
+     on lines of its own for an equation set apart; \\(...\\) and \\[...\\] work too. A sum \
+     of money keeps its plain dollar sign. Code goes in a fenced block named with its \
+     language, and a flowchart, timeline or other diagram asked for can be drawn as a \
+     ```mermaid block.";
 
 const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message and your reply \
      will be read aloud to them, sentence by sentence, as it is written. Talk as a person does on \
@@ -4043,6 +4050,14 @@ pub(crate) mod tests {
         assert!(prompt.contains("even when it is asked for as a Word document"));
         let make = &document_definitions()[0].description;
         assert!(make.contains("Not for a report, study guide, essay or summary"));
+    }
+
+    #[test]
+    fn the_prompt_names_the_maths_delimiters_that_render() {
+        let prompt = system_prompt(Lang::En, "kimi", (None, None), false, None);
+        assert!(prompt.contains("write $...$ inside a sentence and $$...$$"));
+        assert!(prompt.contains(r"\(...\) and \[...\] work too"));
+        assert!(prompt.contains("```mermaid"));
     }
 
     #[test]

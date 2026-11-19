@@ -45,20 +45,28 @@ struct Titled {
     marked: String,
 }
 
-/// This person's chats holding every word of `query`, newest first.
-pub async fn chats(pool: &SqlitePool, user: &str, query: &str) -> anyhow::Result<Vec<Found>> {
+/// This person's chats holding every word of `query`, newest first, only
+/// those in `project` when one is given.
+pub async fn chats(
+    pool: &SqlitePool,
+    user: &str,
+    project: Option<&str>,
+    query: &str,
+) -> anyhow::Result<Vec<Found>> {
     let Some(matching) = match_query(query) else {
         return Ok(Vec::new());
     };
     let said: Vec<Said> = sqlx::query_as(
-        "SELECT c.id, c.title, c.updated_at, c.project_id, min(m.seq) AS seq \
+        "SELECT c.id, c.title, c.updated_at, c.project_id, c.pinned, min(m.seq) AS seq \
          FROM message_search JOIN messages m ON m.seq = message_search.rowid \
          JOIN chats c ON c.id = m.chat_id \
-         WHERE message_search MATCH ? AND c.user_id = ? \
+         WHERE message_search MATCH ? AND c.user_id = ? AND (? IS NULL OR c.project_id = ?) \
          GROUP BY c.id ORDER BY c.updated_at DESC LIMIT ?",
     )
     .bind(&matching)
     .bind(user)
+    .bind(project)
+    .bind(project)
     .bind(MAX_CHATS)
     .fetch_all(pool)
     .await?;
@@ -89,10 +97,11 @@ pub async fn chats(pool: &SqlitePool, user: &str, query: &str) -> anyhow::Result
 
     // A chat not yet named is listed under a translated name, so its stored one is no match.
     let titled: Vec<Titled> = sqlx::query_as(
-        "SELECT c.id, c.title, c.updated_at, c.project_id, \
+        "SELECT c.id, c.title, c.updated_at, c.project_id, c.pinned, \
          highlight(chat_title_search, 0, ?, ?) AS marked \
          FROM chat_title_search JOIN chats c ON c.id = chat_title_search.chat_id \
          WHERE chat_title_search MATCH ? AND c.user_id = ? AND c.title <> ? \
+         AND (? IS NULL OR c.project_id = ?) \
          ORDER BY c.updated_at DESC LIMIT ?",
     )
     .bind(HIT_OPEN.to_string())
@@ -100,6 +109,8 @@ pub async fn chats(pool: &SqlitePool, user: &str, query: &str) -> anyhow::Result
     .bind(&matching)
     .bind(user)
     .bind(crate::chat::DEFAULT_TITLE)
+    .bind(project)
+    .bind(project)
     .bind(MAX_CHATS)
     .fetch_all(pool)
     .await?;
