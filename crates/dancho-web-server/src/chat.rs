@@ -1813,6 +1813,7 @@ impl Engine {
                     None => std::future::pending().await,
                 }
             };
+            draft.recorder.mark("model_asked");
             // Stop closes `tx`; a model thinking in silence must still hear it.
             let mut stream = tokio::select! {
                 next = session.next(input) => match next {
@@ -1859,24 +1860,28 @@ impl Engine {
                             delta.insert_str(0, gap);
                         }
                         draft.text.push_str(&delta);
+                        draft.recorder.mark("first_text");
                         tx.send(Event::Text { text: delta }).await
                     }
                     ModelEvent::ReasoningDelta { text } => {
                         draft.recorder.reasoning(&text);
+                        draft.recorder.mark("first_reasoning");
                         tx.send(Event::Reasoning { text }).await
                     }
                     ModelEvent::Usage { usage } => {
                         draft.recorder.usage(&usage);
                         Ok(())
                     }
-                    // A long document is a minute or two of arguments, with
-                    // nothing else to show for it until the call is whole.
-                    ModelEvent::ToolCallStarted { id, name } if writes_file(&name) => {
+                    // Shown as soon as it starts: a long document is a minute or
+                    // two of arguments, and a call speaks its filler on this.
+                    ModelEvent::ToolCallStarted { id, name } => {
+                        draft.recorder.mark("tool_started");
                         announced.push(id.clone());
                         let input = json!({});
                         tx.send(Event::Tool { id, name, input }).await
                     }
                     ModelEvent::ToolCallCompleted { call } => {
+                        draft.recorder.mark("tool_called");
                         calls.push(call);
                         Ok(())
                     }
@@ -1915,6 +1920,7 @@ impl Engine {
                 }
             }
             if calls.is_empty() {
+                draft.recorder.mark("answered");
                 if draft.text.trim().is_empty() {
                     draft.text = std::mem::take(&mut narration);
                 }

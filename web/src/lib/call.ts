@@ -22,6 +22,11 @@ export type Voice = "you" | "dancho" | "thinking" | "idle";
 export type CallState = "starting" | "listening" | "hearing" | "thinking" | "speaking" | "failed";
 
 const FILLER: Record<Lang, string> = { bg: "Момент, проверявам.", en: "One moment, let me check." };
+// Said when the model is still thinking this long after the person stopped,
+// though never sooner than this after the question went.
+const WAIT_FILLER: Record<Lang, string> = { bg: "Момент.", en: "One moment." };
+const WAIT_FILLER_MS = 3000;
+const WAIT_FILLER_AFTER_SENT_MS = 1000;
 // Said in the language the person spoke, which is not the call's.
 const WRONG_LANGUAGE: Record<Lang, string> = {
   bg: "Разговорът е на английски. Затвори и избери български, за да говорим на български.",
@@ -103,6 +108,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     chain: Promise.resolve(),
     fetches: new AbortController(),
     filler: null as Promise<AudioBuffer | null> | null,
+    waitFiller: null as Promise<AudioBuffer | null> | null,
     muted: false,
     closed: false,
     run: 0,
@@ -251,13 +257,13 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     });
   }, [lang, decode, play]);
 
-  const sayFiller = useCallback((turn: number) => {
+  const sayFiller = useCallback((turn: number, kind: "tool" | "wait") => {
     const l = live.current;
-    const filler = l.filler;
+    const filler = kind === "tool" ? l.filler : l.waitFiller;
     if (!filler) return;
     l.chain = l.chain.then(async () => {
       const buffer = await filler;
-      if (buffer) await play(buffer, FILLER[lang], turn);
+      if (buffer) await play(buffer, (kind === "tool" ? FILLER : WAIT_FILLER)[lang], turn);
     });
   }, [lang, play]);
 
@@ -348,32 +354,47 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     let asked = "";
     const sentences = new Sentences();
     l.said = "";
-    let filled = false;
+    let filled: "tool" | "wait" | undefined;
+    let spoken = false;
     let failed = false;
     let firstText = 0;
+    let accepted = 0;
     let reply = "";
+    const speak = (s: string) => {
+      spoken = true;
+      say(s, turn);
+    };
+    const waiting = setTimeout(
+      () => {
+        if (filled || spoken || turn !== l.turn) return;
+        filled = "wait";
+        sayFiller(turn, "wait");
+      },
+      Math.max(WAIT_FILLER_MS - transcribed, WAIT_FILLER_AFTER_SENT_MS),
+    );
     const listen: Listener = {
       restart: () => sentences.restart(),
       event: (ev: StreamEvent) => {
         if (ev.event === "user" && !asked) {
           asked = ev.data.id;
+          accepted = performance.now() - l.timing.ended;
           setQuestion(asked);
         }
         if (turn !== l.turn) return;
         switch (ev.event) {
           case "text":
             firstText ||= performance.now() - l.timing.ended;
-            sentences.feed(ev.data.text).forEach((s) => say(s, turn));
+            sentences.feed(ev.data.text).forEach(speak);
             break;
           case "tool":
-            if (!filled && ev.data.name !== QUIET_TOOL) {
-              filled = true;
-              sayFiller(turn);
+            if (!filled && !spoken && ev.data.name !== QUIET_TOOL) {
+              filled = "tool";
+              sayFiller(turn, "tool");
             }
             break;
           case "done":
             reply = ev.data.id;
-            sentences.flush().forEach((s) => say(s, turn));
+            sentences.flush().forEach(speak);
             break;
           case "error":
             failed = true;
@@ -382,6 +403,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       },
     };
     await sendRef.current(text, listen);
+    clearTimeout(waiting);
     l.answered = asked;
     if (asked && l.misheard === asked) markMisheard(asked);
     if (turn !== l.turn) return;
@@ -401,8 +423,10 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       void api
         .callTiming(reply, {
           transcribed: Math.round(transcribed),
+          accepted: ms(accepted),
           first_text: ms(firstText),
           first_sound: ms(l.timing.firstSound),
+          filler: filled,
           revived,
           unheard,
           pieces: pieces.length,
@@ -560,6 +584,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       return;
     }
     l.filler = api.speak(FILLER[lang], lang, new AbortController().signal).then(decode, () => null);
+    l.waitFiller = api.speak(WAIT_FILLER[lang], lang, new AbortController().signal).then(decode, () => null);
     // Sentences come back from separate requests at slightly different
     // loudness; a gentle compressor evens them out before they are heard.
     const level = audio.createDynamicsCompressor();

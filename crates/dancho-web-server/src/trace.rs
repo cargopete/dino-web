@@ -2,6 +2,7 @@
 //!
 //! The model's saved history is elided to fit the window; this never is.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -66,6 +67,9 @@ pub struct Trace {
     /// How long the model took to say or think anything, each round it was asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starts_ms: Vec<u64>,
+    /// When each step of the reply first happened, from its start.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks_ms: BTreeMap<String, u64>,
 }
 
 /// A trace being written while the reply runs.
@@ -93,6 +97,7 @@ impl Recorder {
                 version: format!("{}+{}", crate::VERSION, crate::COMMIT),
                 cost: None,
                 starts_ms: Vec::new(),
+                marks_ms: BTreeMap::new(),
             },
             started: Instant::now(),
         }
@@ -112,6 +117,14 @@ impl Recorder {
 
     pub fn began(&mut self, after: Duration) {
         self.trace.starts_ms.push(millis(after));
+    }
+
+    /// The first time `step` happened; later ones are not kept.
+    pub fn mark(&mut self, step: &str) {
+        if !self.trace.marks_ms.contains_key(step) {
+            let at = millis(self.started.elapsed());
+            self.trace.marks_ms.insert(step.to_owned(), at);
+        }
     }
 
     pub fn note(&mut self, note: impl Into<String>) {
