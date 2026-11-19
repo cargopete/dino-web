@@ -25,6 +25,7 @@ export function AuthGate() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- first load of who is signed in
     void refresh();
+    api.renewSession();
   }, [refresh]);
 
   const deleteAccount = async () => {
@@ -39,7 +40,7 @@ export function AuthGate() {
 
   if (state.kind === "loading") return <Loader />;
   if (state.kind === "in" && state.me.must_change_password) {
-    return <NewPassword onChange={(me) => setState({ kind: "in", me })} />;
+    return <NewPassword username={state.me.username} onChange={(me) => setState({ kind: "in", me })} />;
   }
   if (state.kind === "in" && state.me.consent !== "accepted") {
     return <Consent me={state.me} onChange={(me) => setState({ kind: "in", me })} onDeleteAccount={deleteAccount} />;
@@ -135,7 +136,7 @@ function Consent({ me, onChange, onDeleteAccount }: { me: Me; onChange: (me: Me)
 }
 
 // After the admin reset the password: the person signed in with the temporary one.
-function NewPassword({ onChange }: { onChange: (me: Me) => void }) {
+function NewPassword({ username, onChange }: { username: string | null; onChange: (me: Me) => void }) {
   const { t } = useI18n();
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
@@ -171,10 +172,13 @@ function NewPassword({ onChange }: { onChange: (me: Me) => void }) {
           void submit();
         }}
       >
+        {/* Tells a password manager which saved login the new password replaces. */}
+        <input type="text" name="username" value={username ?? ""} autoComplete="username" readOnly hidden />
         <label className="flex flex-col gap-1.5">
           <span className="label text-muted">{t.currentPassword}</span>
           <input
             className={field}
+            name="current-password"
             type="password"
             value={current}
             onChange={(e) => setCurrent(e.target.value)}
@@ -186,6 +190,7 @@ function NewPassword({ onChange }: { onChange: (me: Me) => void }) {
           <span className="label text-muted">{t.newPassword}</span>
           <input
             className={field}
+            name="new-password"
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -211,7 +216,13 @@ function NewPassword({ onChange }: { onChange: (me: Me) => void }) {
   );
 }
 
-type Mode = "signIn" | "create";
+type Mode = "signIn" | "create" | "forgot";
+
+const field =
+  "w-full rounded-[8px] border border-line-hi bg-elev px-3.5 py-2.5 text-ink outline-none placeholder:text-faint focus:border-accent";
+const primary =
+  "mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60";
+const quiet = "w-fit text-sm text-muted underline-offset-4 hover:text-ink hover:underline";
 
 function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => void }) {
   const { t } = useI18n();
@@ -230,6 +241,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
     setError(null);
     try {
       const me = mode === "signIn" ? await api.login(username, password) : await api.register(username, password, code, town);
+      api.renewSession();
       onSignedIn(me);
     } catch (e) {
       if (e instanceof ApiError && e.code) {
@@ -243,15 +255,22 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
     }
   };
 
-  const field =
-    "w-full rounded-[8px] border border-line-hi bg-elev px-3.5 py-2.5 text-ink outline-none placeholder:text-faint focus:border-accent";
+  const switchTo = (next: Mode) => {
+    setMode(next);
+    setError(null);
+  };
+
+  if (mode === "forgot") return <Forgot initial={username} onBack={() => switchTo("signIn")} />;
 
   return (
     <Screen>
       <p className="kicker mb-3">dancho</p>
       <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.signInTitle}</h1>
       <p className="mt-4 text-muted">{t.signInBody}</p>
+      {/* A real form with named fields, so browsers and phones offer to save and fill the password. */}
       <form
+        method="post"
+        action=""
         className="mt-8 flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
@@ -262,10 +281,13 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
           <span className="label text-muted">{t.username}</span>
           <input
             className={field}
+            id="username"
+            name="username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             autoComplete="username"
             autoCapitalize="none"
+            autoCorrect="off"
             spellCheck={false}
             required
           />
@@ -274,10 +296,13 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
           <span className="label text-muted">{t.password}</span>
           <input
             className={field}
+            id={mode === "signIn" ? "current-password" : "new-password"}
+            name="password"
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete={mode === "signIn" ? "current-password" : "new-password"}
+            minLength={mode === "create" ? 8 : undefined}
             required
           />
         </label>
@@ -286,6 +311,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
             <span className="label text-muted">{t.town}</span>
             <input
               className={field}
+              name="town"
               value={town}
               onChange={(e) => setTown(e.target.value)}
               autoComplete="address-level2"
@@ -297,30 +323,106 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
         {mode === "create" && needsCode && (
           <label className="flex flex-col gap-1.5">
             <span className="label text-muted">{t.signupCode}</span>
-            <input className={field} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" />
+            <input className={field} name="code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" />
           </label>
         )}
-        <button
-          type="submit"
-          disabled={busy}
-          className="mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60"
-        >
+        <button type="submit" disabled={busy} className={primary}>
           {mode === "signIn" ? t.signIn : t.createAccount}
         </button>
       </form>
-      <button
-        type="button"
-        onClick={() => {
-          setMode(mode === "signIn" ? "create" : "signIn");
-          setError(null);
-        }}
-        className="mt-4 w-fit text-sm text-muted underline-offset-4 hover:text-ink hover:underline"
-      >
-        {mode === "signIn" ? t.toCreate : t.toSignIn}
-      </button>
+      <div className="mt-4 flex flex-col gap-2">
+        {mode === "signIn" && (
+          <button type="button" onClick={() => switchTo("forgot")} className={quiet}>
+            {t.forgot}
+          </button>
+        )}
+        <button type="button" onClick={() => switchTo(mode === "signIn" ? "create" : "signIn")} className={quiet}>
+          {mode === "signIn" ? t.toCreate : t.toSignIn}
+        </button>
+      </div>
       {(error || down) && (
         <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
           {error ?? t.serverDown}
+        </p>
+      )}
+    </Screen>
+  );
+}
+
+// Goes to the admin, who sets a temporary password. The answer is the same
+// whether or not the name exists.
+function Forgot({ initial, onBack }: { initial: string; onBack: () => void }) {
+  const { t } = useI18n();
+  const [username, setUsername] = useState(initial);
+  const [note, setNote] = useState("");
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.forgot(username, note);
+      setSent(true);
+    } catch (e) {
+      if (e instanceof ApiError && e.code) setError(t.authErrors[e.code] ?? e.message);
+      else setError(e instanceof ApiError ? e.message : t.serverDown);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Screen>
+      <p className="kicker mb-3">{t.account}</p>
+      <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.forgotTitle}</h1>
+      {sent ? (
+        <p role="status" className="mt-6 rounded-[10px] border border-line bg-elev px-3.5 py-2.5 text-ink">
+          {t.forgotSent}
+        </p>
+      ) : (
+        <>
+          <p className="mt-4 text-muted">{t.forgotBody}</p>
+          <form
+            className="mt-8 flex flex-col gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
+          >
+            <label className="flex flex-col gap-1.5">
+              <span className="label text-muted">{t.username}</span>
+              <input
+                className={field}
+                name="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                required
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="label text-muted">{t.forgotNote}</span>
+              <input className={field} name="note" value={note} onChange={(e) => setNote(e.target.value)} autoComplete="tel" maxLength={200} />
+              <span className="text-xs text-faint">{t.forgotNoteHint}</span>
+            </label>
+            <button type="submit" disabled={busy} className={primary}>
+              {t.forgotSend}
+            </button>
+          </form>
+        </>
+      )}
+      <button type="button" onClick={onBack} className={`${quiet} mt-4`}>
+        {t.toSignIn}
+      </button>
+      {error && (
+        <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
+          {error}
         </p>
       )}
     </Screen>

@@ -166,11 +166,16 @@ export type AdminUser = {
   consent: Consent;
   consent_at: string | null;
   must_change_password: boolean;
+  // The latest "Forgotten password?" not yet answered.
+  password_requested_at: string | null;
   chats: number;
   messages: number;
   thumbs_up: number;
   thumbs_down: number;
 };
+
+// `user_id` is null when the name matched no account.
+export type PasswordRequest = { id: string; username: string; user_id: string | null; note: string; created_at: string };
 
 export type AdminChatSummary = { id: string; title: string; created_at: string; updated_at: string; messages: number };
 

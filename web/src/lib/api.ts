@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, GoogleStatus, Grade, Me, MemoryMode, Model, NewCard, PlanUsage, Project, ProjectFile, ProjectFolder, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, GoogleStatus, Grade, Me, MemoryMode, Model, NewCard, PasswordRequest, PlanUsage, Project, ProjectFile, ProjectFolder, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -66,6 +66,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ username, password, code: code || undefined, town: town.trim() || undefined }),
     }),
+  forgot: (username: string, note: string) =>
+    call<void>("/auth/forgot", { method: "POST", body: JSON.stringify({ username, note: note.trim() || undefined }) }),
+  // Through this site rather than the API's host, so Safari keeps the cookie a month, not a week.
+  renewSession: () => void fetch("/session", { method: "POST" }).catch(() => {}),
   changePassword: (current: string, password: string) =>
     call<Me>("/auth/password", { method: "POST", body: JSON.stringify({ current, password }) }),
   consent: (accept: boolean) => call<Me>("/consent", { method: "POST", body: JSON.stringify({ accept }) }),
@@ -191,6 +195,8 @@ export const api = {
     users: () => call<AdminUser[]>("/admin/users"),
     chats: (userId: string) => call<AdminChatSummary[]>(`/admin/users/${userId}/chats`),
     chat: (id: string) => call<AdminChat>(`/admin/chats/${id}`),
+    passwordRequests: () => call<PasswordRequest[]>("/admin/password-requests"),
+    dismissPasswordRequest: (id: string) => call<void>(`/admin/password-requests/${id}`, { method: "DELETE" }),
     resetPassword: (userId: string, password: string) =>
       call<void>(`/admin/users/${userId}/password`, { method: "POST", body: JSON.stringify({ password }) }),
     merge: (fromId: string, intoId: string) =>
