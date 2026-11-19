@@ -36,8 +36,12 @@ const MAX_WHOLE_CHARS: i64 = 200_000;
 pub const MAX_FILES: i64 = 200;
 /// About five textbooks. A 900-page book is under 2M characters.
 pub const MAX_PROJECT_CHARS: i64 = 10_000_000;
-const MAX_INSTRUCTIONS_CHARS: usize = 4_000;
+/// Room for a style guide, a rubric and a glossary.
+const MAX_INSTRUCTIONS_CHARS: usize = 12_000;
 const MAX_NAME_CHARS: usize = 80;
+const MAX_DESCRIPTION_CHARS: usize = 300;
+const MAX_STARTERS: usize = 6;
+const MAX_STARTER_CHARS: usize = 160;
 const PASSAGE_CHARS: usize = 1_500;
 
 type ApiResult<T> = Result<T, ApiError>;
@@ -52,11 +56,54 @@ pub fn routes() -> Router<Engine> {
         .route("/api/projects/{id}/files/{file}/text", get(cited_text))
 }
 
-#[derive(Serialize, FromRow)]
+#[derive(Serialize)]
 struct Summary {
     id: String,
     name: String,
     updated_at: String,
+    #[serde(flatten)]
+    settings: Settings,
+}
+
+/// What the person sets for every chat in the project.
+#[derive(Serialize)]
+pub struct Settings {
+    pub description: String,
+    /// The model a new chat in it starts on; none leaves the person's own pick.
+    pub default_model: Option<String>,
+    pub web_search: bool,
+    /// Answers come from the files alone, and say so when they do not cover it.
+    pub strict_grounding: bool,
+    /// Questions offered in an empty chat of the project.
+    pub starters: Vec<String>,
+}
+
+type SettingsRow = (String, Option<String>, bool, bool, String);
+
+const SETTINGS_COLUMNS: &str = "description, default_model, web_search, strict_grounding, starters";
+
+impl From<SettingsRow> for Settings {
+    fn from(
+        (description, default_model, web_search, strict_grounding, starters): SettingsRow,
+    ) -> Self {
+        Self {
+            description,
+            default_model,
+            web_search,
+            strict_grounding,
+            starters: serde_json::from_str(&starters).unwrap_or_default(),
+        }
+    }
+}
+
+pub async fn settings(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<Settings>> {
+    let row: Option<SettingsRow> = sqlx::query_as(&format!(
+        "SELECT {SETTINGS_COLUMNS} FROM projects WHERE id = ?"
+    ))
+    .bind(project)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(Settings::from))
 }
 
 #[derive(Serialize)]
@@ -65,6 +112,8 @@ struct Project {
     name: String,
     updated_at: String,
     instructions: String,
+    #[serde(flatten)]
+    settings: Settings,
     files: Vec<ProjectFile>,
     mode: &'static str,
     limits: Limits,
@@ -148,14 +197,42 @@ async fn list(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Vec<Summary>>> {
-    let projects = sqlx::query_as(
-        "SELECT id, name, updated_at FROM projects WHERE user_id = ? ORDER BY updated_at DESC",
-    )
+    let rows: Vec<SummaryRow> = sqlx::query_as(&format!(
+        "SELECT id, name, updated_at, {SETTINGS_COLUMNS} FROM projects WHERE user_id = ? \
+             ORDER BY updated_at DESC"
+    ))
     .bind(&user)
     .fetch_all(&engine.pool)
     .await
     .map_err(anyhow::Error::from)?;
-    Ok(Json(projects))
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| Summary {
+                id: row.id,
+                name: row.name,
+                updated_at: row.updated_at,
+                settings: Settings::from((
+                    row.description,
+                    row.default_model,
+                    row.web_search,
+                    row.strict_grounding,
+                    row.starters,
+                )),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(FromRow)]
+struct SummaryRow {
+    id: String,
+    name: String,
+    updated_at: String,
+    description: String,
+    default_model: Option<String>,
+    web_search: bool,
+    strict_grounding: bool,
+    starters: String,
 }
 
 #[derive(Deserialize)]
@@ -192,6 +269,9 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     let Some((name, instructions, updated_at)) = row else {
         return Ok(None);
     };
+    let settings = settings(&engine.pool, id)
+        .await?
+        .unwrap_or_else(|| Settings::from((String::new(), None, true, false, String::new())));
     let rows: Vec<FileRow> = sqlx::query_as(
         "SELECT pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, pf.progress, \
          pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code \
@@ -235,6 +315,7 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
         name,
         updated_at,
         instructions,
+        settings,
         files,
         mode,
         limits: limits(),
@@ -323,6 +404,30 @@ async fn show(
 struct Change {
     name: Option<String>,
     instructions: Option<String>,
+    description: Option<String>,
+    /// An empty string clears it.
+    default_model: Option<String>,
+    web_search: Option<bool>,
+    strict_grounding: Option<bool>,
+    starters: Option<Vec<String>>,
+}
+
+fn clean_starters(starters: &[String]) -> ApiResult<String> {
+    let starters: Vec<String> = starters
+        .iter()
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if starters.len() > MAX_STARTERS
+        || starters
+            .iter()
+            .any(|s| s.chars().count() > MAX_STARTER_CHARS)
+    {
+        return Err(too_long(format!(
+            "at most {MAX_STARTERS} starters of {MAX_STARTER_CHARS} characters"
+        )));
+    }
+    Ok(serde_json::to_string(&starters).map_err(anyhow::Error::from)?)
 }
 
 async fn update(
@@ -341,12 +446,42 @@ async fn update(
             "instructions are at most {MAX_INSTRUCTIONS_CHARS} characters"
         )));
     }
+    let description = body.description.map(|d| d.trim().to_owned());
+    if description
+        .as_ref()
+        .is_some_and(|d| d.chars().count() > MAX_DESCRIPTION_CHARS)
+    {
+        return Err(too_long(format!(
+            "a description is at most {MAX_DESCRIPTION_CHARS} characters"
+        )));
+    }
+    let model = body.default_model.map(|m| m.trim().to_owned());
+    if let Some(model) = model.as_deref().filter(|m| !m.is_empty())
+        && !crate::models::is_offered(model, &engine.default_model, engine.offer)
+    {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "unknown_model",
+            format!("{model} is not offered"),
+        ));
+    }
+    let starters = body.starters.as_deref().map(clean_starters).transpose()?;
     let done = sqlx::query(
         "UPDATE projects SET name = coalesce(?, name), instructions = coalesce(?, instructions), \
+         description = coalesce(?, description), \
+         default_model = CASE WHEN ? IS NULL THEN default_model ELSE nullif(?, '') END, \
+         web_search = coalesce(?, web_search), strict_grounding = coalesce(?, strict_grounding), \
+         starters = coalesce(?, starters), \
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND user_id = ?",
     )
     .bind(name)
     .bind(instructions)
+    .bind(description)
+    .bind(model.as_deref())
+    .bind(model.as_deref())
+    .bind(body.web_search)
+    .bind(body.strict_grounding)
+    .bind(starters)
     .bind(&id)
     .bind(&user)
     .execute(&engine.pool)
@@ -709,9 +844,16 @@ pub struct Context {
     pub pending: Vec<(String, String, Option<String>)>,
     /// Ready files that were partly OCR'd or had pages with nothing to read.
     pub gaps: Vec<String>,
+    pub web_search: bool,
+    pub strict: bool,
 }
 
 impl Context {
+    /// The web is not looked at in this project's chats.
+    pub fn offline(&self) -> bool {
+        self.strict || !self.web_search
+    }
+
     pub fn searchable(&self) -> bool {
         !self.searched.is_empty()
     }
@@ -728,12 +870,13 @@ pub async fn context(
     project: &str,
     model: &str,
 ) -> anyhow::Result<Option<Context>> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT name, instructions FROM projects WHERE id = ?")
-            .bind(project)
-            .fetch_optional(pool)
-            .await?;
-    let Some((name, instructions)) = row else {
+    let row: Option<(String, String, bool, bool)> = sqlx::query_as(
+        "SELECT name, instructions, web_search, strict_grounding FROM projects WHERE id = ?",
+    )
+    .bind(project)
+    .fetch_optional(pool)
+    .await?;
+    let Some((name, instructions, web_search, strict)) = row else {
         return Ok(None);
     };
     let files: Vec<(String, String, i64)> = sqlx::query_as(
@@ -787,6 +930,8 @@ pub async fn context(
         searched,
         pending,
         gaps,
+        web_search,
+        strict,
     }))
 }
 

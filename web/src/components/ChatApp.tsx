@@ -26,8 +26,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const [memory, setMemory] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const c = useChats(onUsage, me.usage.limit, setMemory);
-  const models = useModels();
-  const names = Object.fromEntries(models.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
+  const allModels = useModels();
+  const names = Object.fromEntries(allModels.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
   const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = []) =>
     c.send(text, { model: models.current?.key, images, files, local });
   const { t, chatTitle } = useI18n();
@@ -42,6 +42,17 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const callOffered = useCallOffered(c.mode !== "sensitive");
   const found = c.chats.find((x) => x.id === c.activeId);
   const activeProject = c.projectNext ?? found?.project_id ?? null;
+  // A project's own model is shown in its chats until the person picks another there.
+  const [pickedIn, setPickedIn] = useState<string | null>(null);
+  const projectModel = allModels.list.find((m) => m.key === projects.projects.find((p) => p.id === activeProject)?.default_model);
+  const models = {
+    ...allModels,
+    current: projectModel && pickedIn !== activeProject ? projectModel : allModels.current,
+    choose: (key: string) => {
+      setPickedIn(activeProject);
+      allModels.choose(key);
+    },
+  };
   const projectName = projects.projects.find((p) => p.id === activeProject)?.name ?? t.project;
   const title =
     c.mode === "sensitive"
@@ -193,6 +204,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             onMoveChat={(id, project) => void c.move(id, project)}
             onPinChat={(id, pinned) => void c.pin(id, pinned)}
             onChanged={projects.changed}
+            models={allModels.list}
+            onStart={(prompt) => void send(prompt)}
             onDeleted={(kept) => {
               projects.removed(c.projectNext!);
               c.dropProject(c.projectNext!, kept);
