@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import { textOf, type Turn, withoutSuggestions } from "@/lib/thread";
 import { Feedback } from "./Feedback";
@@ -8,6 +8,7 @@ import { SaveAsPdf } from "./SaveAsPdf";
 import { SaveAsMarkdown, SaveAsWord } from "./SaveAsWord";
 import { SaveToProject } from "./SaveToProject";
 import { Pictures, Sources } from "./Sources";
+import { StudyContext } from "./Study";
 import { Thinking } from "./Thinking";
 import { ToolRow } from "./ToolRow";
 
@@ -17,6 +18,8 @@ type Props = {
   latest?: boolean;
   // A ghost chat's replies are not kept, so there is nothing to rate.
   ghost?: boolean;
+  // The chat's project, where a reply's flashcards and quiz results are kept, and a reply can be saved.
+  project?: string | null;
   // A sensitive chat's stand-ins put back into what is shown.
   restore?: (text: string) => string;
   // Absent while a reply is being written, so nothing can be sent twice.
@@ -24,15 +27,12 @@ type Props = {
   onContinue?: () => void;
   onSplit?: (replyId: string) => void;
   onBranch?: (replyId: string) => void;
-  // The chat's project, which a reply can be saved to.
-  project?: string;
 };
 
-export function TurnView({ turn, names, latest, ghost, restore, onSend, onContinue, onSplit, onBranch, project }: Props) {
+export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  // A sensitive chat stores stand-ins, which would be saved in place of the words.
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} project={restore ? undefined : project} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -67,12 +67,17 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit, onBranch, project }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
+  const study = useMemo(
+    () => ({ sources: turn.sources, project: ghost ? null : project, messageId: turn.messageId, onSend: latest ? onSend : undefined }),
+    [turn.sources, ghost, project, turn.messageId, latest, onSend],
+  );
   const last = turn.parts.at(-1);
   const waiting = turn.streaming && (!last || last.kind !== "text");
   return (
+    <StudyContext value={study}>
     <article ref={article} className="turn min-w-0">
       <p className="mb-2 flex items-baseline gap-3">
         <span className="kicker">dancho</span>
@@ -171,5 +176,6 @@ function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit
         </div>
       )}
     </article>
+    </StudyContext>
   );
 }
