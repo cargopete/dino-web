@@ -22,6 +22,10 @@ project's total size:
   SQLite FTS5 index and, when `QWEN_API_KEY` is set, embedded with
   `qwen3.7-text-embedding` (1024 dimensions) into `project_vectors` after the
   background reader has committed the passages and before the file is ready.
+  Without the Qwen key, `GEMINI_API_KEY` embeds with `gemini-embedding-001`
+  (768 dimensions) and there is no reranker; `DANCHO_WEB_EMBED=qwen|gemini|off`
+  overrides the choice. Each vector is stored under its model and size, and a
+  change of either re-embeds the passages at startup.
   A file whose embedding fails stays on the keyword index and still becomes
   ready. Keyword and embedding search both skip a file that is not ready. A search
   takes the best keyword hits (a phrase, then a proximity query, then AND, then

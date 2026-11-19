@@ -279,7 +279,9 @@ fn assemble(
         .with_files(files)
         .with_ghosts(ghosts, Some(ghost_files))
         .with_embeddings(retrieve::Embeddings::from_config(
+            config.embed,
             config.qwen_api_key.clone(),
+            config.gemini_api_key.clone(),
             &config.api_base,
             &config.embed_model,
             config.embed_dims,
@@ -314,13 +316,16 @@ fn assemble(
 /// block serving; a file added later is embedded before its upload returns.
 fn embed_pending(engine: &Engine) {
     let Some(embeddings) = engine.embeddings.clone() else {
-        tracing::warn!("QWEN_API_KEY is not set: project search is keyword-only");
+        tracing::warn!(
+            "no embedding backend (QWEN_API_KEY, GEMINI_API_KEY): project search is keyword-only"
+        );
         return;
     };
     tracing::info!(
         model = embeddings.model(),
         dims = embeddings.dims(),
-        "project search embeds passages and reranks with qwen3-rerank"
+        reranks = embeddings.reranks(),
+        "project search embeds passages"
     );
     let pool = engine.pool.clone();
     tokio::spawn(async move {

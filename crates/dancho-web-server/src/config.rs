@@ -19,8 +19,10 @@ pub struct Config {
     pub model: String,
     pub api_base: String,
     /// Absent means Qwen is not available, so Normal needs Kimi.
-    /// Also embeds and reranks project passages; without it that search is keyword-only.
+    /// Also embeds and reranks project passages.
     pub qwen_api_key: Option<String>,
+    /// What embeds project passages; absent means that search is keyword-only.
+    pub embed: Option<crate::retrieve::Backend>,
     /// Embedding model for project passages.
     pub embed_model: String,
     /// Dimensions of `embed_model`.
@@ -53,7 +55,8 @@ pub struct Config {
     pub extract: Option<String>,
     /// The command that fetches a `YouTube` video's captions, e.g. `python3 deploy/youtube.py`.
     pub youtube: Option<String>,
-    /// Google's key for drawing; absent leaves drawing off.
+    /// Google's key for drawing, and for embedding when there is no Qwen key.
+    /// Absent leaves drawing off.
     pub gemini_api_key: Option<String>,
     /// For speech to text; absent leaves dictation to the browser.
     pub elevenlabs_api_key: Option<String>,
@@ -148,19 +151,9 @@ impl Config {
             non_empty("DANCHO_WEB_COST_REPORT_AT").unwrap_or_else(|| DEFAULT_REPORT_AT.into());
         let report_zone =
             non_empty("DANCHO_WEB_COST_REPORT_TZ").unwrap_or_else(|| DEFAULT_REPORT_TZ.into());
-        let embed_model = non_empty("DANCHO_WEB_EMBED_MODEL")
-            .unwrap_or_else(|| crate::retrieve::DEFAULT_MODEL.into());
-        let embed_dims = match non_empty("DANCHO_WEB_EMBED_DIMS") {
-            Some(raw) => raw
-                .parse()
-                .with_context(|| format!("DANCHO_WEB_EMBED_DIMS={raw} is not a count"))?,
-            None => crate::retrieve::DEFAULT_DIMS,
-        };
-        if !crate::retrieve::ALLOWED_DIMS.contains(&embed_dims) {
-            bail!(
-                "DANCHO_WEB_EMBED_DIMS={embed_dims} is not a dimension this embedding model can return"
-            );
-        }
+        let gemini_api_key = non_empty("GEMINI_API_KEY");
+        let (embed, embed_model, embed_dims) =
+            embedding_from_env(qwen_api_key.is_some(), gemini_api_key.is_some())?;
         Ok(Self {
             report_at: report_at.parse().with_context(|| {
                 format!("DANCHO_WEB_COST_REPORT_AT={report_at} is not a time of day")
@@ -175,6 +168,7 @@ impl Config {
             model,
             api_base: non_empty("DANCHO_WEB_API_BASE").unwrap_or_else(|| DEFAULT_API_BASE.into()),
             qwen_api_key,
+            embed,
             embed_model,
             embed_dims,
             anthropic_api_key: non_empty("ANTHROPIC_API_KEY"),
@@ -196,7 +190,7 @@ impl Config {
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
             extract: non_empty("DANCHO_WEB_EXTRACT"),
             youtube: non_empty("DANCHO_WEB_YOUTUBE"),
-            gemini_api_key: non_empty("GEMINI_API_KEY"),
+            gemini_api_key,
             elevenlabs_api_key: non_empty("ELEVENLABS_API_KEY"),
             elevenlabs_voice: non_empty("ELEVENLABS_VOICE"),
             image_model: non_empty("DANCHO_WEB_IMAGE_MODEL")
@@ -207,6 +201,27 @@ impl Config {
                 .map(|u| u.trim_end_matches('/').to_owned()),
         })
     }
+}
+
+fn embedding_from_env(
+    qwen: bool,
+    gemini: bool,
+) -> Result<(Option<crate::retrieve::Backend>, String, usize)> {
+    let embed =
+        crate::retrieve::Backend::choose(non_empty("DANCHO_WEB_EMBED").as_deref(), qwen, gemini)?;
+    let backend = embed.unwrap_or(crate::retrieve::Backend::Qwen);
+    let model =
+        non_empty("DANCHO_WEB_EMBED_MODEL").unwrap_or_else(|| backend.default_model().into());
+    let dims = match non_empty("DANCHO_WEB_EMBED_DIMS") {
+        Some(raw) => raw
+            .parse()
+            .with_context(|| format!("DANCHO_WEB_EMBED_DIMS={raw} is not a count"))?,
+        None => backend.default_dims(),
+    };
+    if !backend.allows_dims(dims) {
+        bail!("DANCHO_WEB_EMBED_DIMS={dims} is not a dimension this embedding model can return");
+    }
+    Ok((embed, model, dims))
 }
 
 fn auth_from_env() -> Result<Auth> {
