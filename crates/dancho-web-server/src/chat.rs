@@ -101,6 +101,12 @@ const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long a model may go without sending anything, mid-reply, before the reply
 /// is given up: a research reply once hung twenty minutes on a stalled stream.
 const STREAM_IDLE: std::time::Duration = std::time::Duration::from_mins(5);
+/// How long any request to the model may go without its first word before it
+/// is sent again: Kimi once sat 23 minutes on the request after a search, and
+/// the same question asked again began in seconds.
+const FIRST_EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Times a silent request is sent again before the reply is given up.
+const SILENT_RETRIES: usize = 1;
 /// Starts the trace note that lists the cited pages the model never read.
 const CITED_UNREAD: &str = "cited from search results only";
 /// Text this short before a file is made says what is about to be done.
@@ -185,6 +191,7 @@ pub struct Engine {
     research_budget: std::time::Duration,
     answer_wait: std::time::Duration,
     stream_idle: std::time::Duration,
+    first_event_wait: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
     pub live: Arc<crate::live::Live>,
     pub queue: Arc<crate::queue::Queue>,
@@ -676,20 +683,25 @@ const NOTES_PROMPT: &str = "You take notes from one source for a research report
      the page each comes from. Leave out everything else. If nothing bears on them, write only \
      \"Nothing relevant.\" Write in the source's language.";
 
+/// How long a section's or a source's notes may keep the model silent, at the start or between words.
+const SECTION_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 async fn map_section_text(
     mut session: Box<dyn ModelSession>,
     ask: String,
 ) -> Result<(String, dancho_protocol::TokenUsage), String> {
-    let mut stream = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        session.next(TurnInput::User { content: ask }),
-    )
-    .await
-    .map_err(|_| "the section took too long".to_owned())?
-    .map_err(|e| e.to_string())?;
+    let too_long = |_| "the section took too long".to_owned();
+    let mut stream =
+        tokio::time::timeout(SECTION_WAIT, session.next(TurnInput::User { content: ask }))
+            .await
+            .map_err(too_long)?
+            .map_err(|e| e.to_string())?;
     let mut out = String::new();
     let mut usage = dancho_protocol::TokenUsage::default();
-    while let Some(event) = stream.next().await {
+    while let Some(event) = tokio::time::timeout(SECTION_WAIT, stream.next())
+        .await
+        .map_err(too_long)?
+    {
         match event.map_err(|e| e.to_string())? {
             ModelEvent::TextDelta { text } => out.push_str(&text),
             ModelEvent::Usage { usage: part } => {
@@ -747,6 +759,7 @@ impl Engine {
             research_budget: RESEARCH_BUDGET,
             answer_wait: ANSWER_WAIT,
             stream_idle: STREAM_IDLE,
+            first_event_wait: FIRST_EVENT_WAIT,
             busy: Arc::default(),
             live: Arc::default(),
             queue: Arc::default(),
@@ -877,6 +890,13 @@ impl Engine {
     #[must_use]
     pub fn with_stream_idle(mut self, idle: std::time::Duration) -> Self {
         self.stream_idle = idle;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_first_event_wait(mut self, wait: std::time::Duration) -> Self {
+        self.first_event_wait = wait;
         self
     }
 
@@ -2022,7 +2042,7 @@ impl Engine {
         let mut first_request = true;
         loop {
             let continuing = stitch_from.is_some();
-            let mut asked_at = Some(Instant::now());
+            let asked_at = Instant::now();
             // Only the first request: after it there is a reply the backup cannot take up.
             let opening = first_request;
             first_request = false;
@@ -2035,19 +2055,42 @@ impl Engine {
                     None => std::future::pending().await,
                 }
             };
+            tokio::pin!(patience);
             draft.recorder.mark("model_asked");
-            // Stop closes `tx`; a model thinking in silence must still hear it.
-            let mut stream = tokio::select! {
-                next = session.next(input) => match next {
-                    Ok(stream) => stream,
-                    Err(error) => return Ending::Failed(error.to_string()),
-                },
-                () = tx.closed() => return Ending::Cancelled,
-                waited = patience => {
-                    return Ending::Failed(format!("no answer in {} s", waited.as_secs()));
+            let mut retries = 0;
+            // The history moves on only once a stream ends, so a silent request
+            // can be sent again as it was.
+            let (mut stream, first) = loop {
+                let asked = async {
+                    let mut stream = session.next(input.clone()).await?;
+                    let first = stream.next().await;
+                    Ok::<_, ModelError>((stream, first))
+                };
+                // Stop closes `tx`; a model thinking in silence must still hear it.
+                tokio::select! {
+                    asked = asked => match asked {
+                        Ok(asked) => break asked,
+                        Err(error) => return Ending::Failed(error.to_string()),
+                    },
+                    () = tx.closed() => return Ending::Cancelled,
+                    waited = &mut patience => {
+                        return Ending::Failed(format!("no answer in {} s", waited.as_secs()));
+                    }
+                    () = tokio::time::sleep(self.first_event_wait) => {
+                        let waited = self.first_event_wait.as_secs();
+                        if retries == SILENT_RETRIES {
+                            return Ending::Failed(format!(
+                                "no answer in {waited} s, asked {} times",
+                                retries + 1
+                            ));
+                        }
+                        retries += 1;
+                        draft.recorder.note(format!("asked again after {waited} s of silence"));
+                    }
                 }
-                () = tokio::time::sleep(self.stream_idle) => return self.went_quiet(),
             };
+            draft.recorder.began(asked_at.elapsed());
+            let mut first = Some(first);
             let mut calls: Vec<ToolCall> = Vec::new();
             // Files shown as being written while their text streams in as arguments.
             let mut announced: Vec<String> = Vec::new();
@@ -2057,15 +2100,18 @@ impl Engine {
             // A continuation carries on the same paragraph instead of opening a new one.
             let mut needs_break = !draft.text.is_empty() && !continuing;
             loop {
-                let event = tokio::select! {
-                    event = stream.next() => event,
-                    () = tx.closed() => return Ending::Cancelled,
-                    () = tokio::time::sleep(self.stream_idle) => return self.went_quiet(),
+                let event = match first.take() {
+                    Some(Some(event)) => event,
+                    Some(None) => break,
+                    None => tokio::select! {
+                        event = stream.next() => match event {
+                            Some(event) => event,
+                            None => break,
+                        },
+                        () = tx.closed() => return Ending::Cancelled,
+                        () = tokio::time::sleep(self.stream_idle) => return self.went_quiet(),
+                    },
                 };
-                let Some(event) = event else { break };
-                if let Some(asked_at) = asked_at.take() {
-                    draft.recorder.began(asked_at.elapsed());
-                }
                 let event = match event {
                     Ok(event) => event,
                     Err(error) => return Ending::Failed(error.to_string()),
