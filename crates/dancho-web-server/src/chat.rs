@@ -198,6 +198,8 @@ pub struct Engine {
     pub folder_view: crate::sources::FolderView,
     /// One weekly refresh of link sources, shared by clones of this engine.
     pub refresh_started: Arc<AtomicBool>,
+    /// Drive folders being synced now, as `project/folder`.
+    pub folder_syncs: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Clone)]
@@ -679,6 +681,7 @@ impl Engine {
             splitter: Arc::new(crate::recording::Splitter::system()),
             folder_view: crate::sources::drive_folders(),
             refresh_started: Arc::default(),
+            folder_syncs: Arc::default(),
         }
     }
 

@@ -520,7 +520,7 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
             role: "owner".into(),
         },
         members,
-        folders: crate::sources::folders(&engine.pool, id).await?,
+        folders: crate::sources::folders(engine, id).await?,
     }))
 }
 
