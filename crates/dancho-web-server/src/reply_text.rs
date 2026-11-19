@@ -139,7 +139,7 @@ pub fn renumber(text: &str, sources: &[Source]) -> (String, Vec<Source>) {
 }
 
 /// Each `[n](url of source n)` in a line, as (start, index of its `]`, n - 1).
-fn cited(line: &str, sources: &[Source]) -> Vec<(usize, usize, usize)> {
+pub(crate) fn cited(line: &str, sources: &[Source]) -> Vec<(usize, usize, usize)> {
     let bytes = line.as_bytes();
     let mut found = Vec::new();
     let mut i = 0;
