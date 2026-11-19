@@ -30,6 +30,8 @@ pub const OUTLINE: &str = "project_outline";
 /// Notes on every section of one file, for a summary or any task that has to
 /// see more than a few parts.
 pub const COVER: &str = "cover_project_file";
+/// One page shown to a vision model.
+pub const VIEW: &str = "view_project_page";
 pub const MEMORY: &str = "update_project_memory";
 pub const CHATS: &str = "search_project_chats";
 /// Twice the person's own note: a project gathers decisions and progress.
@@ -2039,6 +2041,7 @@ async fn cited_text(
 }
 
 /// What a chat in a project is told about it.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Context {
     pub name: String,
     pub instructions: String,
@@ -2058,6 +2061,8 @@ pub struct Context {
     pub memory: String,
     /// Its chats leave out the person's own note and the family's.
     pub project_only: bool,
+    /// A page can be shown to the vision model with `view_project_page`.
+    pub viewable: bool,
 }
 
 impl Context {
@@ -2162,6 +2167,7 @@ pub async fn context(
         memory,
         // Members share the project's note, so their own notes stay out of it.
         project_only: memory_mode == PROJECT_ONLY || shared,
+        viewable: false,
     }))
 }
 
@@ -3031,6 +3037,70 @@ pub(crate) fn page_labels(text: &str) -> Vec<(i64, String)> {
         .filter_map(page_mark)
         .filter_map(|mark| Some((mark.number, mark.label?)))
         .collect()
+}
+
+/// A page of a project file to be looked at.
+pub struct PageToView {
+    pub file_id: String,
+    pub name: String,
+    pub media_type: String,
+    /// Its place in the file, as the renderer counts.
+    pub number: i64,
+    pub label: Option<String>,
+    /// The text already read from it.
+    pub text: String,
+}
+
+/// The page that prints `printed` (or the slide numbered so) of the file
+/// called `name`. Only PDFs, decks and photos have pages to draw.
+pub(crate) async fn page_to_view(
+    pool: &SqlitePool,
+    project: &str,
+    name: &str,
+    printed: i64,
+) -> Result<PageToView, String> {
+    let (name, text) = file_text(pool, project, name).await?;
+    let (file_id, media_type): (String, String) = sqlx::query_as(
+        "SELECT pf.file_id, f.media_type FROM project_files pf JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? AND pf.name = ? AND pf.status = 'ready' AND pf.enabled = 1 \
+         ORDER BY pf.added_at LIMIT 1",
+    )
+    .bind(project)
+    .bind(&name)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let number = match media_type.as_str() {
+        "application/pdf" => page_at(pool, project, &file_id, printed)
+            .await
+            .map_err(|e| e.to_string())?,
+        crate::docs::PPTX | crate::docs::PPT => printed,
+        "image/jpeg" | "image/png" | "image/webp" => 1,
+        _ => {
+            return Err(format!(
+                "{name} has no pages to look at; read its text instead"
+            ));
+        }
+    };
+    let mut lines = text
+        .lines()
+        .skip_while(|line| page_marker(line) != Some(number));
+    let Some(marker) = lines.next() else {
+        return Err(format!("{name} has no page {printed}"));
+    };
+    let label = page_mark(marker).and_then(|mark| mark.label);
+    let text = lines
+        .take_while(|line| page_marker(line).is_none())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(PageToView {
+        file_id,
+        name,
+        media_type,
+        number,
+        label,
+        text,
+    })
 }
 
 /// The page of the file that prints `printed`, or `printed` itself when the
