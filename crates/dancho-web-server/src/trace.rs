@@ -127,6 +127,10 @@ impl Recorder {
         self.trace.tools.iter().map(|tool| tool.output.as_str())
     }
 
+    pub fn tools(&self) -> &[ToolTrace] {
+        &self.trace.tools
+    }
+
     pub fn has_tools(&self) -> bool {
         !self.trace.tools.is_empty()
     }
