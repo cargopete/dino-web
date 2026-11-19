@@ -486,7 +486,8 @@ async fn scope(pool: &SqlitePool, project: &str, ask: &Ask) -> anyhow::Result<Sc
 
 async fn find_file(pool: &SqlitePool, project: &str, name: &str) -> anyhow::Result<String> {
     let files: Vec<(String, String)> = sqlx::query_as(
-        "SELECT file_id, name FROM project_files WHERE project_id = ? ORDER BY added_at, name",
+        "SELECT file_id, name FROM project_files WHERE project_id = ? AND enabled = 1 \
+         ORDER BY added_at, name",
     )
     .bind(project)
     .fetch_all(pool)
@@ -542,7 +543,7 @@ async fn lexical_ids(pool: &SqlitePool, scope: &Scope, matching: &str) -> anyhow
          JOIN project_files pf ON pf.project_id = project_passages.project_id \
            AND pf.file_id = project_passages.file_id \
          WHERE project_passages MATCH ? AND project_passages.project_id = ? \
-           AND pf.status = 'ready' \
+           AND pf.status = 'ready' AND pf.enabled = 1 \
            AND (? IS NULL OR project_passages.file_id = ?) \
            AND (? IS NULL OR project_passages.page >= ?) \
            AND (? IS NULL OR project_passages.page <= ?) \
@@ -579,7 +580,7 @@ async fn vectors(
         "SELECT v.passage_rowid, v.embedding FROM project_vectors v \
          JOIN project_passages p ON p.rowid = v.passage_rowid \
          JOIN project_files pf ON pf.project_id = v.project_id AND pf.file_id = v.file_id \
-         WHERE v.project_id = ? AND v.model = ? AND pf.status = 'ready' \
+         WHERE v.project_id = ? AND v.model = ? AND pf.status = 'ready' AND pf.enabled = 1 \
            AND (? IS NULL OR v.file_id = ?) \
            AND (? IS NULL OR p.page >= ?) \
            AND (? IS NULL OR p.page <= ?)",

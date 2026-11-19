@@ -7,12 +7,17 @@ import { useI18n, type Strings } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
 import type { ChatSummary, Project, ProjectFile, ProjectSummary } from "@/lib/types";
 import { ChatItem } from "./ChatItem";
-import { IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
+import { FilePreview } from "./FilePreview";
+import { IconChevron, IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 4000;
 const ACCEPT = DOCUMENT_ACCEPT;
 
 type Pending = { key: number; name: string; progress: number; error?: string };
+type Sort = "added" | "name" | "size";
+
+// Past this many files the list gets a filter, a sort and bulk removal.
+const MANY = 6;
 
 const inflight = (status: string) => status === "queued" || status === "reading" || status === "indexing";
 
@@ -57,7 +62,14 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
+  const [sort, setSort] = useState<Sort>("added");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const picker = useRef<HTMLInputElement>(null);
+  const replacer = useRef<HTMLInputElement>(null);
+  const replacing = useRef<string | null>(null);
   const seq = useRef(0);
   const reading = project?.files.some((file) => inflight(file.status)) ?? false;
 
@@ -146,12 +158,18 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
         fail(t.projectFileErrors.too_large);
         return;
       }
+      const same = project.files.find((f) => f.name.toLowerCase() === file.name.toLowerCase());
+      if (same && !window.confirm(t.fileReplaceConfirm(same.name))) {
+        setPending((ps) => ps.filter((p) => p.key !== key));
+        return;
+      }
       try {
         const upload = await uploadProjectFile(file, (ratio) => {
           const progress = Math.round(ratio * 100);
           setPending((ps) => ps.map((p) => (p.key === key ? { ...p, progress } : p)));
         });
-        await api.projects.addFile(id, upload.id);
+        if (same) await api.projects.replaceFile(id, same.id, upload.id);
+        else await api.projects.addFile(id, upload.id);
         setPending((ps) => ps.filter((p) => p.key !== key));
         update(await api.projects.get(id));
       } catch (e) {
@@ -185,6 +203,57 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       setProblem(reason(e));
     }
   };
+
+  const removeSelected = async () => {
+    const ids = [...selected];
+    if (!ids.length || !window.confirm(t.confirmRemoveFiles(ids.length))) return;
+    try {
+      for (const file of ids) await api.projects.removeFile(id, file);
+    } catch (e) {
+      setProblem(reason(e));
+    }
+    setSelected(new Set());
+    update(await api.projects.get(id));
+  };
+
+  // The project again after a change, as its mode and usage follow from the files.
+  const changeFile = async (run: () => Promise<unknown>) => {
+    try {
+      await run();
+      update(await api.projects.get(id));
+    } catch (e) {
+      setProblem(reason(e));
+    }
+  };
+
+  const replace = async (target: string, file: File) => {
+    if (!kindOf(file.type, file.name)) {
+      setProblem(t.projectFileErrors.not_supported);
+      return;
+    }
+    if (file.size > MAX_PROJECT_FILE_BYTES) {
+      setProblem(t.projectFileErrors.too_large);
+      return;
+    }
+    await changeFile(async () => {
+      const upload = await uploadProjectFile(file, () => {});
+      const next = await api.projects.replaceFile(id, target, upload.id);
+      setOpen(next.id);
+    });
+  };
+
+  const q = filter.trim().toLowerCase();
+  const many = project.files.length > MANY;
+  const shownFiles = project.files
+    .filter((f) => !q || f.name.toLowerCase().includes(q) || f.description.toLowerCase().includes(q))
+    .sort((a, b) => (sort === "name" ? a.name.localeCompare(b.name) : sort === "size" ? b.chars - a.chars : 0));
+  const toggle = (file: string) =>
+    setSelected((s) => {
+      const next = new Set(s);
+      if (next.has(file)) next.delete(file);
+      else next.add(file);
+      return next;
+    });
 
   const remove = async () => {
     if (!window.confirm(t.confirmDeleteProject(project.name))) return;
@@ -294,12 +363,52 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                 void add(files);
               }}
             />
+            <input
+              ref={replacer}
+              type="file"
+              accept={ACCEPT}
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                const target = replacing.current;
+                replacing.current = null;
+                if (file && target) void replace(target, file);
+              }}
+            />
           </div>
           <p className="mt-1 text-sm text-muted">
             {t.projectFilesLead} {t.projectUsage(project.used.files, project.limits.files, project.used.chars, project.limits.chars)}
             {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole" ? t.projectWhole : t.projectSearch}</>}
             {project.files.some((f) => inflight(f.status)) && <> {t.projectWhileReading}</>}
           </p>
+          {many && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder={t.filterFiles}
+                aria-label={t.filterFiles}
+                className="min-w-0 flex-1 rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+              />
+              <select
+                value={sort}
+                onChange={(e) => setSort(e.target.value as Sort)}
+                aria-label={t.sortFiles}
+                className="rounded-[6px] border border-line-hi bg-bg px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
+              >
+                <option value="added">{t.sortAdded}</option>
+                <option value="name">{t.sortName}</option>
+                <option value="size">{t.sortSize}</option>
+              </select>
+              {selected.size > 0 && (
+                <button type="button" onClick={() => void removeSelected()} className={`${button} hover:border-rust hover:text-rust`}>
+                  {t.removeSelected(selected.size)}
+                </button>
+              )}
+            </div>
+          )}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -318,7 +427,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               <p className="px-1 text-sm text-faint">{t.projectNoFiles}</p>
             ) : (
               <ul className="flex flex-col gap-1.5">
-                {project.files.map((f) => {
+                {shownFiles.map((f) => {
                   const summary = fileSummary(f, t);
                   const failed = f.status === "failed";
                   const live = inflight(f.status);
@@ -332,9 +441,19 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                           ? t.fileReading(f.read_pages, f.pages)
                           : summary;
                   return (
-                    <li key={f.id} className="rounded-[8px] border border-line bg-elev px-3 py-1.5 text-sm">
+                    <li key={f.id} className={`rounded-[8px] border border-line bg-elev px-3 py-1.5 text-sm ${f.enabled ? "" : "opacity-70"}`}>
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <IconPage width={15} height={15} className="shrink-0 text-faint" />
+                        {many ? (
+                          <input
+                            type="checkbox"
+                            checked={selected.has(f.id)}
+                            onChange={() => toggle(f.id)}
+                            aria-label={t.selectFile(f.name)}
+                            className="size-4 shrink-0 accent-accent"
+                          />
+                        ) : (
+                          <IconPage width={15} height={15} className="shrink-0 text-faint" />
+                        )}
                         {f.status === "ready" ? (
                           <a href={f.url} className="min-w-0 flex-1 truncate text-ink hover:text-accent">
                             {f.name}
@@ -342,6 +461,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                         ) : (
                           <span className="min-w-0 flex-1 truncate text-ink">{f.name}</span>
                         )}
+                        {!f.enabled && <span className="label shrink-0 text-faint">{t.fileOff}</span>}
                         {live && (
                           <span className="label shrink-0 normal-case tracking-normal text-muted" role="status">
                             {label}
@@ -352,10 +472,38 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                             {t.fileRetry}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setOpen(open === f.id ? null : f.id)}
+                          aria-expanded={open === f.id}
+                          aria-label={`${t.fileDetails}: ${f.name}`}
+                          title={t.fileDetails}
+                          className={`${icon} size-7 hover:text-ink`}
+                        >
+                          <IconChevron width={14} height={14} className={`transition-transform ${open === f.id ? "rotate-90" : ""}`} />
+                        </button>
                         <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
                           <IconClose width={14} height={14} />
                         </button>
                       </div>
+                      {open === f.id && (
+                        <FileDetails
+                          file={f}
+                          onNote={(description) => void changeFile(() => api.projects.changeFile(id, f.id, { description }))}
+                          onSwitch={() => void changeFile(() => api.projects.changeFile(id, f.id, { enabled: !f.enabled }))}
+                          onPreview={() => setPreviewing(f.id)}
+                          onReplace={() => {
+                            replacing.current = f.id;
+                            replacer.current?.click();
+                          }}
+                          onRestore={(version) =>
+                            void changeFile(async () => {
+                              const next = await api.projects.restoreFile(id, f.id, version);
+                              setOpen(next.id);
+                            })
+                          }
+                        />
+                      )}
                       {live && (
                         <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-inset" aria-hidden="true">
                           <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.max(4, f.progress)}%` }} />
@@ -424,6 +572,67 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           )}
         </section>
       </div>
+      {previewing && <FilePreview project={id} file={previewing} onClose={() => setPreviewing(null)} />}
+    </div>
+  );
+}
+
+type DetailsProps = {
+  file: ProjectFile;
+  onNote: (description: string) => void;
+  onSwitch: () => void;
+  onPreview: () => void;
+  onReplace: () => void;
+  onRestore: (version: string) => void;
+};
+
+function FileDetails({ file, onNote, onSwitch, onPreview, onReplace, onRestore }: DetailsProps) {
+  const { t } = useI18n();
+  const link = "label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent disabled:text-faint disabled:no-underline";
+  return (
+    <div className="mt-2 flex flex-col gap-2.5 border-t border-line pt-2.5 pb-1">
+      <label className="flex flex-col gap-1">
+        <span className="label text-faint">{t.fileNote}</span>
+        <textarea
+          defaultValue={file.description}
+          maxLength={300}
+          rows={2}
+          placeholder={t.fileNotePlaceholder}
+          onBlur={(e) => {
+            if (e.currentTarget.value.trim() !== file.description) onNote(e.currentTarget.value);
+          }}
+          className="w-full resize-y rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+        />
+      </label>
+      {!file.enabled && <p className="text-xs text-muted">{t.fileOffLead}</p>}
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+        <button type="button" onClick={onPreview} disabled={file.status !== "ready"} className={link}>
+          {t.filePreview}
+        </button>
+        <button type="button" onClick={onSwitch} className={link}>
+          {file.enabled ? t.fileSwitchOff : t.fileSwitchOn}
+        </button>
+        <button type="button" onClick={onReplace} className={link}>
+          {t.fileReplace}
+        </button>
+      </div>
+      {file.versions.length > 0 && (
+        <div>
+          <p className="label text-faint">{t.fileVersions}</p>
+          <ul className="mt-1 flex flex-col gap-1">
+            {file.versions.map((v) => (
+              <li key={v.id} className="flex items-center gap-3 text-xs text-muted">
+                <span className="min-w-0 flex-1 truncate">
+                  {v.name} · {new Date(v.replaced_at).toLocaleDateString()}
+                </span>
+                <button type="button" onClick={() => onRestore(v.id)} className="label shrink-0 text-accent hover:underline">
+                  {t.fileRestore}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

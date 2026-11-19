@@ -3556,6 +3556,20 @@ fn system_prompt(
     )
 }
 
+fn notes_rule(notes: &[(String, String)]) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = notes
+        .iter()
+        .map(|(name, note)| format!("{name}: {note}"))
+        .collect();
+    format!(
+        "\n\nWhat the person says about some of the files, which you keep to: {}.",
+        listed.join("; ")
+    )
+}
+
 fn project_rule(project: &crate::projects::Context) -> String {
     use std::fmt::Write as _;
 
@@ -3625,6 +3639,7 @@ fn project_rule(project: &crate::projects::Context) -> String {
             );
         }
     }
+    rule.push_str(&notes_rule(&project.notes));
     if !project.gaps.is_empty() {
         let _ = write!(
             rule,
@@ -4009,6 +4024,7 @@ pub(crate) mod tests {
             whole: Some(Vec::new()),
             pending: Vec::new(),
             gaps: Vec::new(),
+            notes: Vec::new(),
         };
         assert!(project_rule(&empty).contains("no files yet"));
     }

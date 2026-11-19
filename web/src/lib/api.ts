@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FilePreview, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -105,6 +105,16 @@ export const api = {
     remove: (id: string) => call<void>(`/projects/${id}`, { method: "DELETE" }),
     addFile: (id: string, file: string) =>
       call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file }) }),
+    replaceFile: (id: string, file: string, upload: string) =>
+      call<ProjectFile>(`/projects/${id}/files/${file}`, { method: "PUT", body: JSON.stringify({ file: upload }) }),
+    changeFile: (id: string, file: string, patch: { name?: string; description?: string; enabled?: boolean }) =>
+      call<ProjectFile>(`/projects/${id}/files/${file}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    restoreFile: (id: string, file: string, version: string) =>
+      call<ProjectFile>(`/projects/${id}/files/${file}/restore`, { method: "POST", body: JSON.stringify({ version }) }),
+    fileText: (id: string, file: string, part: number) =>
+      call<FilePreview>(`/projects/${id}/files/${file}/text?part=${part}`),
+    saveAnswer: (id: string, message: string) =>
+      call<ProjectFile[]>(`/projects/${id}/answers`, { method: "POST", body: JSON.stringify({ message }) }),
     retryFile: (id: string, file: string) =>
       call<ProjectFile>(`/projects/${id}/files/${file}/retry`, { method: "POST" }),
     removeFile: (id: string, file: string) => call<void>(`/projects/${id}/files/${file}`, { method: "DELETE" }),

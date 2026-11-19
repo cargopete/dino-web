@@ -56,7 +56,13 @@ export type ProjectFile = {
   ocr_pages: number;
   error: string | null;
   error_code: string | null;
+  description: string;
+  // Off: kept, but never read or searched in a chat.
+  enabled: boolean;
+  // Earlier uploads this one replaced, newest first.
+  versions: { id: string; name: string; replaced_at: string }[];
 };
+export type FilePreview = { name: string; part: number; parts: number; text: string };
 // "whole": the files go to the model in full; "search": it searches them.
 export type Project = ProjectSummary & {
   instructions: string;

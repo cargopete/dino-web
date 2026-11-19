@@ -6,6 +6,7 @@ import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { SaveAsPdf } from "./SaveAsPdf";
 import { SaveAsWord } from "./SaveAsWord";
+import { SaveToProject } from "./SaveToProject";
 import { Pictures, Sources } from "./Sources";
 import { Thinking } from "./Thinking";
 import { ToolRow } from "./ToolRow";
@@ -22,12 +23,15 @@ type Props = {
   onSend?: (text: string) => void;
   onContinue?: () => void;
   onSplit?: (replyId: string) => void;
+  // The chat's project, which a reply can be saved to.
+  project?: string;
 };
 
-export function TurnView({ turn, names, latest, ghost, restore, onSend, onContinue, onSplit }: Props) {
+export function TurnView({ turn, names, latest, ghost, restore, onSend, onContinue, onSplit, project }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onContinue={onContinue} onSplit={onSplit} />;
+  // A sensitive chat stores stand-ins, which would be saved in place of the words.
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onContinue={onContinue} onSplit={onSplit} project={restore ? undefined : project} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -62,7 +66,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit, project }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -127,6 +131,7 @@ function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
               <SaveAsPdf turn={turn} article={article} />
               {turn.parts.some((p) => p.kind === "text" && p.text.trim()) && <SaveAsWord turn={turn} />}
+              {project && !ghost && <SaveToProject project={project} messageId={turn.messageId} />}
             </div>
           )}
         </div>
