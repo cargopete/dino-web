@@ -302,6 +302,10 @@ const en = {
   addFiles: "Add files",
   projectWhole: "Short enough to be read in full in every chat.",
   projectSearch: "Too long to read in full, so dancho searches them for each question.",
+  projectMixed: (inFiles: number, inChars: number, searched: number, searchedChars: number) =>
+    `Read in full in every chat: ${inFiles === 1 ? "1 file" : `${inFiles} files`} (${amount(inChars)} characters). Searched for each question: ${searched === 1 ? "1 file" : `${searched} files`} (${amount(searchedChars)}).`,
+  fileInContext: "read in full",
+  fileSearched: "searched",
   fileNotAdded: "Not added",
   projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
     `${files} of ${maxFiles} files, ${amount(chars)} of ${amount(maxChars)} characters`,
@@ -632,6 +636,10 @@ const bg: Strings = {
   addFiles: "Добави файлове",
   projectWhole: "Достатъчно кратки, за да се четат изцяло във всеки чат.",
   projectSearch: "Твърде дълги, за да се четат изцяло, затова dancho търси в тях при всеки въпрос.",
+  projectMixed: (inFiles: number, inChars: number, searched: number, searchedChars: number) =>
+    `Четат се изцяло във всеки чат: ${inFiles === 1 ? "1 файл" : `${inFiles} файла`} (${amount(inChars)} знака). Търси се в тях при всеки въпрос: ${searched === 1 ? "1 файл" : `${searched} файла`} (${amount(searchedChars)}).`,
+  fileInContext: "чете се изцяло",
+  fileSearched: "търси се в него",
   fileNotAdded: "Не е добавен",
   projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
     `${files} от ${maxFiles} файла, ${amount(chars)} от ${amount(maxChars)} знака`,

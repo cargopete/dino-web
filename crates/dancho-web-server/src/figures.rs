@@ -166,19 +166,48 @@ fn reached(written: &str, sums: &Sums) -> bool {
 /// messages, gives. Whole ones are left alone: "20%" is as often a manner of
 /// speaking.
 pub fn unseen_percentages(made: &Value, seen: &[&str], own: &[&str]) -> Vec<String> {
-    let known: HashSet<String> = seen
-        .iter()
-        .chain(own)
-        .flat_map(|text| numbers(text))
-        .map(|(written, _)| canonical(written))
-        .collect();
     let mut texts = Vec::new();
     strings(made, &mut texts);
+    let mut seen = seen.to_vec();
+    seen.extend(own);
+    unseen(&texts, &seen, (true, own))
+}
+
+/// Numbers written with a decimal in a reply from a project, such as a grade,
+/// a dose or a sum, whose number is nowhere in `seen`.
+pub fn unseen_decimals(reply: &str, seen: &[&str]) -> Vec<String> {
+    unseen(&[reply], seen, (false, &[]))
+}
+
+/// Of `figures`, those whose number is still in none of `texts`.
+pub fn still_unseen(figures: Vec<String>, texts: &[&str]) -> Vec<String> {
+    let known = known(texts);
+    figures
+        .into_iter()
+        .filter(|figure| !known.contains(&canonical(figure.trim_end_matches('%'))))
+        .collect()
+}
+
+fn known(texts: &[&str]) -> HashSet<String> {
+    texts
+        .iter()
+        .flat_map(|text| numbers(text))
+        .map(|(written, _)| canonical(written))
+        .collect()
+}
+
+/// `own` are the person's messages, whose numbers a figure may be worked out from.
+fn unseen(texts: &[&str], seen: &[&str], (percent_only, own): (bool, &[&str])) -> Vec<String> {
+    let known = known(seen);
     let mut unseen: Vec<String> = Vec::new();
     let mut sums: Option<Sums> = None;
     for (written, percent) in texts.iter().flat_map(|text| numbers(text)) {
-        let figure = format!("{written}%");
-        if percent
+        let figure = if percent {
+            format!("{written}%")
+        } else {
+            written.to_owned()
+        };
+        if (percent || !percent_only)
             && written.contains(['.', ','])
             && !known.contains(&canonical(written))
             && !unseen.contains(&figure)
@@ -249,6 +278,15 @@ mod tests {
             .count();
         assert!(one < 200, "{one} of 999 figures to one decimal");
         assert!(two < 1000, "{two} of 9999 figures to two decimals");
+    }
+
+    #[test]
+    fn a_decimal_in_a_reply_is_checked_against_the_files() {
+        let reply = "Оценката е 5,50, дозата 2.5 mg, а наемът 500 лв. на месец (виж [1](/api/files/a#page=3)).";
+        let seen = ["Наем: 500 лв.", "Доза 2,5 mg два пъти дневно."];
+        assert_eq!(unseen_decimals(reply, &seen), ["5,50"]);
+        assert!(still_unseen(vec!["5,50".into()], &["Средна оценка 5.5"]).is_empty());
+        assert_eq!(still_unseen(vec!["10,7%".into()], &["11%"]), ["10,7%"]);
     }
 
     #[test]

@@ -163,6 +163,24 @@ impl Lang {
         }
     }
 
+    /// Added to a project reply whose figures are in nothing it read and in none
+    /// of the project's files.
+    pub fn unchecked_answer(self, figures: &[String]) -> String {
+        let figures = figures.join(", ");
+        match self {
+            Self::En => format!(
+                "\n\nThese figures are not in the project's files or anything I read: \
+                 {figures}. They may be worked out from them or come from memory, so check \
+                 them against the files."
+            ),
+            Self::Bg => format!(
+                "\n\nТези числа ги няма във файловете на проекта, нито в прочетеното: \
+                 {figures}. Може да са сметнати от тях или да са по памет, затова ги провери \
+                 във файловете."
+            ),
+        }
+    }
+
     /// Shown in place of a blank failure when the model declines a request.
     pub fn cannot_help(self) -> &'static str {
         match self {
