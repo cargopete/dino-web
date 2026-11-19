@@ -6,6 +6,7 @@ text textbook and a scanned PDF for the server tests.
 """
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -213,7 +214,7 @@ def check_structure(tmp):
     assert "• Rent" not in text, "the running footer was kept"
     assert "[figure] Figure 1.1 Monthly rent" in text, text
     assert "|Month|Rent|\n|---|---|\n|May|500|" in text, text
-    assert text.count("Month") == 1, text
+    assert len(re.findall(r"\bMonth\b", text)) == 1, text
 
     text = run_extract(docx_path, DOCX, ocr=False)
     lines = text.splitlines()
