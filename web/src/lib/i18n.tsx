@@ -498,6 +498,10 @@ const en = {
   folderKeep: "Keep its files",
   folderRemove: "Remove its files",
   folderDisconnectLead: "Syncing stops. Keep the files it brought in, or remove them?",
+  addFromDrive: "From Google Drive",
+  connectDrive: "Connect Google Drive",
+  googleDisconnect: "Disconnect Google",
+  googleDisconnectConfirm: "Disconnect your Google account? Files already added stay, but are no longer fetched again.",
   linkErrors: {
     bad_link: "That link cannot be added.",
     unreachable: "The link could not be fetched.",
@@ -1025,6 +1029,10 @@ const bg: Strings = {
   folderKeep: "Запази файловете",
   folderRemove: "Махни файловете",
   folderDisconnectLead: "Синхронизирането спира. Да запазя ли файловете от папката, или да ги махна?",
+  addFromDrive: "От Google Drive",
+  connectDrive: "Свържи Google Drive",
+  googleDisconnect: "Откачи Google",
+  googleDisconnectConfirm: "Да откача ли акаунта ти в Google? Добавените файлове остават, но вече не се изтеглят наново.",
   linkErrors: {
     bad_link: "Тази връзка не може да се добави.",
     unreachable: "Връзката не можа да се изтегли.",

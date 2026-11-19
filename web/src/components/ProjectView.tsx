@@ -5,7 +5,8 @@ import { ApiError, api } from "@/lib/api";
 import { DOCUMENT_ACCEPT, isPhoto, isRecording, kindOf, MAX_PROJECT_FILE_BYTES, PHOTO_TYPES, RECORDING_ACCEPT } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
-import type { ChatSummary, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
+import type { ChatSummary, GoogleStatus, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
+import { pickDriveFiles } from "@/lib/drive";
 import { ChatItem, pinnedFirst } from "./ChatItem";
 import { FilePreview } from "./FilePreview";
 import { ProjectSearch } from "./ProjectSearch";
@@ -73,8 +74,9 @@ type Props = {
 };
 
 export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, models, onStart, onDeleted }: Props) {
-  const { t, chatTitle } = useI18n();
+  const { t, chatTitle, lang } = useI18n();
   const [project, setProject] = useState<Project | null>(null);
+  const [google, setGoogle] = useState<GoogleStatus | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [editingName, setEditingName] = useState(naming);
@@ -102,6 +104,10 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   useEffect(() => {
     api.projects.get(id).then(setProject, (e: Error) => setFailed(e.message));
   }, [id]);
+
+  useEffect(() => {
+    api.google.status().then(setGoogle, () => {});
+  }, []);
 
   useEffect(() => {
     if (!reading) return;
@@ -267,6 +273,43 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       setProblem(known ? `${known} ${(e as Error).message}` : (e as Error).message);
     } finally {
       setLinking(false);
+    }
+  };
+
+  // Not connected yet, the page goes to Google's consent screen and comes back.
+  const addFromDrive = async () => {
+    if (!google?.available) return;
+    if (!google.connected) {
+      window.location.href = api.google.connectUrl;
+      return;
+    }
+    setLinking(true);
+    try {
+      const { access_token } = await api.google.token();
+      const picked = await pickDriveFiles({ token: access_token, apiKey: google.picker_key ?? "", appId: google.app_id ?? "", locale: lang });
+      for (const doc of picked) {
+        try {
+          await api.projects.addDriveFile(id, doc.id);
+        } catch (e) {
+          setProblem(`${doc.name}: ${reason(e)}`);
+        }
+      }
+      update(await api.projects.get(id));
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "not_connected") setGoogle({ ...google, connected: false });
+      setProblem(reason(e));
+    } finally {
+      setLinking(false);
+    }
+  };
+
+  const disconnectGoogle = async () => {
+    if (!window.confirm(t.googleDisconnectConfirm)) return;
+    try {
+      await api.google.disconnect();
+      setGoogle(google && { ...google, connected: false });
+    } catch (e) {
+      setProblem(reason(e));
     }
   };
 
@@ -576,6 +619,16 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               <button type="submit" disabled={linking || !link.trim()} className={button}>
                 {linking ? t.linkAdding : t.addLink}
               </button>
+              {google?.available && (
+                <button type="button" disabled={linking} onClick={() => void addFromDrive()} className={button}>
+                  {google.connected ? t.addFromDrive : t.connectDrive}
+                </button>
+              )}
+              {google?.connected && (
+                <button type="button" onClick={() => void disconnectGoogle()} className="label text-muted underline decoration-line-hi underline-offset-4 hover:text-rust">
+                  {t.googleDisconnect}
+                </button>
+              )}
             </form>
           )}
           {project.folders.length > 0 && (
