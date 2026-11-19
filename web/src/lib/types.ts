@@ -29,7 +29,7 @@ export type Model = { key: string; name: string; level: Level; default: boolean;
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string; deck?: string };
+export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string; deck?: string; questions?: string[] };
 
 export type Rating = 1 | -1;
 

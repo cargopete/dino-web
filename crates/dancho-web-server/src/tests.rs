@@ -3051,6 +3051,91 @@ async fn a_reply_may_search_six_times() {
 }
 
 #[tokio::test]
+async fn a_research_reply_plans_and_may_search_far_more() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits.clone(), Arc::default()).await;
+    let plan = calling(
+        "p1",
+        "plan_research",
+        json!({ "questions": ["How warm is Sofia?", " ", "Will it rain?"] }),
+    );
+    let mut round: Vec<ModelEvent> = (0..12)
+        .flat_map(|i| searching(&format!("s{i}")).into_iter().take(1))
+        .collect();
+    round.push(ModelEvent::Finished {
+        reason: StopReason::ToolUse,
+    });
+    let factory = scripted(vec![
+        vec![plan, round, saying("A long report [1].")],
+        vec![searching("t1"), saying("Short.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Research the weather", "research": true })),
+    )
+    .await;
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("This is a research reply")
+    );
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .contains(&"plan_research".to_owned())
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        12,
+        "past the six of an ordinary reply"
+    );
+    let events = sse_events(&body);
+    let planned = events
+        .iter()
+        .find(|(n, d)| n == "tool_done" && d["id"] == "p1")
+        .unwrap();
+    assert_eq!(planned.1["ok"], true);
+    assert_eq!(planned.1["summary"], "How warm is Sofia? · Will it rain?");
+    assert!(
+        !events
+            .iter()
+            .any(|(n, d)| n == "tool_done" && d["ok"] == false)
+    );
+
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "And tomorrow?" })),
+    )
+    .await;
+    assert!(
+        !factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("This is a research reply")
+    );
+    assert!(
+        !factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .contains(&"plan_research".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn a_reply_out_of_time_searches_no_more_and_is_told_to_answer() {
     let hits = Arc::new(AtomicUsize::new(0));
     let endpoint = fake_serper(hits.clone(), Arc::default()).await;

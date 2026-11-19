@@ -28,8 +28,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const c = useChats(onUsage, me.usage.limit, setMemory);
   const allModels = useModels();
   const names = Object.fromEntries(allModels.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
-  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = []) =>
-    c.send(text, { model: models.current?.key, images, files, local });
+  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = [], research = false) =>
+    c.send(text, { model: models.current?.key, images, files, local, research });
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
   const projects = useProjects();
