@@ -18,6 +18,7 @@ mod ingest;
 mod lang;
 mod live;
 mod models;
+mod numerals;
 mod prices;
 mod projects;
 mod queue;

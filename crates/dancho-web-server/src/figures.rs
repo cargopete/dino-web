@@ -188,11 +188,16 @@ pub fn still_unseen(figures: Vec<String>, texts: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The numbers in `texts`, in digits or in words.
 fn known(texts: &[&str]) -> HashSet<String> {
     texts
         .iter()
-        .flat_map(|text| numbers(text))
-        .map(|(written, _)| canonical(written))
+        .flat_map(|text| {
+            numbers(text)
+                .into_iter()
+                .map(|(written, _)| canonical(written))
+                .chain(crate::numerals::values(text))
+        })
         .collect()
 }
 
@@ -287,6 +292,17 @@ mod tests {
         assert_eq!(unseen_decimals(reply, &seen), ["5,50"]);
         assert!(still_unseen(vec!["5,50".into()], &["Средна оценка 5.5"]).is_empty());
         assert_eq!(still_unseen(vec!["10,7%".into()], &["11%"]), ["10,7%"]);
+    }
+
+    /// The lecture of 2026-11-19, whose transcript says the length in words.
+    #[test]
+    fn a_figure_the_source_writes_in_words_is_not_flagged() {
+        let reply = "The lecture is 1.5 hours long, the break 0,5 hours and the fee 2.75 lv.";
+        let seen = ["So this lecture is one and a half hours, with a half hour break."];
+        assert_eq!(unseen_decimals(reply, &seen), ["2.75"]);
+        let seen = ["Лекцията е час и половина, с почивка от половин час."];
+        assert_eq!(unseen_decimals(reply, &seen), ["2.75"]);
+        assert!(still_unseen(vec!["2,75".into()], &["две цяло седемдесет и пет"]).is_empty());
     }
 
     #[test]

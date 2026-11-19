@@ -3839,11 +3839,11 @@ async fn admin_usage_adds_up_spend_per_user() {
 }
 
 /// Like `fake_extractor`, and a PDF whose body says "big" is sixty pages long,
-/// with one sentence about a deposit on page 42. "scan" is a mixed scan:
-/// one OCR'd page and one page with nothing to read. "slow" pauses between
-/// pages. "bad" cannot be read. "retry" fails once, then reads. "printed" is
-/// "big" with the book's own page numbers, twenty behind the PDF's. "slides"
-/// is a deck of two slides.
+/// with one sentence about a deposit on page 42 and its term, in words, on 43.
+/// "scan" is a mixed scan: one OCR'd page and one page with nothing to read.
+/// "slow" pauses between pages. "bad" cannot be read. "retry" fails once, then
+/// reads. "printed" is "big" with the book's own page numbers, twenty behind
+/// the PDF's. "slides" is a deck of two slides.
 fn project_extractor() -> crate::docs::Extractor {
     let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -3856,6 +3856,7 @@ fn project_extractor() -> crate::docs::Extractor {
   while [ $i -le 60 ]; do
     printf '[page %d]\n' $i
     if [ $i -eq 42 ]; then printf 'Наемателят плаща депозит от 1000 евро.\n'; fi
+    if [ $i -eq 43 ]; then printf 'Договорът е за година и половина.\n'; fi
     j=0
     while [ $j -lt 90 ]; do printf 'Общи условия и разпоредби, ред %d на страница %d.\n' $j $i; j=$((j+1)); done
     printf '\n'
@@ -9524,7 +9525,7 @@ async fn a_figure_in_a_project_answer_that_nothing_holds_is_flagged() {
     let factory = scripted(vec![
         vec![
             calling("s1", "search_project", json!({ "query": "депозит" })),
-            saying("Депозитът е 1000 евро [1], а лихвата по него е 3,25% годишно."),
+            saying("Депозитът е 1000 евро [1] за 1,5 години, а лихвата по него е 3,25% годишно."),
         ],
         vec![saying("Наемът е 500 лв. на месец.")],
     ]);
