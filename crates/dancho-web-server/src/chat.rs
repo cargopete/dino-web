@@ -3667,10 +3667,6 @@ fn project_rule(project: &crate::projects::Context) -> String {
             );
         }
     }
-    if !project.files.is_empty() {
-        rule.push_str("\n\n");
-        rule.push_str(STUDY_RULE);
-    }
     if !project.gaps.is_empty() {
         let _ = write!(
             rule,
@@ -3681,8 +3677,9 @@ fn project_rule(project: &crate::projects::Context) -> String {
     if !project.files.is_empty() {
         rule.push_str(
             "\n\nA page marked like [page 55: p. 35] is page 35 as the book prints it, which is \
-             the number people use: give pages by that number and ask for them by it.",
+             the number people use: give pages by that number and ask for them by it.\n\n",
         );
+        rule.push_str(STUDY_RULE);
     }
     if !project.pending.is_empty() {
         let listed: Vec<String> = project

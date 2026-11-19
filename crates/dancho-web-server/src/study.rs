@@ -21,6 +21,7 @@ use crate::db;
 type ApiResult<T> = Result<T, ApiError>;
 
 const MAX_CARDS: usize = 100;
+const MAX_QUESTIONS: i64 = 100;
 const MAX_CARD_CHARS: usize = 2_000;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_DUE: i64 = 200;
@@ -32,10 +33,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/projects/{id}/study", get(overview))
         .route("/api/projects/{id}/cards", post(add_cards))
         .route("/api/projects/{id}/cards/due", get(due_cards))
-        .route(
-            "/api/projects/{id}/cards/{card}/review",
-            post(review_card),
-        )
+        .route("/api/projects/{id}/cards/{card}/review", post(review_card))
         .route("/api/projects/{id}/quizzes", post(add_quiz))
 }
 
@@ -316,8 +314,7 @@ async fn add_quiz(
     Json(body): Json<NewQuiz>,
 ) -> ApiResult<StatusCode> {
     owned(&engine, &user, &id).await?;
-    if body.total < 1 || body.total > MAX_CARDS as i64 || !(0..=body.total).contains(&body.score)
-    {
+    if !(1..=MAX_QUESTIONS).contains(&body.total) || !(0..=body.total).contains(&body.score) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "the score is out of range",
@@ -434,7 +431,10 @@ mod tests {
     fn a_forgotten_card_is_due_today_and_loses_ease() {
         let learnt = next(next(NEW, Grade::Good), Grade::Good);
         let lapsed = next(learnt, Grade::Again);
-        assert_eq!((lapsed.interval_days, lapsed.reps, lapsed.lapses), (0, 0, 1));
+        assert_eq!(
+            (lapsed.interval_days, lapsed.reps, lapsed.lapses),
+            (0, 0, 1)
+        );
         assert!(lapsed.ease < learnt.ease);
         assert_eq!(next(lapsed, Grade::Good).interval_days, 1);
     }

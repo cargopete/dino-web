@@ -103,7 +103,27 @@ export function parseDeck(json: string): Deck | null {
 /** Where a question or card came from: its cited passage, else only its page. */
 export function citation(item: { source?: number; page?: string }, sources: Source[]): { url?: string; title?: string; page?: string } {
   const cited = item.source ? sources[item.source - 1] : undefined;
-  return { url: cited?.url, title: cited?.title, page: item.page };
+  if (cited) return { url: cited.url, title: cited.title, page: item.page };
+  return { url: pageLink(item.page, sources), page: item.page };
+}
+
+// A page read whole has no passage to cite. When the reply's passages are all
+// from one file, their printed pages and PDF pages give the offset to link it.
+function pageLink(page: string | undefined, sources: Source[]): string | undefined {
+  const printed = Number(page);
+  if (!Number.isInteger(printed) || printed < 1) return undefined;
+  const files = new Map<string, Set<number>>();
+  for (const s of sources) {
+    const at = s.url.match(/^(.*\/api\/files\/[^#]+)#page=(\d+)$/);
+    const shown = s.title.match(/(\d+)(?:\s*\(OCR\))?$/);
+    if (!at || !shown) continue;
+    const offsets = files.get(at[1]) ?? new Set();
+    offsets.add(Number(at[2]) - Number(shown[1]));
+    files.set(at[1], offsets);
+  }
+  if (files.size !== 1) return undefined;
+  const [[file, offsets]] = files;
+  return offsets.size === 1 ? `${file}#page=${printed + [...offsets][0]}` : undefined;
 }
 
 /** How many questions or cards a block still being written holds so far. */

@@ -118,12 +118,12 @@ function QuizView({ quiz }: { quiz: Quiz }) {
   return (
     <section aria-label={quiz.title || t.quiz} className="rounded-[10px] border border-line bg-elev px-3.5 py-3">
       <header className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="font-semibold text-ink">{quiz.title || t.quiz}</h3>
+        <p className="font-semibold text-ink">{quiz.title || t.quiz}</p>
         <span className="label text-faint" role="status">
           {t.quizProgress(decided, quiz.questions.length, score)}
         </span>
       </header>
-      <ol className="flex flex-col gap-5">
+      <ol className="flex flex-col gap-5" style={{ listStyle: "none", paddingLeft: 0 }}>
         {quiz.questions.map((q, i) => (
           <QuestionView key={i} n={i + 1} q={q} a={answers[i]} onAnswer={(change) => answer(i, change)} />
         ))}
@@ -257,7 +257,7 @@ function DeckView({ deck }: { deck: Deck }) {
   return (
     <section aria-label={deck.title || t.cards} className="rounded-[10px] border border-line bg-elev px-3.5 py-3">
       <header className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="font-semibold text-ink">{deck.title || t.cards}</h3>
+        <p className="font-semibold text-ink">{deck.title || t.cards}</p>
         <span className="label text-faint">{t.cardOf(at + 1, deck.cards.length)}</span>
       </header>
       <button

@@ -7528,7 +7528,13 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
             .with_extractor(project_extractor()),
     );
     let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
-    let (_, body) = send(&app, "POST", "/api/projects", Some(json!({ "name": "Учебник" }))).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Учебник" })),
+    )
+    .await;
     let project = json(&body)["id"].as_str().unwrap().to_owned();
     let (_, book) = upload_named(&app, "big.pdf", b"%PDF-1.7 big").await;
     let (_, body) = send(
@@ -7541,7 +7547,13 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
     let file = json(&body)["id"].as_str().unwrap().to_owned();
     assert_eq!(await_file(&app, &project, &file).await["status"], "ready");
 
-    let (_, body) = send(&app, "POST", &format!("/api/chats?project={project}"), Some(json!({}))).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(json!({})),
+    )
+    .await;
     let chat = json(&body)["id"].as_str().unwrap().to_owned();
     send(
         &app,
@@ -7556,8 +7568,20 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
     let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
     let reply = json(&body)["messages"][1].clone();
     // The block is the page's to draw: no citation is linked inside it.
-    assert!(reply["content"].as_str().unwrap().ends_with(&quiz[quiz.find("```").unwrap()..]), "{reply}");
-    assert!(reply["sources"][0]["url"].as_str().unwrap().contains("#page="), "{reply}");
+    assert!(
+        reply["content"]
+            .as_str()
+            .unwrap()
+            .ends_with(&quiz[quiz.find("```").unwrap()..]),
+        "{reply}"
+    );
+    assert!(
+        reply["sources"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains("#page="),
+        "{reply}"
+    );
 
     let cards = format!("/api/projects/{project}/cards");
     let card = |front: &str| json!({ "front": front, "back": "1000 евро", "page": 42, "source_url": "/api/files/x#page=42" });
@@ -7570,8 +7594,18 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(json(&body), json!({ "added": 2, "kept": 0 }));
-    let (_, body) = send(&app, "POST", &cards, Some(json!({ "cards": [card("Депозит?")] }))).await;
-    assert_eq!(json(&body), json!({ "added": 0, "kept": 1 }), "the same front is kept once");
+    let (_, body) = send(
+        &app,
+        "POST",
+        &cards,
+        Some(json!({ "cards": [card("Депозит?")] })),
+    )
+    .await;
+    assert_eq!(
+        json(&body),
+        json!({ "added": 0, "kept": 1 }),
+        "the same front is kept once"
+    );
     let (status, _) = send(&app, "POST", &cards, Some(json!({ "cards": [] }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = send(&app, "GET", "/api/projects/nope/cards/due", None).await;
@@ -7579,7 +7613,11 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
 
     let (_, body) = send(&app, "GET", &format!("{cards}/due"), None).await;
     let due = json(&body);
-    assert_eq!(due.as_array().unwrap().len(), 2, "new cards are due at once: {due}");
+    assert_eq!(
+        due.as_array().unwrap().len(),
+        2,
+        "new cards are due at once: {due}"
+    );
     assert_eq!(due[0]["deck"], "Депозит");
     assert_eq!(due[0]["page"], 42);
     let first = due[0]["id"].as_str().unwrap();
@@ -7587,14 +7625,45 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
     let tomorrow = (time::OffsetDateTime::now_utc().date() + time::Duration::days(1)).to_string();
 
     let review = |card: &str| format!("{cards}/{card}/review");
-    let (status, body) = send(&app, "POST", &review(first), Some(json!({ "grade": "good" }))).await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &review(first),
+        Some(json!({ "grade": "good" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body), json!({ "due_on": tomorrow, "interval_days": 1 }));
-    let (_, body) = send(&app, "POST", &review(second), Some(json!({ "grade": "again" }))).await;
-    assert_eq!(json(&body)["interval_days"], 0, "a forgotten card stays due today");
-    let (status, _) = send(&app, "POST", &review(first), Some(json!({ "grade": "perfect" }))).await;
+    assert_eq!(
+        json(&body),
+        json!({ "due_on": tomorrow, "interval_days": 1 })
+    );
+    let (_, body) = send(
+        &app,
+        "POST",
+        &review(second),
+        Some(json!({ "grade": "again" })),
+    )
+    .await;
+    assert_eq!(
+        json(&body)["interval_days"],
+        0,
+        "a forgotten card stays due today"
+    );
+    let (status, _) = send(
+        &app,
+        "POST",
+        &review(first),
+        Some(json!({ "grade": "perfect" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let (status, _) = send(&app, "POST", &review("nope"), Some(json!({ "grade": "good" }))).await;
+    let (status, _) = send(
+        &app,
+        "POST",
+        &review("nope"),
+        Some(json!({ "grade": "good" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, body) = send(&app, "GET", &format!("{cards}/due"), None).await;
     assert_eq!(json(&body).as_array().unwrap().len(), 1);
@@ -7604,7 +7673,9 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
         &app,
         "POST",
         &format!("/api/projects/{project}/quizzes"),
-        Some(json!({ "title": "Депозит", "score": 1, "total": 2, "missed": ["Колко е депозитът?"] })),
+        Some(
+            json!({ "title": "Депозит", "score": 1, "total": 2, "missed": ["Колко е депозитът?"] }),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);

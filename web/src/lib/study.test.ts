@@ -47,10 +47,15 @@ test("cards need a front and a back", () => {
   assert.deepEqual(deck, { title: "Terms", cards: [{ front: "Osmosis", back: "Water through a membrane", source: undefined, page: "12" }] });
 });
 
-test("a citation is the passage's link, or only the page", () => {
-  const sources = [{ title: "Book, p. 3", url: "https://x/api/files/f#page=3", snippet: "" }];
-  assert.deepEqual(citation({ source: 1, page: "3" }, sources), { url: sources[0].url, title: "Book, p. 3", page: "3" });
-  assert.deepEqual(citation({ source: 9, page: "3" }, sources), { url: undefined, title: undefined, page: "3" });
+test("a citation is the passage's link, else the page found by the file's page offset", () => {
+  const book = (printed: string, pdf: number) => ({ title: `book.pdf, p. ${printed}`, url: `https://x/api/files/f#page=${pdf}`, snippet: "" });
+  const sources = [book("xv", 15), book("40", 62), book("47 (OCR)", 69)];
+  assert.deepEqual(citation({ source: 2, page: "40" }, sources), { url: sources[1].url, title: "book.pdf, p. 40", page: "40" });
+  assert.deepEqual(citation({ page: "43" }, sources), { url: "https://x/api/files/f#page=65", page: "43" });
+  assert.deepEqual(citation({ source: 9, page: "xii" }, sources), { url: undefined, page: "xii" });
+  const two = [...sources, { title: "notes.pdf, p. 2", url: "https://x/api/files/g#page=2", snippet: "" }];
+  assert.equal(citation({ page: "43" }, two).url, undefined, "two files leave the page unlinked");
+  assert.equal(citation({ page: "43" }, [book("40", 62), book("50", 70)]).url, undefined, "offsets that disagree link nothing");
 });
 
 test("a block being written counts what it holds so far", () => {
