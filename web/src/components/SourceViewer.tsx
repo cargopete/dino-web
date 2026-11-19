@@ -101,8 +101,9 @@ async function open(file: string): Promise<PDFDocumentProxy> {
   const doc = (async () => {
     const pdfjs = await import("pdfjs-dist");
     pdfjs.GlobalWorkerOptions.workerSrc ||= new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
-    // Ranges only: a 200 MB textbook must not come down to show one page.
-    const loading = pdfjs.getDocument({ url: fileUrl(file), withCredentials: true, disableAutoFetch: true, disableStream: true, rangeChunkSize: 65536 });
+    // Ranges only: a 200 MB textbook must not come down to show one page. Each range is a
+    // round trip to the API host, and 256 KiB nearly halves their number for a first page.
+    const loading = pdfjs.getDocument({ url: fileUrl(file), withCredentials: true, disableAutoFetch: true, disableStream: true, rangeChunkSize: 262144 });
     task = loading;
     return loading.promise;
   })();
@@ -112,11 +113,26 @@ async function open(file: string): Promise<PDFDocumentProxy> {
   return doc;
 }
 
+let showing = 0;
+
+/** Starts opening a cited PDF before it is clicked, unless another is on screen. False for any other link. */
+export function preload(url: string): boolean {
+  const cited = parseCited(url);
+  if (cited?.kind !== "pdf") return false;
+  if (!showing || documents?.file === cited.file) void open(cited.file).catch(() => {});
+  return true;
+}
+
 function PdfPage({ file, page, quote, onPages }: { file: string; page: number; quote: string; onPages: (n: number) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<State>("loading");
+
+  useEffect(() => {
+    showing++;
+    return () => void showing--;
+  }, []);
 
   useEffect(() => {
     let live = true;
