@@ -59,6 +59,9 @@ const NEAR_TOKENS: usize = 15;
 const MIN_COSINE: f32 = 0.12;
 const KEEP_RATIO: f32 = 0.55;
 const MIN_SCORE: f32 = 0.2;
+/// While another file has a passage worth keeping, one file takes at most
+/// this many of the `MAX_HITS` slots.
+const MAX_PER_FILE: usize = 6;
 
 const STOPWORDS: &[&str] = &[
     "the",
@@ -245,9 +248,11 @@ struct Scope {
     section: Option<String>,
 }
 
+/// One keyword ranking and one vector ranking per query, so neither side
+/// outvotes the other in the fusion.
 struct Lists {
     lexical: Vec<Vec<i64>>,
-    vector: Vec<i64>,
+    vector: Vec<Vec<i64>>,
     cosine: HashMap<i64, f32>,
 }
 
@@ -357,6 +362,12 @@ impl Embeddings {
             baseline: 0.0,
             transport: Transport::Script(Arc::new(f)),
         }
+    }
+
+    #[cfg(test)]
+    fn with_baseline(mut self, baseline: f32) -> Self {
+        self.baseline = baseline;
+        self
     }
 
     #[cfg(test)]
@@ -650,10 +661,20 @@ pub async fn rank(
     }
     let scope = scope(pool, project, ask).await?;
     let lists = candidates(pool, embeddings, &scope, &queries).await?;
-    let fused = fuse(&lists);
-    let mut order: Vec<i64> = fused.keys().copied().collect();
-    order.sort_by(|a, b| fused[b].total_cmp(&fused[a]).then_with(|| a.cmp(b)));
+    let fused = fuse(lists.lexical.iter().chain(&lists.vector));
+    let mut order = ranked(&fused);
     order.truncate(RERANK_POOL);
+    // A passage that shares no word with the query can only come from the
+    // vector side; its best few always reach the final scoring.
+    for id in lists
+        .vector
+        .iter()
+        .flat_map(|list| list.iter().take(MAX_HITS))
+    {
+        if !order.contains(id) {
+            order.push(*id);
+        }
+    }
     if order.is_empty() {
         return Ok(Vec::new());
     }
@@ -764,12 +785,16 @@ async fn candidates(
 ) -> anyhow::Result<Lists> {
     let mut lexical = Vec::new();
     for query in queries {
+        let mut variants = Vec::new();
         for matching in lexical_queries(query) {
             match lexical_ids(pool, scope, &matching).await {
-                Ok(ids) if !ids.is_empty() => lexical.push(ids),
+                Ok(ids) if !ids.is_empty() => variants.push(ids),
                 Ok(_) => {}
                 Err(error) => tracing::warn!(%error, %matching, "a keyword query failed"),
             }
+        }
+        if !variants.is_empty() {
+            lexical.push(ranked(&fuse(&variants)));
         }
     }
     let (vector, cosine) = match embeddings {
@@ -820,7 +845,7 @@ async fn vectors(
     embeddings: &Embeddings,
     scope: &Scope,
     queries: &[String],
-) -> anyhow::Result<(Vec<i64>, HashMap<i64, f32>)> {
+) -> anyhow::Result<(Vec<Vec<i64>>, HashMap<i64, f32>)> {
     let query_vectors = match embeddings.embed(queries, Kind::Query).await {
         Ok(vectors) => vectors,
         Err(error) => {
@@ -850,7 +875,7 @@ async fn vectors(
     .bind(scope.page_to)
     .fetch_all(pool)
     .await?;
-    let mut scored = Vec::new();
+    let mut scored = vec![Vec::new(); query_vectors.len()];
     for (id, blob) in rows {
         let Some(vector) = decode(&blob) else {
             continue;
@@ -858,26 +883,38 @@ async fn vectors(
         if vector.len() != embeddings.dims() {
             continue;
         }
-        let cosine = embeddings.calibrated(
-            query_vectors
-                .iter()
-                .map(|query| dot(query, &vector))
-                .fold(f32::MIN, f32::max),
-        );
-        if cosine >= MIN_COSINE {
-            scored.push((id, cosine));
+        for (list, query) in scored.iter_mut().zip(&query_vectors) {
+            let cosine = embeddings.calibrated(dot(query, &vector));
+            if cosine >= MIN_COSINE {
+                list.push((id, cosine));
+            }
         }
     }
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    scored.truncate(VECTOR_LIMIT);
-    let cosine: HashMap<i64, f32> = scored.iter().copied().collect();
-    let ids = scored.into_iter().map(|(id, _)| id).collect();
-    Ok((ids, cosine))
+    let mut best: HashMap<i64, f32> = HashMap::new();
+    let mut lists = Vec::new();
+    for mut list in scored {
+        list.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        list.truncate(VECTOR_LIMIT);
+        for &(id, cosine) in &list {
+            let have = best.entry(id).or_insert(cosine);
+            *have = have.max(cosine);
+        }
+        if !list.is_empty() {
+            lists.push(list.into_iter().map(|(id, _)| id).collect());
+        }
+    }
+    Ok((lists, best))
 }
 
-fn fuse(lists: &Lists) -> HashMap<i64, f32> {
+fn ranked(scores: &HashMap<i64, f32>) -> Vec<i64> {
+    let mut order: Vec<i64> = scores.keys().copied().collect();
+    order.sort_by(|a, b| scores[b].total_cmp(&scores[a]).then_with(|| a.cmp(b)));
+    order
+}
+
+fn fuse<'a>(lists: impl IntoIterator<Item = &'a Vec<i64>>) -> HashMap<i64, f32> {
     let mut scores = HashMap::new();
-    for list in lists.lexical.iter().chain(std::iter::once(&lists.vector)) {
+    for list in lists {
         for (place, id) in list.iter().enumerate() {
             let rank = place + 1;
             #[allow(clippy::cast_precision_loss)]
@@ -896,14 +933,18 @@ async fn finish(
     fused: &HashMap<i64, f32>,
     cosine: &HashMap<i64, f32>,
 ) -> anyhow::Result<Vec<Hit>> {
-    let texts = texts_of(pool, order).await?;
+    let passages = texts_of(pool, order).await?;
+    let texts: HashMap<i64, String> = passages
+        .iter()
+        .map(|(id, (_, text))| (*id, text.clone()))
+        .collect();
     let best_rrf = order
         .iter()
         .filter_map(|id| fused.get(id).copied())
         .fold(0.0, f32::max);
     let term_sets: Vec<Vec<Term>> = queries.iter().map(|query| terms(query)).collect();
     let api = api_scores(embeddings, queries, order, &texts).await;
-    let mut hits: Vec<Hit> = order
+    let mut hits: Vec<(Hit, f32)> = order
         .iter()
         .filter_map(|id| {
             let text = texts.get(id)?;
@@ -917,31 +958,76 @@ async fn finish(
                 .copied()
                 .unwrap_or_else(|| cosine.get(id).copied().unwrap_or(0.0).max(0.0));
             let lexical = lexical_score(&term_sets, text);
-            Some(Hit {
+            let hit = Hit {
                 rowid: *id,
                 score: 0.5 * semantic + 0.2 * lexical + 0.3 * rrf,
-            })
+            };
+            Some((hit, semantic))
         })
         .collect();
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.rowid.cmp(&b.rowid)));
-    let best = hits.first().map_or(0.0, |hit| hit.score);
+    hits.sort_by(|a, b| {
+        b.0.score
+            .total_cmp(&a.0.score)
+            .then(a.0.rowid.cmp(&b.0.rowid))
+    });
+    let best = hits.first().map_or(0.0, |(hit, _)| hit.score);
+    let best_semantic = hits
+        .iter()
+        .map(|(_, semantic)| *semantic)
+        .fold(0.0, f32::max);
     let floor = MIN_SCORE.max(KEEP_RATIO * best);
-    hits.retain(|hit| hit.score >= floor);
-    hits.truncate(MAX_HITS);
-    Ok(hits)
+    // Keyword evidence exists only in the query's language, so a passage in
+    // another language is kept on its semantic score alone.
+    hits.retain(|(hit, semantic)| {
+        hit.score >= floor || (best_semantic > 0.0 && *semantic >= KEEP_RATIO * best_semantic)
+    });
+    let file_of = |hit: &Hit| passages.get(&hit.rowid).map(|(file, _)| file.as_str());
+    Ok(diverse(
+        hits.into_iter().map(|(hit, _)| hit).collect(),
+        file_of,
+    ))
 }
 
-async fn texts_of(pool: &SqlitePool, ids: &[i64]) -> anyhow::Result<HashMap<i64, String>> {
+/// The best `MAX_HITS`, with no file holding more than `MAX_PER_FILE` while
+/// another file's passage is waiting.
+fn diverse<'a>(hits: Vec<Hit>, file_of: impl Fn(&Hit) -> Option<&'a str>) -> Vec<Hit> {
+    let mut taken: HashMap<Option<&str>, usize> = HashMap::new();
+    let (mut chosen, mut waiting) = (Vec::new(), Vec::new());
+    for hit in hits {
+        let count = taken.entry(file_of(&hit)).or_default();
+        if *count < MAX_PER_FILE {
+            *count += 1;
+            chosen.push(hit);
+        } else {
+            waiting.push(hit);
+        }
+    }
+    chosen.truncate(MAX_HITS);
+    let room = MAX_HITS - chosen.len();
+    chosen.extend(waiting.into_iter().take(room));
+    chosen.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.rowid.cmp(&b.rowid)));
+    chosen
+}
+
+/// Each passage's file and text.
+async fn texts_of(
+    pool: &SqlitePool,
+    ids: &[i64],
+) -> anyhow::Result<HashMap<i64, (String, String)>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT rowid, text FROM project_passages WHERE rowid IN (SELECT value FROM json_each(?))",
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT rowid, file_id, text FROM project_passages \
+         WHERE rowid IN (SELECT value FROM json_each(?))",
     )
     .bind(serde_json::to_string(ids)?)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .into_iter()
+        .map(|(id, file, text)| (id, (file, text)))
+        .collect())
 }
 
 async fn api_scores(
@@ -1993,6 +2079,135 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(vectors, 0);
+    }
+
+    /// Gemini-like vectors: a shared language dimension puts every Bulgarian
+    /// passage nearer a Bulgarian query than the English page that answers it.
+    fn calculus(text: &str) -> Vec<f32> {
+        let text = text.to_lowercase();
+        let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+        let mut vector = vec![0.0; 8];
+        if has(&["производн", "derivative"]) {
+            vector[0] = 1.0;
+        }
+        if has(&["тангенс", "tg x", "tan x"]) {
+            vector[1] = 1.0;
+        }
+        if has(&["втора", "second"]) {
+            vector[2] = 1.0;
+        }
+        if text.chars().any(|c| ('а'..='я').contains(&c)) {
+            vector[3] = 1.0;
+        }
+        if has(&["integral", "area"]) {
+            vector[4] = 1.0;
+        }
+        if has(&["series", "converge"]) {
+            vector[5] = 1.0;
+        }
+        vector
+    }
+
+    #[tokio::test]
+    async fn a_short_file_in_the_query_language_does_not_take_every_slot() {
+        let pool = project().await;
+        file(&pool, "book", "CalculusVolume1.pdf").await;
+        file(&pool, "article", "proizvodna.pdf").await;
+        for page in 1..=30 {
+            let text = match page % 3 {
+                0 => format!("Example {page}: the integral gives the area under the curve."),
+                1 => format!("Exercise {page}: decide whether the series converges."),
+                _ => format!("Example {page}: the derivative of a polynomial, term by term."),
+            };
+            passage(&pool, "book", &text, 200 + page).await;
+        }
+        passage(
+            &pool,
+            "book",
+            "Theorem 3.9: the derivative of tan x is sec^2 x.",
+            289,
+        )
+        .await;
+        passage(
+            &pool,
+            "book",
+            "The second derivative is the derivative of the derivative.",
+            249,
+        )
+        .await;
+        for part in 1..=11 {
+            passage(
+                &pool,
+                "article",
+                &format!("Производна, част {part}: производната на функция в точка и означенията."),
+                1 + part / 4,
+            )
+            .await;
+        }
+        passage(
+            &pool,
+            "article",
+            "Производна на тангенс: (tg x)' = 1/cos² x, втора производна и още.",
+            2,
+        )
+        .await;
+        let embeddings = Embeddings::scripted(8, calculus).with_baseline(0.5);
+        index_file(&pool, &embeddings, "p", "book").await.unwrap();
+        index_file(&pool, &embeddings, "p", "article")
+            .await
+            .unwrap();
+
+        for (query, wanted) in [
+            ("производна на тангенс", "Theorem 3.9"),
+            ("втора производна", "second derivative"),
+        ] {
+            let ask = Ask {
+                queries: vec![query.into()],
+                file: None,
+                page: None,
+                page_to: None,
+                section: None,
+            };
+            let found = texts_of_hits(&pool, Some(&embeddings), &ask).await;
+            assert_eq!(found.len(), MAX_HITS, "{query}: {found:?}");
+            assert!(
+                found.iter().any(|text| text.contains(wanted)),
+                "{query}: {found:?}"
+            );
+            assert!(
+                found.iter().any(|text| text.contains("Производна")),
+                "{query}: {found:?}"
+            );
+        }
+
+        let english = Ask {
+            queries: vec!["derivative of tan x".into()],
+            file: None,
+            page: None,
+            page_to: None,
+            section: None,
+        };
+        let found = texts_of_hits(&pool, Some(&embeddings), &english).await;
+        assert!(
+            found
+                .first()
+                .is_some_and(|text| text.contains("Theorem 3.9")),
+            "{found:?}"
+        );
+
+        let elsewhere = Ask {
+            queries: vec!["area under the curve".into()],
+            file: None,
+            page: None,
+            page_to: None,
+            section: None,
+        };
+        let found = texts_of_hits(&pool, Some(&embeddings), &elsewhere).await;
+        assert_eq!(found.len(), MAX_HITS, "{found:?}");
+        assert!(
+            found.iter().all(|text| text.contains("area")),
+            "a file with nothing on the question takes no slot: {found:?}"
+        );
     }
 
     /// The real embedder and reranker on a question in one language about a
