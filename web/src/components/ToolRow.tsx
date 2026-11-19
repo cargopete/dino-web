@@ -68,6 +68,7 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
 
 export function ToolRow({ tool }: { tool: Tool }) {
   const { t } = useI18n();
+  if (tool.name === "plan_research") return <Plan tool={tool} />;
   const { verb, object } = describe(tool, t);
   const Glyph = tool.name === "web_search" || tool.name === "search_project" ? IconSearch : tool.name.endsWith("_image") ? IconImage : IconPage;
   const quoted = tool.name !== "web_fetch";
@@ -80,6 +81,28 @@ export function ToolRow({ tool }: { tool: Tool }) {
         {tool.status === "running" && <span aria-hidden="true">...</span>}
       </span>
       <Status tool={tool} />
+    </div>
+  );
+}
+
+// A research reply's sub-questions, shown as the plan it works through.
+function Plan({ tool }: { tool: Tool }) {
+  const { t } = useI18n();
+  const questions = (tool.input.questions ?? []).filter((q) => typeof q === "string" && q.trim());
+  return (
+    <div className="my-1 rounded-[10px] border border-line bg-elev px-3.5 py-2.5 text-sm">
+      <div className="flex items-center gap-2.5 text-muted">
+        <IconSearch width={15} height={15} className="shrink-0 text-faint" />
+        <span>{t.researchPlan}</span>
+        <Status tool={{ ...tool, summary: undefined }} />
+      </div>
+      {questions.length > 0 && (
+        <ol className="mt-1.5 ml-6 list-decimal text-ink marker:text-faint">
+          {questions.map((q) => (
+            <li key={q}>{q}</li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }

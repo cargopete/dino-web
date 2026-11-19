@@ -218,6 +218,7 @@ async fn merge_accounts(
     .await?;
     move_rows("study_cards", &mut tx).await?;
     move_rows("study_quizzes", &mut tx).await?;
+    move_rows("documents", &mut tx).await?;
     sqlx::query(
         "INSERT INTO usage (user_id, day, messages, images) \
          SELECT ?, day, messages, images FROM usage WHERE user_id = ? \

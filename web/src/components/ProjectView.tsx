@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import { DOCUMENT_ACCEPT, kindOf, MAX_PROJECT_FILE_BYTES } from "@/lib/files";
+import { DOCUMENT_ACCEPT, isPhoto, kindOf, MAX_PROJECT_FILE_BYTES, PHOTO_TYPES } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
 import type { ChatSummary, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
@@ -14,7 +14,7 @@ import { StudyPanel } from "./StudyPanel";
 import { IconChevron, IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 12000;
-const ACCEPT = DOCUMENT_ACCEPT;
+const ACCEPT = [DOCUMENT_ACCEPT, ...PHOTO_TYPES].join(",");
 
 type Pending = { key: number; name: string; progress: number; error?: string };
 type Sort = "added" | "name" | "size";
@@ -23,6 +23,14 @@ type Sort = "added" | "name" | "size";
 const MANY = 6;
 
 const inflight = (status: string) => status === "queued" || status === "reading" || status === "indexing";
+
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+};
 
 function fileSummary(file: ProjectFile, t: Strings): string {
   const bits: string[] = [];
@@ -37,6 +45,7 @@ function fileSummary(file: ProjectFile, t: Strings): string {
   if (file.ocr_pages > 0) bits.push(t.fileOcr(file.ocr_pages));
   if (file.empty_pages > 0) bits.push(t.fileEmpty(file.empty_pages));
   if (file.status === "ready") bits.push(t.fileChars(file.chars));
+  if (file.origin_url) bits.push(t.fileFrom(hostOf(file.origin_url)));
   if (file.status === "ready" && file.in_context !== undefined) bits.push(file.in_context ? t.fileInContext : t.fileSearched);
   return bits.join(" · ");
 }
@@ -78,6 +87,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<Sort>("added");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [link, setLink] = useState("");
+  const [linking, setLinking] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [order, setOrder] = useState<"recent" | "title">("recent");
   const picker = useRef<HTMLInputElement>(null);
@@ -162,8 +173,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       const key = ++seq.current;
       const fail = (error: string) => setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
       setPending((ps) => [...ps, { key, name: file.name, progress: 0 }]);
-      const kind = kindOf(file.type, file.name);
-      if (!kind) {
+      if (!kindOf(file.type, file.name) && !isPhoto(file)) {
         fail(t.projectFileErrors.not_supported);
         return;
       }
@@ -217,6 +227,20 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
     }
   };
 
+  const addLink = async () => {
+    setLinking(true);
+    try {
+      await api.projects.addSource(id, link.trim());
+      setLink("");
+      update(await api.projects.get(id));
+    } catch (e) {
+      const known = e instanceof ApiError && e.code ? t.linkErrors[e.code] : undefined;
+      setProblem(known ? `${known} ${(e as Error).message}` : (e as Error).message);
+    } finally {
+      setLinking(false);
+    }
+  };
+
   const removeSelected = async () => {
     const ids = [...selected];
     if (!ids.length || !window.confirm(t.confirmRemoveFiles(ids.length))) return;
@@ -240,7 +264,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   };
 
   const replace = async (target: string, file: File) => {
-    if (!kindOf(file.type, file.name)) {
+    if (!kindOf(file.type, file.name) && !isPhoto(file)) {
       setProblem(t.projectFileErrors.not_supported);
       return;
     }
@@ -476,6 +500,27 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                     : t.projectMixed(project.in_context.files, project.in_context.chars, project.searched.files, project.searched.chars)}</>}
             {project.files.some((f) => inflight(f.status)) && <> {t.projectWhileReading}</>}
           </p>
+          {editor && (
+            <form
+              className="mt-3 flex flex-wrap items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void addLink();
+              }}
+            >
+              <input
+                type="url"
+                value={link}
+                onChange={(e) => setLink(e.target.value)}
+                placeholder={t.linkPlaceholder}
+                aria-label={t.addLink}
+                className="min-w-0 flex-1 rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+              />
+              <button type="submit" disabled={linking || !link.trim()} className={button}>
+                {linking ? t.linkAdding : t.addLink}
+              </button>
+            </form>
+          )}
           {many && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <input
@@ -599,6 +644,12 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                               setOpen(next.id);
                             })
                           }
+                          onRefresh={() =>
+                            void changeFile(async () => {
+                              const next = await api.projects.refreshFile(id, f.id);
+                              setOpen(next.id);
+                            })
+                          }
                         />
                       )}
                       {live && (
@@ -704,9 +755,10 @@ type DetailsProps = {
   onPreview: () => void;
   onReplace: () => void;
   onRestore: (version: string) => void;
+  onRefresh: () => void;
 };
 
-function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onRestore }: DetailsProps) {
+function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onRestore, onRefresh }: DetailsProps) {
   const { t } = useI18n();
   const link = "label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent disabled:text-faint disabled:no-underline";
   return (
@@ -738,12 +790,26 @@ function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onR
             <button type="button" onClick={onSwitch} className={link}>
               {file.enabled ? t.fileSwitchOff : t.fileSwitchOn}
             </button>
-            <button type="button" onClick={onReplace} className={link}>
-              {t.fileReplace}
-            </button>
+            {file.origin_url ? (
+              <button type="button" onClick={onRefresh} className={link}>
+                {t.fileRefresh}
+              </button>
+            ) : (
+              <button type="button" onClick={onReplace} className={link}>
+                {t.fileReplace}
+              </button>
+            )}
           </>
         )}
       </div>
+      {file.origin_url && (
+        <p className="truncate text-xs text-muted">
+          <a href={file.origin_url} target="_blank" rel="noreferrer" className="hover:text-accent">
+            {file.origin_url}
+          </a>
+          {file.fetched_at && <> · {t.fileFetched(new Date(file.fetched_at).toLocaleString())}</>}
+        </p>
+      )}
       {editor && file.versions.length > 0 && (
         <div>
           <p className="label text-faint">{t.fileVersions}</p>

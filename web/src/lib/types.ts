@@ -29,7 +29,7 @@ export type Model = { key: string; name: string; level: Level; default: boolean;
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string; deck?: string };
+export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string; deck?: string; questions?: string[] };
 
 export type Rating = 1 | -1;
 
@@ -77,6 +77,10 @@ export type ProjectFile = {
   enabled: boolean;
   // Earlier uploads this one replaced, newest first.
   versions: { id: string; name: string; replaced_at: string }[];
+  // Added from a link, which can be fetched again.
+  origin: "url" | "drive" | "youtube" | null;
+  origin_url: string | null;
+  fetched_at: string | null;
   // Ready files only: given to the model in full rather than searched.
   in_context?: boolean;
 };
@@ -222,3 +226,18 @@ export type StudyOverview = {
   next_due: string | null;
   quizzes: { title: string; score: number; total: number; missed: string[]; taken_at: string }[];
 };
+
+export type DocVersion = { id: number; author: "dancho" | "person"; note: string; chars: number; created_at: string };
+
+export type ChatDocument = {
+  id: string;
+  chat_id: string;
+  message_id: string | null;
+  title: string;
+  sources: Source[];
+  markdown: string;
+  version: number;
+  versions: DocVersion[];
+};
+
+export type DocumentSummary = { id: string; title: string; message_id: string | null; updated_at: string };

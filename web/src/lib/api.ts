@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FilePreview, FileRef, Grade, Me, MemoryMode, Model, NewCard, PlanUsage, Project, ProjectFile, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, Grade, Me, MemoryMode, Model, NewCard, PlanUsage, Project, ProjectFile, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -125,6 +125,9 @@ export const api = {
       call<ProjectFile>(`/projects/${id}/files/${file}/restore`, { method: "POST", body: JSON.stringify({ version }) }),
     fileText: (id: string, file: string, part: number) =>
       call<FilePreview>(`/projects/${id}/files/${file}/preview?part=${part}`),
+    addSource: (id: string, url: string) =>
+      call<ProjectFile>(`/projects/${id}/sources`, { method: "POST", body: JSON.stringify({ url }) }),
+    refreshFile: (id: string, file: string) => call<ProjectFile>(`/projects/${id}/files/${file}/refresh`, { method: "POST" }),
     saveAnswer: (id: string, message: string) =>
       call<ProjectFile[]>(`/projects/${id}/answers`, { method: "POST", body: JSON.stringify({ message }) }),
     addMember: (id: string, username: string, role: ProjectRole) =>
@@ -143,6 +146,19 @@ export const api = {
       call<{ due_on: string; interval_days: number }>(`/projects/${id}/cards/${card}/review`, { method: "POST", body: JSON.stringify({ grade }) }),
     addQuiz: (id: string, result: { title: string; score: number; total: number; missed: string[] }) =>
       call<void>(`/projects/${id}/quizzes`, { method: "POST", body: JSON.stringify(result) }),
+  },
+  documents: {
+    list: (chat: string) => call<DocumentSummary[]>(`/chats/${chat}/documents`),
+    open: (chat: string, markdown: string, messageId?: string) =>
+      call<ChatDocument>(`/chats/${chat}/documents`, { method: "POST", body: JSON.stringify({ markdown, message_id: messageId }) }),
+    get: (id: string) => call<ChatDocument>(`/documents/${id}`),
+    save: (id: string, markdown: string, base: number, title?: string) =>
+      call<ChatDocument>(`/documents/${id}`, { method: "PUT", body: JSON.stringify({ markdown, base, title }) }),
+    version: (id: string, version: number) => call<{ markdown: string }>(`/documents/${id}/versions/${version}`),
+    restore: (id: string, version: number) => call<ChatDocument>(`/documents/${id}/versions/${version}/restore`, { method: "POST" }),
+    revise: (id: string, edit: { start: number; selection: string; instruction: string; base: number }) =>
+      call<ChatDocument>(`/documents/${id}/revise`, { method: "POST", body: JSON.stringify(edit) }),
+    remove: (id: string) => call<void>(`/documents/${id}`, { method: "DELETE" }),
   },
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
@@ -170,6 +186,7 @@ export type Outgoing = {
   sensitive?: boolean;
   texts?: { name: string; text: string }[];
   call?: boolean;
+  research?: boolean;
 };
 
 // The reply being written in a chat, from its start. Ends at once when none is,
@@ -207,7 +224,7 @@ export async function* continueReply(id: string, lang: Lang, signal: AbortSignal
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files, sensitive, texts, call }: Outgoing,
+  { content, model, images, files, sensitive, texts, call, research }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
@@ -223,6 +240,7 @@ export async function* sendMessage(
       sensitive: sensitive || undefined,
       texts: texts?.length ? texts : undefined,
       call: call || undefined,
+      research: research || undefined,
     }),
     credentials: "include",
     signal,

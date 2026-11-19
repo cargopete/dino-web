@@ -27,7 +27,7 @@ type Doc = { key: number; name: string; kind: FileKind | string; status: Status;
 
 type Props = {
   busy: boolean;
-  onSend: (text: string, images: ImageRef[], files: FileRef[], local: File[]) => void;
+  onSend: (text: string, images: ImageRef[], files: FileRef[], local: File[], research: boolean) => void;
   onStop: () => void;
   autoFocusKey: string;
   models: Models;
@@ -43,6 +43,8 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [note, setNote] = useState<string | null>(null);
+  // One long, cited report for the next message, then off again.
+  const [research, setResearch] = useState(false);
   const { t, lang } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -184,7 +186,8 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
   const submit = () => {
     if (!sendable) return;
     dictation.stop();
-    onSend(text.trim(), ready, readyDocs, local);
+    onSend(text.trim(), ready, readyDocs, local, research && !ghost);
+    setResearch(false);
     setText("");
     photos.forEach((p) => URL.revokeObjectURL(p.preview));
     setPhotos([]);
@@ -336,6 +339,17 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
           {onCall && (
             <button type="button" onClick={onCall} aria-label={t.call.start} title={t.call.start} className={tool}>
               <IconPhone />
+            </button>
+          )}
+          {!ghost && (
+            <button
+              type="button"
+              onClick={() => setResearch((r) => !r)}
+              aria-pressed={research}
+              title={t.researchHint}
+              className={`rounded-[6px] px-2 py-1 font-mono text-[0.7rem] tracking-[0.06em] uppercase transition ${research ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
+            >
+              {t.research}
             </button>
           )}
           {models.current && (

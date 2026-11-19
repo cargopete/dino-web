@@ -53,6 +53,8 @@ pub struct Config {
     pub docgen: Option<String>,
     /// The command that reads text out of PDF, Office and CSV files.
     pub extract: Option<String>,
+    /// The command that fetches a `YouTube` video's captions, e.g. `python3 deploy/youtube.py`.
+    pub youtube: Option<String>,
     /// Google's key for drawing, and for embedding when there is no Qwen key.
     /// Absent leaves drawing off.
     pub gemini_api_key: Option<String>,
@@ -187,6 +189,7 @@ impl Config {
                 .unwrap_or_default(),
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
             extract: non_empty("DANCHO_WEB_EXTRACT"),
+            youtube: non_empty("DANCHO_WEB_YOUTUBE"),
             gemini_api_key,
             elevenlabs_api_key: non_empty("ELEVENLABS_API_KEY"),
             elevenlabs_voice: non_empty("ELEVENLABS_VOICE"),

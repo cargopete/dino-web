@@ -3051,6 +3051,91 @@ async fn a_reply_may_search_six_times() {
 }
 
 #[tokio::test]
+async fn a_research_reply_plans_and_may_search_far_more() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits.clone(), Arc::default()).await;
+    let plan = calling(
+        "p1",
+        "plan_research",
+        json!({ "questions": ["How warm is Sofia?", " ", "Will it rain?"] }),
+    );
+    let mut round: Vec<ModelEvent> = (0..12)
+        .flat_map(|i| searching(&format!("s{i}")).into_iter().take(1))
+        .collect();
+    round.push(ModelEvent::Finished {
+        reason: StopReason::ToolUse,
+    });
+    let factory = scripted(vec![
+        vec![plan, round, saying("A long report [1].")],
+        vec![searching("t1"), saying("Short.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Research the weather", "research": true })),
+    )
+    .await;
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("This is a research reply")
+    );
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .contains(&"plan_research".to_owned())
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        12,
+        "past the six of an ordinary reply"
+    );
+    let events = sse_events(&body);
+    let planned = events
+        .iter()
+        .find(|(n, d)| n == "tool_done" && d["id"] == "p1")
+        .unwrap();
+    assert_eq!(planned.1["ok"], true);
+    assert_eq!(planned.1["summary"], "How warm is Sofia? · Will it rain?");
+    assert!(
+        !events
+            .iter()
+            .any(|(n, d)| n == "tool_done" && d["ok"] == false)
+    );
+
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "And tomorrow?" })),
+    )
+    .await;
+    assert!(
+        !factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("This is a research reply")
+    );
+    assert!(
+        !factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .contains(&"plan_research".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn a_reply_out_of_time_searches_no_more_and_is_told_to_answer() {
     let hits = Arc::new(AtomicUsize::new(0));
     let endpoint = fake_serper(hits.clone(), Arc::default()).await;
@@ -3743,6 +3828,10 @@ if grep -q printed "$1"; then
   done
   exit 0
 fi
+if grep -q handout "$1"; then
+  printf '[file pages=1]\n[page 1: ocr]\nРаздатка: депозитът е 900 евро.\n'
+  exit 0
+fi
 if grep -q chapters "$1"; then
   printf '[file pages=40]\n'
   i=1
@@ -4304,6 +4393,78 @@ async fn a_project_citation_opens_the_printed_page() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_photo_of_a_handout_is_a_project_file() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("900 euro.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Час" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (status, upload) = upload_named(&app, "handout.png", b"\x89PNG\r\n\x1a\n handout").await;
+    assert!(status.is_success(), "{upload}");
+    let file = upload["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let read = await_file(&app, &id, &file).await;
+    assert_eq!(read["status"], "ready", "{read}");
+    assert_eq!(read["ocr_pages"], 1, "{read}");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Колко е депозитът?" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("Раздатка: депозитът е 900 евро."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("[figure] is a figure's caption"),
+        "{prompt}"
+    );
 }
 
 #[tokio::test]
@@ -7708,6 +7869,182 @@ async fn project_files_are_described_switched_off_replaced_restored_and_dropped(
     }
 }
 
+/// Stands in for the web: a course page that changes once, a Google Doc
+/// shared by link, and a Drive file that is not shared.
+fn fake_sources(edits: Arc<AtomicUsize>) -> crate::sources::Fetch {
+    use crate::tools::fetch::{Fetched, Page};
+    Arc::new(move |url: String| {
+        let edits = edits.clone();
+        Box::pin(async move {
+            match url.as_str() {
+                "https://course.example/biology" => {
+                    let topic = if edits.load(Ordering::SeqCst) == 0 {
+                        "Фотосинтезата превръща светлината в захар."
+                    } else {
+                        "Клетъчното дишане освобождава енергия."
+                    };
+                    Ok(Fetched::Page(Page {
+                        url,
+                        title: Some("Курс по биология".into()),
+                        text: format!("{topic}\n\nСедмица 1."),
+                        image: None,
+                    }))
+                }
+                "https://docs.google.com/document/d/DOC1/export?format=docx" => Ok(Fetched::File {
+                    url,
+                    bytes: b"%PDF-1.7 contract".to_vec(),
+                    media_type: crate::docs::DOCX,
+                    filename: Some("План за годината.docx".into()),
+                }),
+                "https://drive.google.com/uc?export=download&id=PRIVATE" => {
+                    Ok(Fetched::Page(Page {
+                        url,
+                        title: Some("Sign in - Google Accounts".into()),
+                        text: "Sign in".into(),
+                        image: None,
+                    }))
+                }
+                _ => Err(format!("no such page: {url}")),
+            }
+        })
+    })
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn links_become_project_files_that_can_be_fetched_again() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir.clone(), pool.clone(), None).unwrap();
+    let captions = dir.with_extension("youtube.sh");
+    std::fs::write(
+        &captions,
+        r#"[ "$1" = "dQw4w9WgXcQ" ] || { echo 'no captions' >&2; exit 1; }
+printf '{"title":"Урок 3: Клетката","language":"bg","lines":[{"start":0,"text":"Днес за митохондриите."},{"start":75,"text":"Те дават енергия."}]}'
+"#,
+    )
+    .unwrap();
+    let edits = Arc::new(AtomicUsize::new(0));
+    let app = api::router(
+        Engine::new(
+            pool.clone(),
+            Tools::new(None),
+            scripted(vec![vec![saying("ok")]]),
+        )
+        .with_files(store)
+        .with_extractor(project_extractor())
+        .with_source_fetch(fake_sources(edits.clone()))
+        .with_transcripts(
+            crate::sources::Transcripts::parse(&format!("sh {}", captions.display())).unwrap(),
+        ),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Биология" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let sources = format!("/api/projects/{project}/sources");
+    let add = async |link: &str| {
+        let (status, _, body) =
+            call(&app, "POST", &sources, None, Some(json!({ "url": link }))).await;
+        (status, json(&body))
+    };
+
+    let (status, page) = add("https://course.example/biology").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{page}");
+    assert_eq!(
+        (page["name"].as_str(), page["origin"].as_str()),
+        (Some("Курс по биология.md"), Some("url"))
+    );
+    let page_id = page["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        await_file(&app, &project, &page_id).await["status"],
+        "ready"
+    );
+    let found = crate::projects::search(&pool, None, &project, &ask("Фотосинтезата"))
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0].origin_url.as_deref(),
+        Some("https://course.example/biology"),
+        "a citation links to the page, not the copy"
+    );
+    let (status, again) = add("https://course.example/biology").await;
+    assert_eq!(
+        (status, again["code"].as_str()),
+        (StatusCode::CONFLICT, Some("duplicate"))
+    );
+
+    // Unchanged, a refresh only notes the time; changed, it reads the new text.
+    let refresh = format!("/api/projects/{project}/files/{page_id}/refresh");
+    let (status, _, body) = call(&app, "POST", &refresh, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["id"], page_id.as_str());
+    edits.store(1, Ordering::SeqCst);
+    let (status, _, body) = call(&app, "POST", &refresh, None, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let fresh = json(&body);
+    assert_eq!(fresh["versions"][0]["id"], page_id.as_str());
+    assert_eq!(fresh["origin_url"], "https://course.example/biology");
+    let fresh_id = fresh["id"].as_str().unwrap();
+    assert_eq!(
+        await_file(&app, &project, fresh_id).await["status"],
+        "ready"
+    );
+    assert_eq!(hits(&pool, &project, "дишане").await, [fresh_id]);
+    assert!(hits(&pool, &project, "Фотосинтезата").await.is_empty());
+
+    let (status, doc) = add("https://docs.google.com/document/d/DOC1/edit?usp=sharing").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{doc}");
+    assert_eq!(
+        (doc["name"].as_str(), doc["origin"].as_str()),
+        (Some("План за годината.docx"), Some("drive"))
+    );
+    let (status, private) = add("https://drive.google.com/file/d/PRIVATE/view").await;
+    assert_eq!(
+        (status, private["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("unreachable")),
+        "{private}"
+    );
+    let (status, folder) = add("https://drive.google.com/drive/folders/F1").await;
+    assert_eq!(
+        (status, folder["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("bad_link"))
+    );
+
+    let (status, video) = add("https://youtu.be/dQw4w9WgXcQ").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{video}");
+    assert_eq!(video["name"], "Урок 3 - Клетката.md");
+    let video_id = video["id"].as_str().unwrap();
+    assert_eq!(
+        await_file(&app, &project, video_id).await["status"],
+        "ready"
+    );
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{project}/files/{video_id}/preview"),
+        None,
+        None,
+    )
+    .await;
+    let text = json(&body)["text"].as_str().unwrap().to_owned();
+    assert!(text.contains("[0:00] Днес за митохондриите."), "{text}");
+    assert!(text.contains("[1:15] Те дават енергия."), "{text}");
+    let (status, none) = add("https://www.youtube.com/watch?v=aaaaaaaaaaa").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{none}");
+    assert!(
+        none["error"].as_str().unwrap().contains("no captions"),
+        "{none}"
+    );
+}
+
 #[tokio::test]
 async fn an_answer_saved_to_the_project_is_searchable() {
     let pool = db::open(&temp_db()).await.unwrap();
@@ -9259,4 +9596,132 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
         .await
         .unwrap();
     assert_eq!(left, 0, "the cards go with their project");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_reply_opens_as_a_document_edited_by_hand_and_by_selection() {
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let report = "# Доклад\n\n## Увод\n\nДълъг увод за времето в София [1].\n\n## Край\n\nКрай.";
+    let factory = scripted(vec![
+        vec![searching("s1"), saying(report)],
+        vec![saying(
+            "```markdown\nКратък увод [1](https://weather.example/sofia).\n```",
+        )],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let chat = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Напиши доклад" })),
+    )
+    .await;
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let reply = json(&body)["messages"][1].clone();
+    let text = reply["content"].as_str().unwrap().to_owned();
+
+    let documents = format!("/api/chats/{chat}/documents");
+    let opened = json!({ "message_id": reply["id"], "markdown": text });
+    let (status, body) = send(&app, "POST", &documents, Some(opened.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let doc = json(&body);
+    assert_eq!(doc["title"], "Доклад");
+    assert_eq!(doc["sources"][0]["url"], "https://weather.example/sofia");
+    assert_eq!(doc["versions"][0]["author"], "dancho");
+    let id = doc["id"].as_str().unwrap().to_owned();
+    let (status, body) = send(&app, "POST", &documents, Some(opened)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a reply opened again is the same document"
+    );
+    assert_eq!(json(&body)["id"], id.as_str());
+
+    let uri = format!("/api/documents/{id}");
+    let v1 = doc["version"].as_i64().unwrap();
+    let edited = text.replace("Край.", "Край, написан на ръка.");
+    let (status, body) = send(
+        &app,
+        "PUT",
+        &uri,
+        Some(json!({ "markdown": edited, "base": v1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc = json(&body);
+    assert_eq!(doc["versions"][1]["author"], "person");
+    let v2 = doc["version"].as_i64().unwrap();
+    let (status, _) = send(
+        &app,
+        "PUT",
+        &uri,
+        Some(json!({ "markdown": "stale", "base": v1 })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "an edit on an old version is refused"
+    );
+
+    let selection = "Дълъг увод за времето в София [1](https://weather.example/sofia).";
+    let start = edited[..edited.find(selection).unwrap()].chars().count();
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("{uri}/revise"),
+        Some(json!({ "start": start, "selection": selection, "instruction": "По-кратко", "base": v2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc = json(&body);
+    assert_eq!(
+        doc["markdown"],
+        edited.replace(selection, "Кратък увод [1](https://weather.example/sofia)."),
+        "only the selection changes"
+    );
+    assert_eq!(doc["versions"][2]["author"], "dancho");
+    assert_eq!(doc["versions"][2]["note"], "По-кратко");
+    let asked = factory.inputs.lock().unwrap().last().cloned().unwrap();
+    let TurnInput::User { content } = asked else {
+        panic!("the rewrite is asked as a user turn");
+    };
+    assert!(
+        content.contains(&format!("<selection>{selection}</selection>")),
+        "{content}"
+    );
+    assert!(content.contains("По-кратко"));
+    let v3 = doc["version"].as_i64().unwrap();
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("{uri}/revise"),
+        Some(json!({ "start": 0, "selection": "not there", "instruction": "x", "base": v3 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, body) = send(&app, "POST", &format!("{uri}/versions/{v1}/restore"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc = json(&body);
+    assert_eq!(doc["markdown"], text.as_str());
+    assert_eq!(doc["versions"].as_array().unwrap().len(), 4);
+    let (_, body) = send(&app, "GET", &format!("{uri}/versions/{v2}"), None).await;
+    assert_eq!(json(&body)["markdown"], edited.as_str());
+
+    let (_, body) = send(&app, "GET", &documents, None).await;
+    assert_eq!(json(&body).as_array().unwrap().len(), 1);
+    let (status, _) = send(&app, "DELETE", &format!("/api/chats/{chat}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send(&app, "GET", &uri, None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the document goes with its chat"
+    );
 }
