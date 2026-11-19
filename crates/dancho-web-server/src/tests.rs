@@ -6281,7 +6281,8 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
         trace["notes"],
         json!(["call: transcribed 0.6 s, first word 2.1 s, first sound 2.9 s"])
     );
-    let revived = json!({ "transcribed": 640, "revived": 2, "unheard": 1 });
+    let revived =
+        json!({ "transcribed": 640, "revived": 2, "unheard": 1, "pieces": 3, "ignored": 2 });
     let (status, _) = send(
         &app,
         "POST",
@@ -6297,10 +6298,88 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
     let trace: Value = serde_json::from_str(&trace).unwrap();
     assert_eq!(
         trace["notes"][1],
-        "call: transcribed 0.6 s, first word none, first sound none, mic revived 2, heard nothing 1"
+        "call: transcribed 0.6 s, first word none, first sound none, mic revived 2, heard nothing 1, \
+         in 3 pieces, not addressed and ignored 2"
     );
     let (status, _) = send(&app, "POST", "/api/messages/nope/call-timing", Some(timing)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The call of 2026-11-18: another voice on the room's speaker, talking to
+/// someone else, and questions answered with "I haven't checked".
+#[tokio::test]
+async fn a_call_keeps_quiet_for_speech_not_meant_for_it_and_notes_hedges() {
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let factory = scripted(vec![
+        vec![saying("[not for me] Това за мен ли е?")],
+        vec![saying("[not for me]")],
+        vec![saying("Звучи познато, но не съм го проверявал.")],
+        vec![
+            searching("s1"),
+            saying("Според НОИ срокът е 42 дни, но не съм сигурен за изключенията."),
+        ],
+        vec![saying("Утре в Пловдив ще е слънчево.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let engine = Engine::new(pool.clone(), tools, factory.clone())
+        .with_claude(true)
+        .with_voice(transcriber())
+        .with_speaker(speaker("http://127.0.0.1:9/tts".into()));
+    let app = api::router(engine);
+    let chat = new_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    let mut replies = Vec::new();
+    let mut notes = Vec::new();
+    for said in [
+        "След като родихте преди два дни, болничният се издава от...",
+        "Да, точно така, и после трябва да подадете...",
+        "Какъв е срокът за майчинството в НОИ?",
+        "А до кога се подава декларацията?",
+        "Какво е времето утре?",
+    ] {
+        let (_, body) = send(
+            &app,
+            "POST",
+            &uri,
+            Some(json!({ "content": said, "call": true })),
+        )
+        .await;
+        let done = sse_events(&body)
+            .into_iter()
+            .find(|(n, _)| n == "done")
+            .unwrap()
+            .1;
+        replies.push(done["content"].as_str().unwrap().to_owned());
+        let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let trace: Value = serde_json::from_str(&trace).unwrap();
+        notes.push(trace["notes"].clone());
+    }
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("[not for me]"), "{prompt}");
+    assert!(
+        prompt.contains("search first and say what you found"),
+        "{prompt}"
+    );
+    assert_eq!(
+        replies,
+        [
+            "Това за мен ли е?",
+            "…",
+            "Звучи познато, но не съм го проверявал.",
+            "Според НОИ срокът е 42 дни, но не съм сигурен за изключенията.",
+            "Утре в Пловдив ще е слънчево."
+        ]
+    );
+    let none = |n: &Value| n.is_null() || *n == json!([]);
+    assert_eq!(notes[0], json!([crate::chat::NOT_ADDRESSED]));
+    assert_eq!(notes[1], json!([crate::chat::NOT_ADDRESSED]));
+    assert_eq!(notes[2], json!([crate::chat::HEDGED]));
+    assert!(none(&notes[3]), "{:?}", notes[3]);
+    assert!(none(&notes[4]), "{:?}", notes[4]);
 }
 
 #[tokio::test]
@@ -6335,6 +6414,79 @@ async fn a_misheard_question_is_marked_in_its_trace() {
     assert_eq!(trace["notes"], json!([api::MISHEARD]));
     let (status, _) = send(&app, "POST", "/api/messages/nope/misheard", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn project_chats_are_listed_and_answered_by_the_same_model_as_any_other() {
+    let factory = scripted(vec![
+        vec![saying("Plain.")],
+        vec![saying("In the project.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true);
+    let app = api::router(engine);
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Теза" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let plain = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(json!({})),
+    )
+    .await;
+    let inside = json(&body)["id"].as_str().unwrap().to_owned();
+
+    // The label is the name of the model saved with the reply, so both must say Kimi K3.1 Pro.
+    let mut served = Vec::new();
+    for chat in [&plain, &inside] {
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/chats/{chat}/messages"),
+            Some(json!({ "content": "hi, quick test" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let events = sse_events(&body);
+        served.push(events.iter().find(|(n, _)| n == "done").unwrap().1["model"].clone());
+        let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+        served.push(json(&body)["messages"][1]["model"].clone());
+    }
+    assert_eq!(served, vec![json!(crate::models::KIMI); 4]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::KIMI; 2]);
+    let (_, body) = send(&app, "GET", "/api/models", None).await;
+    let names: Vec<Value> = json(&body)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["key"] == crate::models::KIMI)
+        .map(|m| m["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("Kimi K3.1 Pro")]);
+
+    // Newest first, each with its project, so the project page and sidebar can find them.
+    let (_, body) = send(&app, "GET", "/api/chats", None).await;
+    let listed: Vec<(Value, Value)> = json(&body)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].clone(), c["project_id"].clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [(json!(inside), json!(project)), (json!(plain), Value::Null)]
+    );
 }
 
 /// A project app whose embedder counts the passages it is given, or fails.
