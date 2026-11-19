@@ -135,6 +135,9 @@ def structured_pdf(path):
         title = "Chapter 1 Rent" if number == 1 else "1.2 Deposits" if number == 4 else ""
         if title:
             page.insert_text((72, 70), title, fontname="dejavu", fontsize=18)
+        if number == 5:
+            # A subsection the bookmarks leave out, set larger than the body.
+            page.insert_text((72, 80), "Returning the Deposit", fontname="dejavu", fontsize=16)
         page.insert_text((72, 110), f"{ENGLISH} Body text of page {number}, long enough to keep.", fontname="dejavu", fontsize=11)
         page.insert_text((72, 810), f"{number}     Chapter 1 • Rent", fontname="dejavu", fontsize=9)
         if number == 4:
@@ -292,6 +295,8 @@ def check_structure(tmp):
     text = run_extract(pdf_path)
     assert "# Chapter 1 Rent" in text, text
     assert "## 1.2 Deposits" in text, text
+    assert "### Returning the Deposit" in text, text
+    assert text.count("Chapter 1 Rent") == 1, text
     assert "• Rent" not in text, "the running footer was kept"
     assert "[figure] Figure 1.1 Monthly rent" in text, text
     assert "|Month|Rent|\n|---|---|\n|May|500|" in text, text

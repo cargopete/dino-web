@@ -188,9 +188,12 @@ def pdf_pages(path):
         printed = printed_pages(doc, plain)
         running = running_lines(plain)
         headings = toc_headings(doc)
+        # Bookmarks often stop at sections; the subsections under them are
+        # found by type size, one level further down.
+        below = min(6, max(level for marks in headings.values() for level, _ in marks) + 1) if headings else 0
         for index in range(doc.page_count):
             page = doc[index]
-            text = page_text(page, running, headings.get(index + 1), not headings)
+            text = page_text(page, running, headings.get(index + 1), not headings, below)
             if sparse(text):
                 kind, body = from_images(text, [render_png(page)])
             else:
@@ -323,7 +326,7 @@ def toc_headings(doc):
     return headings
 
 
-def page_text(page, running, headings, sized):
+def page_text(page, running, headings, sized, below=0):
     """A page as Markdown: tables as tables where they stand, headings marked
     from the bookmarks (or, with none, from the type size), and the running
     header and footer left out."""
@@ -332,6 +335,7 @@ def page_text(page, running, headings, sized):
     body_size = common_size(data)
     top, bottom = page.rect.height * 0.1, page.rect.height * 0.9
     out, placed, dropped = [], set(), []
+    heading_block = None
     for block in data["blocks"]:
         if block.get("type") != 0:
             continue
@@ -361,11 +365,31 @@ def page_text(page, running, headings, sized):
                     text = f"# {text}"
                 elif size >= body_size * 1.25:
                     text = f"## {text}"
+            elif below and body_size and subheading(text) and wording_size(line) >= body_size * 1.4:
+                # A heading too long for one line goes on in the next one of the block.
+                if number > 0 and out and out[-1].startswith("#" * below + " ") and heading_block == id(block):
+                    out[-1] += " " + text
+                    continue
+                text = "#" * below + " " + text
+                heading_block = id(block)
             out.append(text)
     out.extend(table for i, (_, table) in enumerate(tables) if i not in placed)
     # A page that is nothing but such a line is a page of its own.
     out = out or dropped
     return mark_headings("\n".join(out).splitlines(), headings or []).strip()
+
+
+def subheading(text):
+    """Short enough for a heading, and words rather than a displayed equation."""
+    return len(text) <= 100 and letters(text) >= 4 and "=" not in text
+
+
+def wording_size(line):
+    """The type size of a line's words, not of a large symbol such as an integral sign among them."""
+    sizes = Counter()
+    for span in line["spans"]:
+        sizes[span["size"]] += letters(span["text"])
+    return sizes.most_common(1)[0][0] if sizes else 0
 
 
 def find_tables(page):
@@ -406,9 +430,6 @@ def common_size(data):
 def mark_headings(lines, headings):
     """Each bookmark's title made a heading where it stands on its page, or
     put at the top when the page words it differently."""
-    def squeeze(text):
-        return "".join(text.lower().split())
-
     top = []
     for level, title in headings:
         want = squeeze(title)
@@ -426,6 +447,11 @@ def mark_headings(lines, headings):
         else:
             top.append("#" * level + " " + title)
     return "\n".join(top + lines)
+
+
+def squeeze(text):
+    """Letters and digits only, so "4.1 | Related Rates" is the bookmark "4.1. Related Rates"."""
+    return "".join(ch for ch in text.lower() if ch.isalnum())
 
 
 def clean_label(label):

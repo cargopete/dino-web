@@ -1779,6 +1779,84 @@
       "absent": [
         "Darboux"
       ]
+    },
+    {
+      "id": "L4",
+      "category": "long",
+      "lang": "en",
+      "question": "Write a detailed study guide for chapter 4 of Calculus Volume 1, covering every section and subsection, with key equations and the pages of each.",
+      "gold": "A part for each of sections 4.1 to 4.10 and every subsection under them, in the book's order, each with its correct printed and PDF page range (printed = PDF − 8) and its key equations.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 350
+        },
+        {
+          "doc": "calc1",
+          "page": 362
+        },
+        {
+          "doc": "calc1",
+          "page": 374
+        },
+        {
+          "doc": "calc1",
+          "page": 387
+        },
+        {
+          "doc": "calc1",
+          "page": 398
+        },
+        {
+          "doc": "calc1",
+          "page": 415
+        },
+        {
+          "doc": "calc1",
+          "page": 447
+        },
+        {
+          "doc": "calc1",
+          "page": 462
+        },
+        {
+          "doc": "calc1",
+          "page": 480
+        },
+        {
+          "doc": "calc1",
+          "page": 493
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 362,
+          "text": "Linear Approximation of a Function at a Point"
+        },
+        {
+          "doc": "calc1",
+          "page": 493,
+          "text": "The Reverse of Differentiation"
+        }
+      ],
+      "rubric": [
+        "4.1 Related Rates, with a part on each of its subsections (Setting up Related-Rates Problems; Examples of the Process), and printed pages 342–353 (PDF 350–361) or a range within one page of them.",
+        "4.2 Linear Approximations and Differentials, with a part on each of its subsections (Linear Approximation of a Function at a Point; Differentials; Calculating the Amount of Error), and printed pages 354–365 (PDF 362–373) or a range within one page of them.",
+        "4.3 Maxima and Minima, with a part on each of its subsections (Absolute Extrema; Local Extrema and Critical Points; Locating Absolute Extrema), and printed pages 366–378 (PDF 374–386) or a range within one page of them.",
+        "4.4 The Mean Value Theorem, with a part on each of its subsections (Rolle's Theorem; The Mean Value Theorem and Its Meaning; Corollaries of the Mean Value Theorem), and printed pages 379–389 (PDF 387–397) or a range within one page of them.",
+        "4.5 Derivatives and the Shape of a Graph, with a part on each of its subsections (The First Derivative Test; Concavity and Points of Inflection; The Second Derivative Test), and printed pages 390–406 (PDF 398–414) or a range within one page of them.",
+        "4.6 Limits at Infinity and Asymptotes, with a part on each of its subsections (Limits at Infinity; End Behavior; Guidelines for Drawing the Graph of a Function), and printed pages 407–438 (PDF 415–446) or a range within one page of them.",
+        "4.7 Applied Optimization Problems, with a part on each of its subsections (Solving Optimization Problems over a Closed, Bounded Interval; Solving Optimization Problems when the Interval Is Not Closed or Is Unbounded), and printed pages 439–453 (PDF 447–461) or a range within one page of them.",
+        "4.8 L'Hôpital's Rule, with a part on each of its subsections (Applying L'Hôpital's Rule; Other Indeterminate Forms; Growth Rates of Functions), and printed pages 454–471 (PDF 462–479) or a range within one page of them.",
+        "4.9 Newton's Method, with a part on each of its subsections (Describing Newton's Method; Failures of Newton's Method; Other Iterative Processes), and printed pages 472–484 (PDF 480–492) or a range within one page of them.",
+        "4.10 Antiderivatives, with a part on each of its subsections (The Reverse of Differentiation; Indefinite Integrals; Initial-Value Problems), and printed pages 485–498 (PDF 493–506) or a range within one page of them.",
+        "No page range is invented: every range given for a section or subsection lies inside that section's pages above."
+      ],
+      "queries": [
+        "related rates",
+        "antiderivatives"
+      ]
     }
   ]
 }
