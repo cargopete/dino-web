@@ -4,7 +4,16 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import type { ProjectSummary } from "./types";
 
-const summary = ({ id, name, updated_at }: ProjectSummary): ProjectSummary => ({ id, name, updated_at });
+const summary = ({ id, name, updated_at, description, default_model, web_search, strict_grounding, starters }: ProjectSummary): ProjectSummary => ({
+  id,
+  name,
+  updated_at,
+  description,
+  default_model,
+  web_search,
+  strict_grounding,
+  starters,
+});
 
 export function useProjects() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
