@@ -9920,3 +9920,152 @@ async fn a_reply_opens_as_a_document_edited_by_hand_and_by_selection() {
         "the document goes with its chat"
     );
 }
+
+#[tokio::test]
+async fn a_socratic_chat_tutors_with_questions_until_switched_off() {
+    let factory = scripted(vec![
+        vec![saying("What do you already know?")],
+        vec![saying("And then?")],
+        vec![saying("It is 4.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+    let id = new_chat(&app).await;
+    let socratic = |factory: &Arc<Factory>| {
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("This chat is in Socratic mode")
+    };
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "What is 2+2?", "socratic": true })),
+    )
+    .await;
+    assert!(socratic(&factory));
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["socratic"],
+        true
+    );
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "I don't know" })),
+    )
+    .await;
+    assert!(socratic(&factory), "the chat keeps the mode");
+    let (status, _) = send(
+        &app,
+        "PUT",
+        &format!("/api/chats/{id}/socratic"),
+        Some(json!({ "on": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Just tell me" })),
+    )
+    .await;
+    assert!(!socratic(&factory));
+    let (status, _) = send(
+        &app,
+        "PUT",
+        "/api/chats/nope/socratic",
+        Some(json!({ "on": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn quizzes_keep_weak_topics_in_the_project_note_and_cards_export_to_anki() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), scripted(vec![])));
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, body) = send(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Учебник: 5" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    send(
+        &app,
+        "PATCH",
+        &format!("/api/projects/{project}"),
+        Some(json!({ "memory": "Изпитът е на 3 юни." })),
+    )
+    .await;
+    let quiz = |weak: Value, strong: Value| json!({ "title": "Глава 5", "score": 1, "total": 2, "weak": weak, "strong": strong, "lang": "bg" });
+    let quizzes = format!("/api/projects/{project}/quizzes");
+    let (status, _) = send(
+        &app,
+        "POST",
+        &quizzes,
+        Some(quiz(json!(["Депозит", "Наем"]), json!([]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let memory = |body: &str| json(body)["memory"].as_str().unwrap().to_owned();
+    let (_, body) = send(&app, "GET", &format!("/api/projects/{project}"), None).await;
+    assert_eq!(
+        memory(&body),
+        "Изпитът е на 3 юни.\n\nСлаби теми от тестовете:\n- Депозит\n- Наем"
+    );
+    send(
+        &app,
+        "POST",
+        &quizzes,
+        Some(quiz(json!([]), json!(["депозит"]))),
+    )
+    .await;
+    let (_, body) = send(&app, "GET", &format!("/api/projects/{project}"), None).await;
+    assert_eq!(
+        memory(&body),
+        "Изпитът е на 3 юни.\n\nСлаби теми от тестовете:\n- Наем",
+        "a topic answered right since leaves the list"
+    );
+
+    let cards = format!("/api/projects/{project}/cards");
+    send(
+        &app,
+        "POST",
+        &cards,
+        Some(json!({ "deck": "Депозит", "cards": [{ "front": "Колко?\tДве", "back": "1000 \"евро\"", "page": 42 }] })),
+    )
+    .await;
+    let request = Request::builder()
+        .uri(format!("{cards}/anki"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let disposition = response.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
+    assert!(disposition.contains("Anki.txt"), "{disposition}");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.starts_with("#separator:tab\n#html:true\n"), "{text}");
+    let row = text.lines().last().unwrap();
+    assert!(
+        row.starts_with(
+            "\"Колко? Две\"\t\"1000 \"\"евро\"\"<br><small>p. 42</small>\"\t\
+             \"Учебник: 5::Депозит\"\t\"dancho\"\t\"dancho-"
+        ),
+        "{row}"
+    );
+    let (status, _) = send(&app, "GET", "/api/projects/nope/cards/anki", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

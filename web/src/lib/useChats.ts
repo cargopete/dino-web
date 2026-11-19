@@ -7,12 +7,12 @@ import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from ".
 import { applyEvent, foldIn, fromMessage, settle, withInterruption, type Turn } from "./thread";
 import type { ChatSummary, FileRef, ImageRef, StreamEvent } from "./types";
 
-type Thread = { turns: Turn[]; error?: string };
+type Thread = { turns: Turn[]; error?: string; socratic?: boolean };
 export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split" | "move" | "pin" | "branch"; detail: string };
 // `local` are files a sensitive chat reads in the browser instead of uploading.
 // A call hears the reply as it streams; `restart` means it is being followed again from the start.
 export type Listener = { event: (ev: StreamEvent) => void; restart: () => void };
-export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener; research?: boolean };
+export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener; research?: boolean; socratic?: boolean };
 // A sensitive chat is a ghost chat whose private details are masked in the tab.
 export type Mode = "kept" | "ghost" | "sensitive";
 
@@ -122,7 +122,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     try {
       const chat = await api.getChat(id);
       const turns = withInterruption(chat.messages.map(fromMessage), !!chat.answering, `x-${id}`);
-      setThreads((all) => ({ ...all, [id]: { turns } }));
+      setThreads((all) => ({ ...all, [id]: { turns, socratic: !!chat.socratic } }));
       return !!chat.answering;
     } catch (e) {
       setThreads((all) => ({ ...all, [id]: { turns: [], error: (e as Error).message } }));
@@ -319,7 +319,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   }, [route, refresh]);
 
   const send = useCallback(
-    async (content: string, { model, images = [], files = [], local = [], call, listen, research }: SendExtras = {}) => {
+    async (content: string, { model, images = [], files = [], local = [], call, listen, research, socratic }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
         try {
@@ -327,7 +327,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
           const chat = await api.createChat(modeNext !== "kept", modeNext === "kept" ? (projectNext ?? undefined) : undefined);
           id = chat.id;
           if (masker) maskers.current.set(chat.id, masker);
-          setThreads((all) => ({ ...all, [chat.id]: { turns: [] } }));
+          setThreads((all) => ({ ...all, [chat.id]: { turns: [], socratic: !!socratic } }));
           open(chat.id);
           if (modeNext === "kept") {
             made.current.add(chat.id);
@@ -394,7 +394,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       try {
         const outgoing = masker
           ? { content: sent, model, sensitive: true, texts, call }
-          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id), call, research };
+          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id), call, research, socratic };
         let finished = false;
         let asked = false;
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
@@ -618,6 +618,14 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     [chats, select],
   );
 
+  // Kept with the chat on the server, so it holds across reloads and devices.
+  const setSocratic = useCallback((chatId: string, on: boolean) => {
+    setThreads((all) => (all[chatId] ? { ...all, [chatId]: { ...all[chatId], socratic: on } } : all));
+    api.setSocratic(chatId, on).catch(() => {
+      setThreads((all) => (all[chatId] ? { ...all, [chatId]: { ...all[chatId], socratic: !on } } : all));
+    });
+  }, []);
+
   return {
     chats,
     projectNext: activeId ? null : projectNext,
@@ -643,6 +651,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     move,
     pin,
     branch,
+    setSocratic,
     dismissError: () => setListError(null),
   };
 }

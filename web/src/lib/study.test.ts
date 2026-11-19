@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { citation, countSoFar, latexSafe, parseDeck, parseQuiz, studyAsMarkdown } from "./study.ts";
+import { citation, countSoFar, latexSafe, parseDeck, parseQuiz, quizTopics, studyAsMarkdown } from "./study.ts";
 
 const labels = { answers: "Answers", page: (p: string) => `p. ${p}`, front: "Front", back: "Back" };
 
@@ -85,4 +85,20 @@ test("downloads write the blocks out as questions with answers and a table of ca
   assert.match(out, /\| A \\\| B \| C \(p\. 7\) \|/);
   assert.match(out, /```js\nconst x = 1;\n```/);
   assert.doesNotMatch(out, /```quiz|```flashcards/);
+});
+
+test("a quiz's topics are weak when any question on them is missed, known when all are right", () => {
+  const quiz = parseQuiz(
+    JSON.stringify({
+      questions: [
+        { q: "One?", options: ["a", "b"], answer: 0, topic: "Limits" },
+        { q: "Two?", options: ["a", "b"], answer: 0, topic: "Limits" },
+        { q: "Three?", options: ["a", "b"], answer: 0, topic: "Series" },
+        { q: "What   is  a ring?", answer: "A set" },
+      ],
+    }),
+  )!;
+  assert.equal(quiz.questions[0].topic, "Limits");
+  assert.deepEqual(quizTopics(quiz, [true, false, true, false]), { weak: ["Limits", "What is a ring?"], strong: ["Series"] });
+  assert.deepEqual(quizTopics(quiz, [true, true, true, true]).weak, []);
 });

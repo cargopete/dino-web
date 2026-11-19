@@ -416,6 +416,7 @@ pub fn extension(media_type: &str) -> &'static str {
         "image/webp" => "webp",
         "application/pdf" => "pdf",
         "text/markdown" => "md",
+        "text/plain" => "txt",
         _ => "png",
     }
 }

@@ -128,6 +128,10 @@ pub struct Chat {
     pub project_id: Option<String>,
     #[sqlx(default)]
     pub pinned: bool,
+    /// Dancho tutors here by asking guiding questions instead of answering.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub socratic: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,12 +239,23 @@ pub async fn create_chat(pool: &SqlitePool, user: &str, project: Option<&str>) -
 
 pub async fn get_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<Option<Chat>> {
     Ok(sqlx::query_as(
-        "SELECT id, title, updated_at, project_id, pinned FROM chats WHERE id = ? AND user_id = ?",
+        "SELECT id, title, updated_at, project_id, pinned, socratic FROM chats \
+         WHERE id = ? AND user_id = ?",
     )
     .bind(chat)
     .bind(user)
     .fetch_optional(pool)
     .await?)
+}
+
+pub async fn set_socratic(pool: &SqlitePool, user: &str, chat: &str, on: bool) -> Result<bool> {
+    let done = sqlx::query("UPDATE chats SET socratic = ? WHERE id = ? AND user_id = ?")
+        .bind(on)
+        .bind(chat)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 pub async fn rename_chat(
