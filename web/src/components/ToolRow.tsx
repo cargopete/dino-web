@@ -19,6 +19,9 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "search_project") {
     return { verb: running ? t.searchingProject : t.searchedProject, object: tool.input.query ?? "" };
   }
+  if (tool.name === "list_project_files") {
+    return { verb: running ? t.listingProject : t.listedProject, object: tool.input.about ?? tool.input.folder ?? "" };
+  }
   if (tool.name === "view_project_page") {
     const object = [tool.input.name, tool.input.page].filter(Boolean).join(", ");
     return { verb: running ? t.lookingAtPage : t.lookedAtPage, object };

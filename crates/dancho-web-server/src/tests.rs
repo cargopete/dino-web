@@ -13056,3 +13056,229 @@ async fn the_models_own_cover_call_can_be_limited_to_named_sections() {
     );
     assert!(!result.contains("Glycolysis"), "{result}");
 }
+
+fn course_zip() -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in [
+        ("Course/Week 1/chapters.pdf", &b"%PDF-1.7 chapters one"[..]),
+        ("Course/Week 2/chapters.pdf", b"%PDF-1.7 chapters two"),
+        ("Course/Week 2/again.pdf", b"%PDF-1.7 chapters one"),
+        ("Course/Week 2/slides.txt", b"slides"),
+        ("Course/photo.png", b"\x89PNG\r\n\x1a\nphoto"),
+        ("__MACOSX/Course/._photo.png", b"junk"),
+        ("../escape.txt", b"slides"),
+    ] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_zip_becomes_tagged_files_and_the_collection_can_be_listed() {
+    let factory = scripted(vec![vec![
+        calling("l1", "list_project_files", json!({ "about": "Депозитът" })),
+        calling("l2", "list_project_files", json!({ "folder": "week 2" })),
+        saying("Week 1 and week 2 both cover deposits."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Linear Algebra" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let zip = course_zip();
+    let total = zip.len().to_string();
+    let (status, upload, _) = post_bytes(
+        &app,
+        zip,
+        &[
+            ("content-type", "application/octet-stream"),
+            ("x-filename", "course.zip"),
+            ("x-for", "project"),
+            ("x-upload-total", &total),
+            ("x-upload-offset", "0"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{upload}");
+    assert_eq!(upload["media_type"], "application/zip");
+    let zip_id = upload["id"].as_str().unwrap().to_owned();
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/files"),
+        None,
+        Some(json!({ "file": zip_id })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a zip is not one file: {body}"
+    );
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/unzip"),
+        None,
+        Some(json!({ "file": zip_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let unzipped: Value = serde_json::from_str(&body).unwrap();
+    let added: Vec<(String, String)> = unzipped["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap().to_owned(),
+                f["tag"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        added,
+        [
+            ("chapters.pdf".to_owned(), "Course/Week 1".to_owned()),
+            (
+                "chapters (Week 2).pdf".to_owned(),
+                "Course/Week 2".to_owned()
+            ),
+            ("slides.txt".to_owned(), "Course/Week 2".to_owned()),
+        ]
+    );
+    let skipped: Vec<(&str, &str)> = unzipped["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["code"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            ("../escape.txt", "unsafe_path"),
+            ("Course/Week 2/again.pdf", "duplicate"),
+            ("Course/photo.png", "not_supported"),
+        ]
+    );
+    let gone: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE id = ?")
+        .bind(&zip_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(gone, 0, "the archive is not kept");
+    for file in unzipped["added"].as_array().unwrap() {
+        let ready = await_file(&app, &project, file["id"].as_str().unwrap()).await;
+        assert_eq!(ready["status"], "ready", "{ready}");
+    }
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Which files cover deposits?" })),
+    )
+    .await;
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "list_project_files")
+    );
+    let results: Vec<String> = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .collect();
+    let (ranked, week2) = (&results[0], &results[1]);
+    let mentions = ranked.split("\n\n").next().unwrap();
+    assert!(mentions.contains("mentions \"Депозитът\""), "{ranked}");
+    assert!(mentions.contains("- chapters.pdf: 4 passages"), "{ranked}");
+    assert!(
+        mentions.contains("- chapters (Week 2).pdf: 4 passages"),
+        "{ranked}"
+    );
+    assert!(mentions.contains("- slides.txt: 1 passage"), "{ranked}");
+    assert!(ranked.contains("[3 files in 2 folders."), "{ranked}");
+    assert!(
+        ranked.contains("Course/Week 1/\n- chapters.pdf, 40 pages"),
+        "{ranked}"
+    );
+    assert!(
+        ranked.contains("Chapters: Chapter 1; Chapter 2; Chapter 3; Chapter 4"),
+        "{ranked}"
+    );
+    assert!(week2.contains("[2 files in 1 folder."), "{week2}");
+    assert!(!week2.contains("Week 1"), "{week2}");
+}
+
+#[tokio::test]
+async fn a_file_from_a_dropped_folder_keeps_the_folder_as_its_tag() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = project_app(pool);
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "History" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, upload) = upload_named(&app, "lecture.pdf", b"%PDF-1.7 lecture").await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/files"),
+        None,
+        Some(json!({ "file": upload["id"], "tag": "/History//Week 3/../.hidden/Lab\u{7}s/" })),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let file: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(file["tag"], "History/Week 3/Labs");
+}

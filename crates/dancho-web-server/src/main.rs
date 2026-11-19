@@ -36,6 +36,7 @@ mod steps;
 mod study;
 mod tools;
 mod trace;
+mod unzip;
 mod vision;
 mod voice;
 

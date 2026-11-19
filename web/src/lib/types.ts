@@ -33,7 +33,7 @@ export type Model = { key: string; name: string; level: Level; default: boolean;
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string; deck?: string; questions?: string[] };
+export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string; deck?: string; questions?: string[]; about?: string; folder?: string };
 
 export type Rating = 1 | -1;
 
@@ -91,6 +91,8 @@ export type ProjectFile = {
   sync_error: string | null;
   // The shared Drive folder it is synced from.
   folder_id: string | null;
+  // The folder it was dropped or unzipped from, such as "Week 3".
+  tag: string;
   // Ready files only: given to the model in full rather than searched.
   in_context?: boolean;
 };

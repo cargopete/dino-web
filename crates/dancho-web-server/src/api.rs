@@ -125,6 +125,10 @@ impl ApiError {
         &self.1
     }
 
+    pub fn code(&self) -> Option<&'static str> {
+        self.2
+    }
+
     pub fn rate_limited() -> Self {
         Self::coded(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1370,7 +1374,11 @@ async fn chunked(
     } else {
         title.clone()
     };
-    let Some(media) = crate::images::sniff_file(&path, &name).await? else {
+    let media = match crate::images::sniff_file(&path, &name).await? {
+        None if for_project && is_zip(&path, &name).await => Some(crate::docs::ZIP),
+        sniffed => sniffed,
+    };
+    let Some(media) = media else {
         let _ = files.remove(&file_id).await;
         let _ = sqlx::query("DELETE FROM files WHERE id = ?")
             .bind(&file_id)
@@ -1435,6 +1443,22 @@ async fn chunked(
         })),
     )
         .into_response())
+}
+
+/// A .zip that is not an Office file, which a project unpacks into files of its own.
+async fn is_zip(path: &std::path::Path, name: &str) -> bool {
+    use tokio::io::AsyncReadExt as _;
+    let named = std::path::Path::new(name)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let mut head = [0u8; 4];
+    let read = async {
+        tokio::fs::File::open(path)
+            .await?
+            .read_exact(&mut head)
+            .await
+    };
+    named && read.await.is_ok() && head == *b"PK\x03\x04"
 }
 
 async fn upload_status(

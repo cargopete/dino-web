@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { DOCUMENT_ACCEPT, isPhoto, isRecording, kindOf, MAX_PROJECT_FILE_BYTES, PHOTO_TYPES, RECORDING_ACCEPT } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
+import { type Dropped, dropped, isZip, nameFor, picked } from "@/lib/dropped";
 import { uploadProjectFile } from "@/lib/upload";
 import type { ChatSummary, GoogleStatus, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
 import { pickDriveFiles } from "@/lib/drive";
@@ -15,9 +16,11 @@ import { StudyPanel } from "./StudyPanel";
 import { IconChevron, IconClose, IconDownload, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 12000;
-const ACCEPT = [DOCUMENT_ACCEPT, ...PHOTO_TYPES, RECORDING_ACCEPT].join(",");
+const ACCEPT = [DOCUMENT_ACCEPT, ...PHOTO_TYPES, RECORDING_ACCEPT, ".zip", "application/zip"].join(",");
 
 type Pending = { key: number; name: string; progress: number; error?: string };
+// Files added together, for one line of how many are ready. `lost` never reached the server.
+type Batch = { added: string[]; lost: number; skipped: string[] };
 type Sort = "added" | "name" | "size";
 
 // Past this many files the list gets a filter, a sort and bulk removal.
@@ -86,6 +89,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [pasting, setPasting] = useState<{ title: string; text: string; file?: string } | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
+  const [batch, setBatch] = useState<Batch | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
@@ -96,6 +100,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [deleting, setDeleting] = useState(false);
   const [order, setOrder] = useState<"recent" | "title">("recent");
   const picker = useRef<HTMLInputElement>(null);
+  const folderPicker = useRef<HTMLInputElement>(null);
   const replacer = useRef<HTMLInputElement>(null);
   const replacing = useRef<string | null>(null);
   const seq = useRef(0);
@@ -174,14 +179,22 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   };
 
   // A few at a time. Each one uploads with a bar, then the server reads it
-  // after the request has returned, so the page can be closed.
-  const add = async (files: File[]) => {
-    const queue = [...files];
-    const one = async (file: File) => {
+  // after the request has returned, so the page can be closed. A .zip is
+  // unpacked by the server, and a folder's files keep their folder as a tag.
+  const add = async (items: Dropped[]) => {
+    const queue = [...items];
+    const taken = new Set(project.files.map((f) => f.name.toLowerCase()));
+    const track = (change: (b: Batch) => Batch) => setBatch((b) => (b ? change(b) : b));
+    setBatch(items.length > 1 || items.some((i) => isZip(i.file.name)) ? { added: [], lost: 0, skipped: [] } : null);
+    const one = async ({ file, tag }: Dropped) => {
       const key = ++seq.current;
-      const fail = (error: string) => setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
-      setPending((ps) => [...ps, { key, name: file.name, progress: 0 }]);
-      if (!kindOf(file.type, file.name) && !isPhoto(file) && !isRecording(file)) {
+      const fail = (error: string) => {
+        setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
+        track((b) => ({ ...b, lost: b.lost + 1 }));
+      };
+      setPending((ps) => [...ps, { key, name: tag ? `${tag}/${file.name}` : file.name, progress: 0 }]);
+      const zip = isZip(file.name);
+      if (!zip && !kindOf(file.type, file.name) && !isPhoto(file) && !isRecording(file)) {
         fail(t.projectFileErrors.not_supported);
         return;
       }
@@ -189,18 +202,38 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
         fail(t.projectFileErrors.too_large);
         return;
       }
-      const same = project.files.find((f) => f.name.toLowerCase() === file.name.toLowerCase());
-      if (same && !window.confirm(t.fileReplaceConfirm(same.name))) {
-        setPending((ps) => ps.filter((p) => p.key !== key));
-        return;
+      let name = file.name;
+      let same: ProjectFile | undefined;
+      if (!zip) {
+        const free = nameFor(file.name, tag, taken);
+        if (free) {
+          name = free;
+          taken.add(free.toLowerCase());
+        } else {
+          same = project.files.find((f) => f.name.toLowerCase() === file.name.toLowerCase());
+          if (same && !window.confirm(t.fileReplaceConfirm(same.name))) {
+            setPending((ps) => ps.filter((p) => p.key !== key));
+            return;
+          }
+        }
       }
       try {
-        const upload = await uploadProjectFile(file, (ratio) => {
-          const progress = Math.round(ratio * 100);
-          setPending((ps) => ps.map((p) => (p.key === key ? { ...p, progress } : p)));
-        });
-        if (same) await api.projects.replaceFile(id, same.id, upload.id);
-        else await api.projects.addFile(id, upload.id);
+        const upload = await uploadProjectFile(
+          file,
+          (ratio) => {
+            const progress = Math.round(ratio * 100);
+            setPending((ps) => ps.map((p) => (p.key === key ? { ...p, progress } : p)));
+          },
+          name,
+        );
+        if (zip) {
+          const { added, skipped } = await api.projects.unzip(id, upload.id);
+          const why = (code: string) => t.projectFileErrors[code] ?? code;
+          track((b) => ({ ...b, added: [...b.added, ...added.map((f) => f.id)], skipped: [...b.skipped, ...skipped.map((s) => `${s.name}: ${why(s.code)}`)] }));
+        } else {
+          const added = same ? await api.projects.replaceFile(id, same.id, upload.id) : await api.projects.addFile(id, upload.id, tag);
+          track((b) => ({ ...b, added: [...b.added, added.id] }));
+        }
         setPending((ps) => ps.filter((p) => p.key !== key));
         update(await api.projects.get(id));
       } catch (e) {
@@ -397,7 +430,23 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const icon = "grid size-8 shrink-0 place-items-center rounded-[6px] text-muted hover:bg-inset";
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div
+      className="min-h-0 flex-1 overflow-y-auto"
+      onDragOver={(e) => {
+        if (!editor || !e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+      }}
+      onDrop={(e) => {
+        if (!editor || !e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setOver(false);
+        void dropped(e.dataTransfer).then(add);
+      }}
+    >
       <div className="rise mx-auto flex w-full max-w-3xl flex-col gap-9 px-4 py-8 sm:px-6">
         <div>
           <p className="kicker mb-2">{t.project}</p>
@@ -540,6 +589,9 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               <button type="button" onClick={() => setPasting((p) => (p ? null : { title: "", text: "" }))} className={button}>
                 {t.pasteText}
               </button>
+              <button type="button" onClick={() => folderPicker.current?.click()} className={button}>
+                {t.addFolder}
+              </button>
               <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
                 <IconPlus width={14} height={14} />
                 {t.addFiles}
@@ -553,7 +605,18 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               accept={ACCEPT}
               hidden
               onChange={(e) => {
-                const files = Array.from(e.target.files ?? []);
+                const files = picked(e.target.files ?? []);
+                e.target.value = "";
+                void add(files);
+              }}
+            />
+            <input
+              ref={folderPicker}
+              type="file"
+              hidden
+              {...{ webkitdirectory: "" }}
+              onChange={(e) => {
+                const files = picked(e.target.files ?? []).filter((d) => !d.file.name.startsWith("."));
                 e.target.value = "";
                 void add(files);
               }}
@@ -665,19 +728,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               )}
             </div>
           )}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setOver(true);
-            }}
-            onDragLeave={() => setOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setOver(false);
-              if (editor) void add(Array.from(e.dataTransfer.files));
-            }}
-            className={`mt-3 rounded-[8px] ${over ? "bg-inset ring-1 ring-accent" : ""}`}
-          >
+          {batch && (batch.added.length + batch.lost > 1 || batch.skipped.length > 0) && <BatchLine batch={batch} files={project.files} editor={editor} onRetry={retry} onDismiss={() => setBatch(null)} />}
+          <div className={`mt-3 rounded-[8px] ${over ? "bg-inset ring-1 ring-accent" : ""}`}>
             {over && <p className="px-3 pt-2 text-sm text-accent">{t.dropFiles}</p>}
             {project.files.length === 0 && pending.length === 0 ? (
               <p className="px-1 text-sm text-faint">{t.projectNoFiles}</p>
@@ -716,6 +768,11 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                           </a>
                         ) : (
                           <span className="min-w-0 flex-1 truncate text-ink">{f.name}</span>
+                        )}
+                        {f.tag && (
+                          <span className="max-w-[40%] shrink-0 truncate rounded-full border border-line px-2 text-xs text-muted" title={f.tag}>
+                            {f.tag}
+                          </span>
                         )}
                         {!f.enabled && <span className="label shrink-0 text-faint">{t.fileOff}</span>}
                         {live && (
@@ -896,6 +953,40 @@ type DetailsProps = {
   onRestore: (version: string) => void;
   onRefresh: () => void;
 };
+
+function BatchLine({ batch, files, editor, onRetry, onDismiss }: { batch: Batch; files: ProjectFile[]; editor: boolean; onRetry: (file: string) => Promise<void>; onDismiss: () => void }) {
+  const { t } = useI18n();
+  const mine = files.filter((f) => batch.added.includes(f.id));
+  const ready = mine.filter((f) => f.status === "ready").length;
+  const failed = mine.filter((f) => f.status === "failed");
+  return (
+    <div className="mt-3 text-sm" role="status">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="text-ink">{t.batchStatus(ready, batch.added.length + batch.lost, failed.length + batch.lost)}</span>
+        {editor && failed.length > 0 && (
+          <button type="button" onClick={() => void Promise.all(failed.map((f) => onRetry(f.id)))} className="label text-accent hover:underline">
+            {t.retryFailed}
+          </button>
+        )}
+        <button type="button" onClick={onDismiss} className="label text-muted hover:text-ink">
+          {t.dismiss}
+        </button>
+      </p>
+      {batch.skipped.length > 0 && (
+        <details className="mt-1 text-muted">
+          <summary className="cursor-pointer">{t.zipSkipped(batch.skipped.length)}</summary>
+          <ul className="mt-1 list-disc pl-5 text-xs">
+            {batch.skipped.map((s) => (
+              <li key={s} className="[overflow-wrap:anywhere]">
+                {s}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
 
 function FileDetails({ file, editor, onNote, onSwitch, onPin, onPreview, onEdit, onReplace, onRestore, onRefresh }: DetailsProps) {
   const { t } = useI18n();

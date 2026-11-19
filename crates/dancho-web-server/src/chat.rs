@@ -1193,6 +1193,25 @@ impl Engine {
                 }),
             });
         }
+        if project.is_some_and(crate::projects::Context::has_ready) {
+            tools.push(ToolDefinition {
+                name: crate::projects::FILES.into(),
+                description: "List every file in this project, grouped by the folder it came \
+                              from, with its pages, date, note and chapters. Use it for a \
+                              question about the collection rather than a passage: which files \
+                              cover a topic, what is in a week's folder, every topic in the \
+                              course, a revision plan from everything. With about, the files \
+                              whose text mentions it come first, with how often."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "about": { "type": "string", "description": "A topic, in the files' words, to rank the files by." },
+                        "folder": { "type": "string", "description": "Only the files in this folder, such as \"Week 3\"." }
+                    }
+                }),
+            });
+        }
         if project.is_some_and(|p| p.viewable) {
             tools.push(ToolDefinition {
                 name: crate::projects::VIEW.into(),
@@ -2701,6 +2720,24 @@ impl Engine {
                     Some(project) => {
                         let name = call.arguments["name"].as_str().unwrap_or_default();
                         crate::projects::outline_of(&self.pool, project, name).await
+                    }
+                    None => Err("this chat is not in a project".into()),
+                })
+            } else if call.name == crate::projects::FILES {
+                Outcome::Read(match project.filter(|_| !self.ghost) {
+                    Some(project) => {
+                        let text = |key: &str| {
+                            call.arguments[key]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                        };
+                        crate::projects::collection(
+                            &self.pool,
+                            project,
+                            text("folder"),
+                            text("about"),
+                        )
+                        .await
                     }
                     None => Err("this chat is not in a project".into()),
                 })
