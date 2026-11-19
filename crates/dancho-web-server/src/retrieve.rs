@@ -1501,7 +1501,7 @@ mod tests {
     }
 
     /// The real embedder and reranker on a question in one language about a
-    /// passage in the other, and on a paraphrase. Run with QWEN_API_KEY set:
+    /// passage in the other, and on a paraphrase. Run with `QWEN_API_KEY` set:
     /// `cargo test live_search -- --ignored`.
     #[tokio::test]
     #[ignore = "calls the Qwen embedding and rerank APIs"]
