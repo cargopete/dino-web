@@ -140,6 +140,9 @@ pub struct Engine {
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
     /// Embeds project passages. Absent, project search is keyword-only.
     pub embeddings: Option<Arc<crate::retrieve::Embeddings>>,
+    /// Fetches a link added as a project source.
+    pub source_fetch: crate::sources::Fetch,
+    pub transcripts: Option<Arc<crate::sources::Transcripts>>,
 }
 
 #[derive(Clone)]
@@ -613,6 +616,8 @@ impl Engine {
             alerter: None,
             moonshot: None,
             embeddings: None,
+            source_fetch: crate::sources::web(),
+            transcripts: None,
         }
     }
 
@@ -667,6 +672,19 @@ impl Engine {
     #[must_use]
     pub fn with_extractor(mut self, extractor: crate::docs::Extractor) -> Self {
         self.extractor = Some(Arc::new(extractor));
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_source_fetch(mut self, fetch: crate::sources::Fetch) -> Self {
+        self.source_fetch = fetch;
+        self
+    }
+
+    #[must_use]
+    pub fn with_transcripts(mut self, transcripts: crate::sources::Transcripts) -> Self {
+        self.transcripts = Some(Arc::new(transcripts));
         self
     }
 
@@ -2356,7 +2374,13 @@ impl Engine {
                                 } else {
                                     title
                                 },
-                                url: format!("{}{at}", self.files_base()),
+                                url: match (&f.origin_url, f.page) {
+                                    (Some(link), Some(n)) if f.media_type == "application/pdf" => {
+                                        format!("{link}#page={n}")
+                                    }
+                                    (Some(link), _) => link.clone(),
+                                    (None, _) => format!("{}{at}", self.files_base()),
+                                },
                                 snippet: f.text.chars().take(200).collect(),
                                 ..Source::default()
                             },

@@ -70,6 +70,7 @@ pub fn router(engine: Engine) -> Router {
         .merge(auth::routes())
         .merge(crate::admin::routes())
         .merge(crate::projects::routes())
+        .merge(crate::sources::routes())
         .merge(crate::filing::routes())
         .merge(crate::study::routes())
         .with_state(engine)

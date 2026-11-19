@@ -125,6 +125,9 @@ export const api = {
       call<ProjectFile>(`/projects/${id}/files/${file}/restore`, { method: "POST", body: JSON.stringify({ version }) }),
     fileText: (id: string, file: string, part: number) =>
       call<FilePreview>(`/projects/${id}/files/${file}/preview?part=${part}`),
+    addSource: (id: string, url: string) =>
+      call<ProjectFile>(`/projects/${id}/sources`, { method: "POST", body: JSON.stringify({ url }) }),
+    refreshFile: (id: string, file: string) => call<ProjectFile>(`/projects/${id}/files/${file}/refresh`, { method: "POST" }),
     saveAnswer: (id: string, message: string) =>
       call<ProjectFile[]>(`/projects/${id}/answers`, { method: "POST", body: JSON.stringify({ message }) }),
     addMember: (id: string, username: string, role: ProjectRole) =>
