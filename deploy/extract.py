@@ -6,7 +6,12 @@ argv[1] is the file, argv[2] its media type. Text goes to stdout; nothing is
 written anywhere else. argv[3] is `ocr` when a project is reading the file in
 the background: pages are printed as they are read, a page with no real text
 layer is OCR'd (Bulgarian and English), and a page that still cannot be read
-is marked `[page N: no text]` instead of being dropped.
+is marked `[page N: no text]` instead of being dropped. A page worth showing to
+a vision model, for its figures or for maths drawn rather than written, is
+followed by `[look: figure, maths]`, which the server takes off.
+
+`extract.py FILE TYPE render DIR 3,7,12` writes those pages (or slides) as
+`DIR/3.png` and so on, for the server to show to that model.
 """
 
 import re
@@ -34,6 +39,12 @@ MIN_LETTERS = 30
 # Icons and logos are not pages of text. A slide's pictures are few.
 MAX_IMAGES = 4
 MAX_TABLE_PATHS = 1500
+# Delimiter pieces (⎛ ⎝ ⎡ ⎣ ...) that tall brackets are built from, and operators
+# that are drawn large. Fraction bars and root signs are drawn as lines.
+BRACKET_PIECES = frozenset(chr(c) for c in range(0x239B, 0x23B0))
+BIG_OPERATORS = frozenset("∫∑∏∮")
+# The longest side of a page shown to a vision model; larger is only resized away.
+LOOK_PIXELS = 1568
 _LANGS = None
 
 
@@ -102,12 +113,14 @@ def from_images(text, blobs):
     return "empty", ""
 
 
-def emit(label, number, kind, body, printed=None):
+def emit(label, number, kind, body, printed=None, look=()):
     notes = {"ocr": ["ocr"], "empty": ["no text"]}.get(kind, [])
     if printed:
         notes.append(f"p. {printed}")
     head = f"[{label} {number}: {', '.join(notes)}]" if notes else f"[{label} {number}]"
     sys.stdout.write(head + "\n")
+    if look:
+        sys.stdout.write(f"[look: {', '.join(look)}]\n")
     body = (body or "").strip()
     if body:
         sys.stdout.write(body + "\n")
@@ -165,9 +178,64 @@ def pdf_pages(path):
                 kind, body = from_images(text, [render_png(page)])
             else:
                 kind, body = "text", text
-            emit("page", index + 1, kind, body, printed.get(index))
+            emit("page", index + 1, kind, body, printed.get(index), page_look(page))
     finally:
         doc.close()
+
+
+def page_look(page):
+    """What a vision model could add to this page's text."""
+    look = []
+    if has_figure(page):
+        look.append("figure")
+    if has_drawn_maths(page):
+        look.append("maths")
+    return look
+
+
+def has_figure(page):
+    """Pictures over a few percent of the page. Icons are smaller; a scan is
+    the whole page, and OCR has read it."""
+    import fitz
+
+    area = page.rect.width * page.rect.height
+    covered = 0
+    for info in page.get_image_info():
+        rect = fitz.Rect(info["bbox"]) & page.rect
+        if rect.width >= 60 and rect.height >= 40:
+            covered += rect.width * rect.height
+    return 0.04 * area <= covered <= 0.85 * area
+
+
+def has_drawn_maths(page):
+    """Fractions and roots drawn as lines over text, or brackets built from
+    pieces: the layout that page text loses."""
+    spans = []
+    pieces = big = 0
+    for block in page.get_text("dict", flags=0)["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                if span["text"].strip():
+                    spans.append(span["bbox"])
+                    pieces += sum(ch in BRACKET_PIECES for ch in span["text"])
+                    big += sum(ch in BIG_OPERATORS for ch in span["text"])
+    if big or pieces >= 4:
+        return True
+    bars = 0
+    for drawing in page.get_cdrawings():
+        for item in drawing.get("items", ()):
+            if item[0] != "l":
+                continue
+            (ax, ay), (bx, by) = item[1], item[2]
+            if abs(ay - by) > 0.5 or not 3 <= abs(ax - bx) <= 160:
+                continue
+            x0, x1 = min(ax, bx), max(ax, bx)
+            # A rule with text just under it, as a fraction or a root has.
+            if any(ay - 2 <= top <= ay + 4 and left < x1 and right > x0 for left, top, right, _ in spans):
+                bars += 1
+                if bars >= 2:
+                    return True
+    return False
 
 
 def printed_pages(doc, plain):
@@ -495,22 +563,24 @@ def pptx(path, ocr=False):
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame.text.strip():
             lines.append("Notes: " + slide.notes_slide.notes_text_frame.text.strip())
         text = "\n".join(lines).strip()
+        pictures = [shape for shape in shapes_of(slide.shapes) if shape.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        look = ["figure"] if slide_has_figure(prs, pictures) else []
         if ocr and sparse(text):
-            blobs = [
-                shape.image.blob
-                for shape in shapes_of(slide.shapes)
-                if shape.shape_type == MSO_SHAPE_TYPE.PICTURE
-            ]
-            kind, body = from_images(text, blobs)
-            emit("slide", number, kind, body)
+            kind, body = from_images(text, [shape.image.blob for shape in pictures])
+            emit("slide", number, kind, body, look=look)
             continue
         block = f"[slide {number}]" + (f"\n{text}" if text else "")
         slides.append(block)
         if ocr:
-            emit("slide", number, "text" if text else "empty", text)
+            emit("slide", number, "text" if text else "empty", text, look=look)
     if ocr:
         return ""
     return "\n\n".join(slides)
+
+
+def slide_has_figure(prs, pictures):
+    area = (prs.slide_width or 1) * (prs.slide_height or 1)
+    return sum((p.width or 0) * (p.height or 0) for p in pictures) >= 0.04 * area
 
 
 def shapes_of(shapes):
@@ -841,8 +911,45 @@ def image(path):
     sys.stdout.flush()
     with open(path, "rb") as f:
         found = ocr_bytes(f.read())
-    emit("page", 1, "ocr" if letters(found) >= 8 else "empty", found if letters(found) >= 8 else "")
+    read = letters(found) >= 8
+    emit("page", 1, "ocr" if read else "empty", found if read else "", look=["figure"])
     return ""
+
+
+def render(path, media_type, out_dir, pages):
+    """The pages (slides for a deck, the photo itself for an image) as PNGs
+    for a vision model, each `out_dir/N.png`, and their paths printed."""
+    import os
+    import tempfile
+
+    import fitz
+
+    with tempfile.TemporaryDirectory() as tmp:
+        source = path
+        if media_type == PPTX:
+            subprocess.run(
+                ["soffice", "--headless", f"-env:UserInstallation=file://{tmp}/profile", "--convert-to", "pdf", "--outdir", tmp, path],
+                capture_output=True,
+                timeout=300,
+                check=True,
+            )
+            made = [name for name in os.listdir(tmp) if name.endswith(".pdf")]
+            if not made:
+                sys.exit("the deck could not be turned into pages")
+            source = os.path.join(tmp, made[0])
+        doc = fitz.open(source)
+        try:
+            for number in pages:
+                if not 1 <= number <= doc.page_count:
+                    continue
+                page = doc[number - 1]
+                zoom = LOOK_PIXELS / max(page.rect.width, page.rect.height, 1)
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+                target = os.path.join(out_dir, f"{number}.png")
+                pix.save(target)
+                sys.stdout.write(target + "\n")
+        finally:
+            doc.close()
 
 
 def main():
@@ -850,6 +957,10 @@ def main():
     # `ocr` is the project ingest. A file sent in a chat is read without it,
     # so a scan there still comes back empty instead of blocking the reply.
     ocr = len(sys.argv) > 3 and sys.argv[3] == "ocr"
+    if len(sys.argv) > 5 and sys.argv[3] == "render":
+        pages = [int(n) for n in sys.argv[5].split(",") if n.strip().isdigit()]
+        render(path, media_type, sys.argv[4], pages)
+        return
     if media_type in IMAGES and ocr:
         text = image(path)
     elif media_type == PDF:

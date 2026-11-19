@@ -229,6 +229,46 @@ def check_structure(tmp):
     assert "| Q2 | 520 |" in text, text
 
 
+def looked_pdf(path):
+    """A page of prose, a page with a chart, and a page with a fraction drawn as a line."""
+    import fitz
+
+    doc = fitz.open()
+    for number in range(1, 4):
+        page = doc.new_page()
+        fonted(page)
+        page.insert_text((72, 80), f"{ENGLISH} Prose on page {number}, long enough to be a real text layer.", fontname="dejavu", fontsize=11)
+        if number == 2:
+            chart = fitz.Pixmap(fitz.csRGB, 400, 300, bytes(400 * 300 * 3), False)
+            page.insert_image(fitz.Rect(72, 120, 472, 420), pixmap=chart)
+        if number == 3:
+            for x in (100, 200):
+                page.insert_text((x + 6, 196), "1", fontname="dejavu", fontsize=11)
+                page.draw_line((x, 200), (x + 24, 200), width=0.6)
+                page.insert_text((x, 214), "x+1", fontname="dejavu", fontsize=11)
+    doc.save(path)
+    doc.close()
+
+
+def check_look(tmp):
+    path = tmp / "looked.pdf"
+    looked_pdf(path)
+    text = run_extract(path)
+    assert "[page 1]\n[look" not in text, text
+    assert "[page 2]\n[look: figure]" in text, text
+    assert "[page 3]\n[look: maths]" in text, text
+    out = tmp / "pages"
+    out.mkdir()
+    proc = subprocess.run(
+        [sys.executable, str(EXTRACT), str(path), "application/pdf", "render", str(out), "2,3,9"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.split() == [str(out / "2.png"), str(out / "3.png")], proc.stdout
+    assert (out / "3.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
 def run_extract(path, media_type="application/pdf", ocr=True):
     proc = subprocess.run(
         [sys.executable, str(EXTRACT), str(path), media_type, *(["ocr"] if ocr else [])],
@@ -290,6 +330,7 @@ def check():
         assert marks[29] == "[page 30: p. 20]", marks
 
         check_structure(tmp)
+        check_look(tmp)
         check_photo(tmp)
     print("extract.py: mixed PDF, OCR accuracy, 40-page textbook, printed page numbers and structure ok")
 
