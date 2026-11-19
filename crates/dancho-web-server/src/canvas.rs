@@ -88,16 +88,18 @@ fn checked_markdown(markdown: &str) -> ApiResult<()> {
 
 fn title_of(title: &str, markdown: &str) -> String {
     let title = title.trim();
-    let title = if title.is_empty() {
-        markdown
-            .lines()
-            .map(|l| l.trim().trim_start_matches('#').trim())
-            .find(|l| !l.is_empty())
-            .unwrap_or("Document")
-    } else {
-        title
-    };
-    title.chars().take(MAX_TITLE_CHARS).collect()
+    if !title.is_empty() {
+        return title.chars().take(MAX_TITLE_CHARS).collect();
+    }
+    markdown
+        .lines()
+        .map(|l| l.trim().trim_start_matches('#').trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("Document")
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_' | '`'))
+        .take(MAX_TITLE_CHARS)
+        .collect()
 }
 
 #[derive(Serialize, FromRow)]
@@ -651,7 +653,7 @@ mod tests {
 
     #[test]
     fn a_title_comes_from_the_first_heading_when_none_is_given() {
-        assert_eq!(title_of("", "\n## Доклад за X\n\nText"), "Доклад за X");
+        assert_eq!(title_of("", "\n## Доклад за *X*\n\nText"), "Доклад за X");
         assert_eq!(title_of(" Mine ", "# Other"), "Mine");
     }
 }
