@@ -7945,3 +7945,193 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         "{prompt}"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_project_remembers_across_its_chats_and_finds_what_they_said() {
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "m1",
+                "update_project_memory",
+                json!({ "memory": "Тезата: Римската империя пада заради икономиката." }),
+            ),
+            saying("Ще го запомня."),
+        ],
+        vec![
+            calling(
+                "c1",
+                "search_project_chats",
+                json!({ "query": "теза икономиката" }),
+            ),
+            saying("Решихме тезата в другия чат."),
+        ],
+        vec![saying("Извън проекта.")],
+        vec![saying("Само проектът.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = grounding_app(pool, factory.clone());
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Курсова" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    assert_eq!(json(&body)["memory"], "");
+    assert_eq!(json(&body)["memory_mode"], "default");
+    let new_chat_in = |project: Option<String>| {
+        let app = app.clone();
+        async move {
+            let uri = project.map_or_else(
+                || "/api/chats".to_owned(),
+                |p| format!("/api/chats?project={p}"),
+            );
+            let (_, _, body) = call(&app, "POST", &uri, None, Some(json!({}))).await;
+            serde_json::from_str::<Value>(&body).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    call(
+        &app,
+        "PUT",
+        "/api/me/memory",
+        None,
+        Some(json!({ "memory": "Живее в Пловдив." })),
+    )
+    .await;
+
+    let first = new_chat_in(Some(project.clone())).await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{first}/messages"),
+        None,
+        Some(json!({ "content": "Тезата ни е, че империята пада заради икономиката." })),
+    )
+    .await;
+    assert!(body.contains("event: done"), "{body}");
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains(
+            "about this project, a note the person can see and edit on its page: nothing yet"
+        ),
+        "{prompt}"
+    );
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(
+        offered.iter().any(|t| t == "update_project_memory")
+            && offered.iter().any(|t| t == "search_project_chats")
+            && offered.iter().any(|t| t == "update_memory"),
+        "{offered:?}"
+    );
+
+    // A new chat in the project knows the thesis and can find where it was said.
+    let second = new_chat_in(Some(project.clone())).await;
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{second}/messages"),
+        None,
+        Some(json!({ "content": "Какво решихме за тезата?" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains(
+            "<project_memory>\nТезата: Римската империя пада заради икономиката.\n</project_memory>"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("<memory>\nЖивее в Пловдив.\n</memory>"),
+        "{prompt}"
+    );
+    let found = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(found.contains(&format!("](/#{first})")), "{found}");
+    assert!(
+        found.contains("The person: Тезата ни е, че империята пада заради икономиката."),
+        "{found}"
+    );
+    assert!(!found.contains(&format!("(/#{second})")), "{found}");
+
+    // Outside the project, the note is not there.
+    let outside = new_chat_in(None).await;
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{outside}/messages"),
+        None,
+        Some(json!({ "content": "Здравей" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(!prompt.contains("Римската"), "{prompt}");
+    assert!(
+        !factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "update_project_memory")
+    );
+
+    // The person edits the note, and sets the project to its own memory only.
+    let (status, _, body) = call(
+        &app,
+        "PATCH",
+        &format!("/api/projects/{project}"),
+        None,
+        Some(json!({ "memory": "Тезата е за армията.", "memory_mode": "project_only" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["memory"], "Тезата е за армията.");
+    let (status, _, _) = call(
+        &app,
+        "PATCH",
+        &format!("/api/projects/{project}"),
+        None,
+        Some(json!({ "memory_mode": "everything" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{second}/messages"),
+        None,
+        Some(json!({ "content": "А сега?" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("Тезата е за армията."), "{prompt}");
+    assert!(!prompt.contains("Пловдив"), "{prompt}");
+    assert!(
+        prompt.contains("This project keeps its own memory only"),
+        "{prompt}"
+    );
+    assert!(
+        !factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "update_memory")
+    );
+}
