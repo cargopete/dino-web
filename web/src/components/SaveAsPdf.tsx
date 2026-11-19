@@ -12,21 +12,26 @@ import { download, markdownOf } from "./SaveAsWord";
 
 // A reply with text is rendered on the server from its Word copy, so equations and tables come
 // out as typeset. A ghost chat's reply never leaves the browser, and a picture is not in the
-// Word copy: those, and a server without LibreOffice, fall back to the browser's own print.
+// Word copy: those fall back to the browser's own print. A server that fails says so instead,
+// since a print carries the browser's headers and the chat around the reply (#299).
 export function SaveAsPdf({ turn, article, ghost, primary }: { turn: Turn; article: RefObject<HTMLElement | null>; ghost?: boolean; primary?: boolean }) {
   const { t, lang } = useI18n();
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const save = async () => {
     const markdown = markdownOf(turn, t);
     if (!ghost && markdown && !turn.parts.some((p) => p.kind === "image")) {
       setBusy(true);
+      setFailed(false);
       const done = await savePdf(markdown, turn.sources, t.sources, titleOf(markdown));
       setBusy(false);
-      if (done) return;
+      setFailed(!done);
+      return;
     }
     if (article.current) print(page(article.current, turn, lang, t.sources));
   };
   return (
+    <>
     <button
       type="button"
       onClick={() => void save()}
@@ -37,6 +42,8 @@ export function SaveAsPdf({ turn, article, ghost, primary }: { turn: Turn; artic
       <IconDownload width={13} height={13} />
       {busy ? t.makingPdf : t.saveAsPdf}
     </button>
+    {failed && <span role="status" className="text-sm text-rust">{t.pdfFailed}</span>}
+    </>
   );
 }
 

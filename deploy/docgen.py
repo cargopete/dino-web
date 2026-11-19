@@ -290,6 +290,20 @@ def to_pdf(out, kind, dest=None):
         # sharing a profile wait on each other's lock.
         source = os.path.join(work, f"in.{kind}")
         shutil.copyfile(out, source)
+        made = os.path.join(work, "in.pdf")
+        if kind == "docx" and has_contents(source):
+            helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pdf_indexed.py")
+            system = os.path.join(sys.base_prefix, "bin", "python3")
+            try:
+                subprocess.run(
+                    [system, helper, source, made, work, soffice],
+                    capture_output=True, timeout=25, check=False,
+                )
+            except subprocess.TimeoutExpired:
+                pass
+            if os.path.exists(made):
+                shutil.move(made, dest or out + ".pdf")
+                return
         command = [
             soffice,
             "-env:UserInstallation=file://" + os.path.join(work, "profile"),
@@ -305,12 +319,22 @@ def to_pdf(out, kind, dest=None):
         except subprocess.TimeoutExpired:
             print("pdf failed: LibreOffice took too long", file=sys.stderr)
             return
-        made = os.path.join(work, "in.pdf")
         if not os.path.exists(made):
             said = (done.stderr or done.stdout).strip().splitlines()
             print(f"pdf failed: {said[-1] if said else f'exit {done.returncode}'}", file=sys.stderr)
             return
         shutil.move(made, dest or out + ".pdf")
+
+
+def has_contents(docx_path):
+    """Whether a .docx holds a TOC field, which only an index update fills in."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(docx_path) as z:
+            return b" TOC " in z.read("word/document.xml")
+    except (KeyError, zipfile.BadZipFile):
+        return False
 
 
 def main():
