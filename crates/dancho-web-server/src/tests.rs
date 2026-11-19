@@ -3745,6 +3745,15 @@ async fn projects_share_instructions_and_files() {
             .iter()
             .any(|t| t == "search_project")
     );
+    assert!(prompt.contains("cover_project_file"), "{prompt}");
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "cover_project_file")
+    );
     let results: Vec<String> = factory
         .inputs
         .lock()
@@ -5341,9 +5350,16 @@ async fn what_was_said_before_the_search_index_existed_is_found() {
         .unwrap();
     for content in ["Колко струва фериботът до Тасос?", "", "Около 5 евро."]
     {
-        db::add_message(&old, &chat.id, "user", content, &[], None)
-            .await
-            .unwrap();
+        // The rows predate the truncated column, as a database from before this release.
+        sqlx::query(
+            "INSERT INTO messages (id, chat_id, role, content, sources) VALUES (?, ?, 'user', ?, '[]')",
+        )
+        .bind(db::new_id())
+        .bind(&chat.id)
+        .bind(content)
+        .execute(&old)
+        .await
+        .unwrap();
     }
     old.close().await;
 
@@ -5755,5 +5771,334 @@ async fn project_chats_are_listed_and_answered_by_the_same_model_as_any_other() 
     assert_eq!(
         listed,
         [(json!(inside), json!(project)), (json!(plain), Value::Null)]
+    );
+}
+
+fn cut_off(text: &str) -> Vec<ModelEvent> {
+    vec![
+        ModelEvent::TextDelta { text: text.into() },
+        ModelEvent::Finished {
+            reason: StopReason::MaxTokens,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_long_reply_cut_off_once_is_stitched_and_stored_as_finished() {
+    let so_far = "The report begins with the history of the city and its long river.";
+    let next = "city and its long river. It then describes the bridges in detail.";
+    let factory = scripted(vec![vec![cut_off(so_far), saying(next)]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+    let chat = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Write a long report" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+    assert_eq!(
+        done["content"],
+        "The report begins with the history of the city and its long river. It then describes the bridges in detail."
+    );
+    assert!(done.get("truncated").is_none(), "{done}");
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(trace.contains("\"ending\":\"finished\""), "{trace}");
+    assert!(
+        trace.contains("continued after the output limit"),
+        "{trace}"
+    );
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/continue"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+#[tokio::test]
+async fn a_reply_that_stays_at_the_limit_is_truncated_and_can_be_continued() {
+    let factory = scripted(vec![
+        vec![
+            cut_off("Part one of the long report. "),
+            cut_off("Part two of the long report. "),
+            cut_off("Part three of the long report. "),
+            cut_off("Part four of the long report. "),
+        ],
+        vec![saying("Part five finishes it.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+    let chat = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Write a long report" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    assert!(events.iter().any(|(name, _)| name == "done"), "{body}");
+    let (_, saved) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    let reply = &saved["messages"][1];
+    assert_eq!(reply["truncated"], true, "{reply}");
+    let content = reply["content"].as_str().unwrap();
+    assert!(
+        content.contains("Part four") && !content.contains("Part five"),
+        "{reply}"
+    );
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(trace.contains("\"ending\":\"truncated\""), "{trace}");
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/continue"),
+        Some(json!({})),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+    let content = done["content"].as_str().unwrap();
+    assert!(
+        content.contains("Part one") && content.contains("Part five finishes it."),
+        "{content}"
+    );
+    assert!(done.get("truncated").is_none(), "{done}");
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(trace.contains("\"ending\":\"finished\""), "{trace}");
+    assert!(trace.contains("output limit"), "{trace}");
+}
+
+fn textbook() -> String {
+    use std::fmt::Write as _;
+    let line = "Клетката има мембрана и ядро.\n";
+    let mut text = String::new();
+    for (page, title) in [
+        (1, "Глава 1. Клетки"),
+        (40, "Глава 2. Енергия"),
+        (80, "Глава 3. Наследство"),
+    ] {
+        let _ = writeln!(text, "[page {page}]\n{title}");
+        for _ in 0..1400 {
+            text.push_str(line);
+        }
+    }
+    text
+}
+
+/// A chat in a project holding the textbook as its one file.
+async fn textbook_chat(app: &Router, pool: &sqlx::SqlitePool, text: &str) -> String {
+    let (_, body) = send(
+        app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Учебник" })),
+    )
+    .await;
+    let project: Value = serde_json::from_str(&body).unwrap();
+    let project_id = project["id"].as_str().unwrap();
+    let file_id = db::new_id();
+    sqlx::query(
+        "INSERT INTO files (id, user_id, kind, media_type, bytes, prompt) VALUES (?, ?, 'upload', 'application/pdf', 10, 'Учебник')",
+    )
+    .bind(&file_id)
+    .bind(db::LOCAL_USER)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_files (project_id, file_id, name, text) VALUES (?, ?, 'Учебник.pdf', ?)",
+    )
+    .bind(project_id)
+    .bind(&file_id)
+    .bind(text)
+    .execute(pool)
+    .await
+    .unwrap();
+    let (_, body) = send(
+        app,
+        "POST",
+        &format!("/api/chats?project={project_id}"),
+        Some(json!({})),
+    )
+    .await;
+    let chat: Value = serde_json::from_str(&body).unwrap();
+    let chat = chat["id"].as_str().unwrap();
+    chat.to_owned()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn summarising_a_book_reads_every_chapter_not_the_first_parts() {
+    let text = textbook();
+    let sections = crate::cover::sections(&text);
+    assert!(
+        sections.len() >= 3,
+        "expected a section per chapter, got {}",
+        sections.len()
+    );
+    assert!(
+        sections
+            .iter()
+            .any(|section| section.title.contains("Глава 1"))
+    );
+    assert!(
+        sections
+            .iter()
+            .any(|section| section.title.contains("Глава 3"))
+    );
+    assert_eq!(sections.first().unwrap().first_page, Some(1));
+    assert_eq!(sections.last().unwrap().last_page, Some(80));
+    let mut scripts = vec![vec![saying("A summary of every chapter.")]];
+    for index in 1..=sections.len() {
+        scripts.push(vec![saying(&format!("Section note {index}."))]);
+    }
+    let factory = scripted(scripts);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Summarise every chapter of the textbook" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    assert!(
+        events
+            .iter()
+            .any(|(name, data)| { name == "tool" && data["name"] == "cover_project_file" }),
+        "{body}"
+    );
+    let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+    assert_eq!(done["content"], "A summary of every chapter.");
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let covered = inputs
+        .iter()
+        .rev()
+        .find_map(|input| match input {
+            TurnInput::User { content } if content.contains("The person's question") => {
+                Some(content.clone())
+            }
+            _ => None,
+        })
+        .expect("the reply was given the coverage");
+    for title in ["Глава 1. Клетки", "Глава 2. Енергия", "Глава 3. Наследство"]
+    {
+        assert!(covered.contains(title), "{covered}");
+    }
+    assert!(covered.contains("pages 1–80"), "{covered}");
+    assert!(covered.contains("whole file, not a sample"), "{covered}");
+    for index in 1..=sections.len() {
+        assert!(
+            covered.contains(&format!("Section note {index}.")),
+            "{covered}"
+        );
+    }
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let trace: Value = serde_json::from_str(&trace).unwrap();
+    assert_eq!(trace["ending"], "finished");
+    let names: Vec<&str> = trace["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["cover_project_file"]);
+    assert!(
+        trace["tools"][0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("pages 1–80"),
+        "{trace}"
+    );
+}
+
+#[tokio::test]
+async fn the_model_can_cover_a_file_itself_but_only_once_a_reply() {
+    let text = textbook();
+    let sections = crate::cover::sections(&text).len();
+    let mut scripts = vec![vec![
+        calling(
+            "c1",
+            "cover_project_file",
+            json!({ "name": "Учебник", "task": "exam notes" }),
+        ),
+        calling("c2", "cover_project_file", json!({ "name": "Учебник" })),
+        saying("Notes for the exam."),
+    ]];
+    for index in 1..=sections {
+        scripts.push(vec![saying(&format!("Section note {index}."))]);
+    }
+    let factory = scripted(scripts);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Make me exam notes from Учебник.pdf" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+    assert_eq!(done["content"], "Notes for the exam.");
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let result = |id: &str| {
+        inputs
+            .iter()
+            .find_map(|input| match input {
+                TurnInput::ToolResults { results, .. } => results
+                    .iter()
+                    .find(|r| r.call_id == id)
+                    .map(|r| r.output.content.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let first = result("c1");
+    assert!(first.contains("pages 1–80"), "{first}");
+    for index in 1..=sections {
+        assert!(first.contains(&format!("Section note {index}.")), "{first}");
+    }
+    let second = result("c2");
+    assert!(
+        second.contains("already covered the whole file"),
+        "{second}"
+    );
+    let asked: Vec<String> = inputs
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::User { content } if content.starts_with("Task: exam notes") => {
+                Some(content.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked.len(),
+        sections,
+        "one note per section, on the task given"
     );
 }

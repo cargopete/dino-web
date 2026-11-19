@@ -19,7 +19,7 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "search_project") {
     return { verb: running ? t.searchingProject : t.searchedProject, object: tool.input.query ?? "" };
   }
-  if (tool.name === "read_project_file") {
+  if (tool.name === "read_project_file" || tool.name === "cover_project_file") {
     return { verb: running ? t.reading : t.read, object: tool.input.name ?? "" };
   }
   if (tool.name === "web_fetch") {

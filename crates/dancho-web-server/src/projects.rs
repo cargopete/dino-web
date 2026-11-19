@@ -22,6 +22,9 @@ use crate::db;
 
 pub const SEARCH: &str = "search_project";
 pub const READ: &str = "read_project_file";
+/// Notes on every section of one file, for a summary or any task that has to
+/// see more than a few parts.
+pub const COVER: &str = "cover_project_file";
 /// What one read of a file returns: enough to write from, short of the whole book.
 pub const PART_CHARS: usize = 12_000;
 /// Up to this much text in all, the files go into the system prompt whole.
@@ -493,35 +496,12 @@ pub async fn read(
     part: Option<usize>,
     page: Option<i64>,
 ) -> Result<(String, String), String> {
-    let files: Vec<(String, String)> = sqlx::query_as(
-        "SELECT name, text FROM project_files WHERE project_id = ? ORDER BY added_at, name",
-    )
-    .bind(project)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    let wanted = name.trim().to_lowercase();
-    let found = files
-        .iter()
-        .find(|(n, _)| n.to_lowercase() == wanted)
-        .or_else(|| {
-            files
-                .iter()
-                .find(|(n, _)| n.to_lowercase().contains(&wanted) && !wanted.is_empty())
-        })
-        .or_else(|| (files.len() == 1).then(|| &files[0]));
-    let Some((name, text)) = found else {
-        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-        return Err(format!(
-            "there is no file \"{name}\"; the project holds: {}",
-            names.join(", ")
-        ));
-    };
-    let parts = parts(text);
+    let (name, text) = file_text(pool, project, name).await?;
+    let parts = parts(&text);
     let index = match (page, part) {
         (Some(page), _) => parts
             .iter()
-            .position(|p| p.lines().any(|l| marker(l) == Some(page)))
+            .position(|p| p.lines().any(|l| page_marker(l) == Some(page)))
             .ok_or_else(|| format!("{name} has no page {page}"))?,
         (None, Some(part)) => part.saturating_sub(1),
         (None, None) => 0,
@@ -540,6 +520,48 @@ pub async fn read(
         format!("{name} {n}/{total}"),
         format!("[{name}, part {n} of {total}.]\n{body}\n[End of part {n}.{rest}]"),
     ))
+}
+
+/// The named file's text, and only that file's. Names are resolved first, so
+/// a project of other long files does not have to be loaded to read one.
+pub async fn file_text(
+    pool: &SqlitePool,
+    project: &str,
+    name: &str,
+) -> Result<(String, String), String> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM project_files WHERE project_id = ? ORDER BY added_at, name",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let wanted = name.trim().to_lowercase();
+    let found = names
+        .iter()
+        .find(|n| n.to_lowercase() == wanted)
+        .or_else(|| {
+            names
+                .iter()
+                .find(|n| n.to_lowercase().contains(&wanted) && !wanted.is_empty())
+        })
+        .or_else(|| (names.len() == 1).then(|| &names[0]));
+    let Some(found) = found else {
+        return Err(format!(
+            "there is no file \"{name}\"; the project holds: {}",
+            names.join(", ")
+        ));
+    };
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT text FROM project_files WHERE project_id = ? AND name = ? ORDER BY added_at LIMIT 1",
+    )
+    .bind(project)
+    .bind(found)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    text.map(|text| (found.clone(), text))
+        .ok_or_else(|| format!("there is no file \"{name}\""))
 }
 
 /// The text cut at line ends into parts of about [`PART_CHARS`].
@@ -661,7 +683,7 @@ fn passages(text: &str) -> Vec<(String, Option<i64>)> {
         current.clear();
     };
     for line in text.lines() {
-        if let Some(number) = marker(line) {
+        if let Some(number) = page_marker(line) {
             flush(&mut current, page);
             page = Some(number);
             continue;
@@ -704,7 +726,7 @@ fn tidy(text: &str) -> String {
     out
 }
 
-fn marker(line: &str) -> Option<i64> {
+pub(crate) fn page_marker(line: &str) -> Option<i64> {
     let inner = line.trim().strip_prefix('[')?.strip_suffix(']')?;
     if let Some(sheet) = inner.strip_prefix("sheet ") {
         return sheet.split_once(':')?.0.parse().ok();
@@ -766,7 +788,7 @@ mod tests {
             passages(text),
             [("1 | a".to_owned(), Some(1)), ("1 | b".to_owned(), Some(2))]
         );
-        assert_eq!(marker("[sheet x]"), None);
+        assert_eq!(page_marker("[sheet x]"), None);
     }
 
     #[test]

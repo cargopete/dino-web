@@ -19,13 +19,14 @@ type Props = {
   restore?: (text: string) => string;
   // Absent while a reply is being written, so nothing can be sent twice.
   onSend?: (text: string) => void;
+  onContinue?: () => void;
   onSplit?: (replyId: string) => void;
 };
 
-export function TurnView({ turn, names, latest, ghost, restore, onSend, onSplit }: Props) {
+export function TurnView({ turn, names, latest, ghost, restore, onSend, onContinue, onSplit }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onSplit={onSplit} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onContinue={onContinue} onSplit={onSplit} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -60,7 +61,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, onSend, onSplit }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -88,6 +89,20 @@ function AssistantTurn({ turn, names, latest, ghost, onSend, onSplit }: Props) {
         </div>
       )}
       {turn.stopped && <p className="label mt-3 text-muted">{t.stopped}</p>}
+      {latest && turn.truncated && !turn.streaming && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <p className="label text-muted">{t.cutOff}</p>
+          {onContinue && (
+            <button
+              type="button"
+              onClick={onContinue}
+              className="rounded-[6px] border border-line-hi px-3 py-1 text-ink transition hover:border-accent hover:text-accent"
+            >
+              {t.carryOn}
+            </button>
+          )}
+        </div>
+      )}
       {turn.interrupted && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm">
           <span className="text-ink">{t.interrupted}</span>
