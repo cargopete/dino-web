@@ -13193,7 +13193,7 @@ async fn a_zip_becomes_tagged_files_and_the_collection_can_be_listed() {
         mentions.contains("- chapters (Week 2).pdf: 4 passages"),
         "{ranked}"
     );
-    assert!(mentions.contains("- slides.txt: 1 passages"), "{ranked}");
+    assert!(mentions.contains("- slides.txt: 1 passage"), "{ranked}");
     assert!(ranked.contains("[3 files in 2 folders."), "{ranked}");
     assert!(
         ranked.contains("Course/Week 1/\n- chapters.pdf, 40 pages"),

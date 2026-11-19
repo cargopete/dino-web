@@ -2998,7 +2998,8 @@ async fn ranked(
                 (Some(a), _) => format!(", page {a}"),
                 _ => String::new(),
             };
-            Some(format!("- {name}: {count} passages{pages}"))
+            let noun = if count == 1 { "passage" } else { "passages" };
+            Some(format!("- {name}: {count} {noun}{pages}"))
         })
         .collect();
     Ok(if hits.is_empty() {
@@ -3023,7 +3024,7 @@ async fn listed_line(
 ) -> Result<String, String> {
     let mut line = format!("- {}", row.name);
     if let Some(pages) = row.pages {
-        let _ = write!(line, ", {pages} pages");
+        let _ = write!(line, ", {pages} page{}", if pages == 1 { "" } else { "s" });
     }
     let added = &row.added_at;
     let _ = write!(line, ", added {}", added.get(..10).unwrap_or(added));
