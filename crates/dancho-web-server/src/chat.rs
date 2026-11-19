@@ -975,6 +975,7 @@ impl Engine {
         let (text, suggestions, topic) = self
             .finish_text(&text, &sources, lang, model, finished, &mut recorder)
             .await;
+        let (text, sources) = reply_text::renumber(&text, &sources);
         let trace = match &ending {
             Ending::Finished => recorder.finish(TraceEnding::Finished, None),
             Ending::Cancelled => recorder.finish(TraceEnding::Stopped, None),
@@ -1123,6 +1124,8 @@ impl Engine {
             )
             .await;
         let text = format!("{}{added}", &draft.text[..mark]);
+        let (text, sources) = reply_text::renumber(&text, &draft.sources);
+        draft.sources = sources;
         let (trace_ending, error) = match &ending {
             Ending::Finished => (TraceEnding::Finished, None),
             Ending::Cancelled => (TraceEnding::Stopped, None),
@@ -2131,22 +2134,41 @@ impl Engine {
                 found
                     .into_iter()
                     .map(|f| {
-                        let at = f.page.map_or_else(
-                            || format!("#passage={}", f.number),
-                            |n| format!("#page={n}"),
-                        );
+                        // A browser opens a PDF at a page; any other file is
+                        // shown as the text of the page or passage cited.
+                        let at = match f.page {
+                            Some(n) if f.media_type == "application/pdf" => {
+                                format!("/api/files/{}#page={n}", f.file_id)
+                            }
+                            Some(n) => {
+                                format!("/api/projects/{project}/files/{}/text?page={n}", f.file_id)
+                            }
+                            None => format!(
+                                "/api/projects/{project}/files/{}/text?passage={}",
+                                f.file_id, f.number
+                            ),
+                        };
+                        let shown = f.label.clone().or_else(|| f.page.map(|n| n.to_string()));
+                        let title = lang.page(&f.name, shown.as_deref());
                         tools::Passage {
                             source: Source {
                                 title: if f.ocr {
-                                    format!("{} (OCR)", lang.page(&f.name, f.page))
+                                    format!("{title} (OCR)")
                                 } else {
-                                    lang.page(&f.name, f.page)
+                                    title
                                 },
-                                url: format!("{}/api/files/{}{at}", self.files_base(), f.file_id),
+                                url: format!("{}{at}", self.files_base()),
                                 snippet: f.text.chars().take(200).collect(),
                                 ..Source::default()
                             },
-                            text: f.text,
+                            // The printed number and the PDF's, so a long answer
+                            // cites the pages the passage gives, not ones it recalls.
+                            text: match (&f.label, f.page) {
+                                (Some(label), Some(page)) => {
+                                    format!("[page {page}: p. {label}]\n{}", f.text)
+                                }
+                                _ => f.text,
+                            },
                             score: f.score,
                         }
                     })
@@ -3665,6 +3687,12 @@ fn project_rule(project: &crate::projects::Context) -> String {
             rule,
             "\n\nSome pages were not in the text layer. Say so if an answer depends on them: {}.",
             project.gaps.join("; ")
+        );
+    }
+    if !project.files.is_empty() {
+        rule.push_str(
+            "\n\nA page marked like [page 55: p. 35] is page 35 as the book prints it, which is \
+             the number people use: give pages by that number and ask for them by it.",
         );
     }
     if !project.pending.is_empty() {

@@ -60,6 +60,7 @@ pub fn routes() -> Router<Engine> {
             post(restore_file),
         )
         .route("/api/projects/{id}/files/{file}/retry", post(retry_file))
+        .route("/api/projects/{id}/files/{file}/text", get(cited_text))
 }
 
 #[derive(Serialize, FromRow)]
@@ -1137,6 +1138,83 @@ async fn remove_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct Cited {
+    page: Option<i64>,
+    passage: Option<i64>,
+}
+
+/// The text a citation points to in a file a browser cannot open at a page:
+/// a slide, a sheet, or one passage of a Word file. Plain text, so a phone
+/// shows it without downloading the original.
+async fn cited_text(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, file)): Path<(String, String)>,
+    Query(cited): Query<Cited>,
+) -> ApiResult<axum::response::Response> {
+    if !owns(&engine.pool, &user, &id).await? {
+        return Err(not_found());
+    }
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM project_files WHERE project_id = ? AND file_id = ?")
+            .bind(&id)
+            .bind(&file)
+            .fetch_optional(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    let Some(name) = name else {
+        return Err(not_found());
+    };
+    let texts: Vec<String> = match (cited.page, cited.passage) {
+        (Some(page), _) => sqlx::query_scalar(
+            "SELECT text FROM project_passages WHERE project_id = ? AND file_id = ? AND page = ? \
+             ORDER BY rowid",
+        )
+        .bind(&id)
+        .bind(&file)
+        .bind(page)
+        .fetch_all(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?,
+        (None, Some(passage)) => sqlx::query_scalar(
+            "SELECT text FROM project_passages WHERE project_id = ? AND file_id = ? AND rowid = ?",
+        )
+        .bind(&id)
+        .bind(&file)
+        .bind(passage)
+        .fetch_all(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?,
+        (None, None) => Vec::new(),
+    };
+    if texts.is_empty() {
+        return Err(ApiError::coded(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "that part of the file is not there",
+        ));
+    }
+    let mut body = name;
+    if let Some(page) = cited.page {
+        let _ = write!(body, " [{page}]");
+    }
+    body.push_str("\n\n");
+    for text in texts {
+        body.push_str(&strip_ocr(text).1);
+        body.push_str("\n\n");
+    }
+    axum::response::Response::builder()
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-8",
+        )
+        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(axum::http::header::CACHE_CONTROL, "private, no-cache")
+        .body(axum::body::Body::from(body))
+        .map_err(|e| ApiError::from(anyhow::Error::from(e)))
+}
+
 /// What a chat in a project is told about it.
 pub struct Context {
     pub name: String,
@@ -1236,6 +1314,28 @@ pub async fn read(
     page: Option<i64>,
 ) -> Result<(String, String), String> {
     let (name, text) = file_text(pool, project, name).await?;
+    let page = match page {
+        Some(printed) => {
+            let file: Option<String> = sqlx::query_scalar(
+                "SELECT file_id FROM project_files WHERE project_id = ? AND name = ? \
+                 AND status = 'ready' ORDER BY added_at LIMIT 1",
+            )
+            .bind(project)
+            .bind(&name)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            match file {
+                Some(file) => Some(
+                    page_at(pool, project, &file, printed)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                ),
+                None => Some(printed),
+            }
+        }
+        None => None,
+    };
     let parts = parts(&text);
     let index = match (page, part) {
         (Some(page), _) => parts
@@ -1329,7 +1429,10 @@ fn parts(text: &str) -> Vec<String> {
 pub struct Found {
     pub file_id: String,
     pub name: String,
+    pub media_type: String,
     pub page: Option<i64>,
+    /// The number printed on that page, when it is not `page`.
+    pub label: Option<String>,
     /// Which passage of the project it is, for a file with no pages to cite.
     pub number: i64,
     /// The page was read by OCR, so a citation can say so.
@@ -1353,10 +1456,14 @@ pub async fn search(
     let hits = crate::retrieve::rank(pool, embeddings, project, ask).await?;
     let mut found = Vec::with_capacity(hits.len());
     for hit in hits {
-        let row: Option<(String, String, Option<i64>, String)> = sqlx::query_as(
-            "SELECT project_passages.file_id, pf.name, project_passages.page, project_passages.text \
+        let row: Option<PassageRow> = sqlx::query_as(
+            "SELECT project_passages.file_id, pf.name, f.media_type, project_passages.page, \
+               l.label, project_passages.text \
              FROM project_passages JOIN project_files pf \
                ON pf.project_id = project_passages.project_id AND pf.file_id = project_passages.file_id \
+             JOIN files f ON f.id = pf.file_id \
+             LEFT JOIN project_page_labels l ON l.project_id = project_passages.project_id \
+               AND l.file_id = project_passages.file_id AND l.page = project_passages.page \
              WHERE project_passages.rowid = ? AND project_passages.project_id = ? \
                AND pf.status = 'ready' AND pf.enabled = 1",
         )
@@ -1364,7 +1471,15 @@ pub async fn search(
         .bind(project)
         .fetch_optional(pool)
         .await?;
-        let Some((file_id, name, page, text)) = row else {
+        let Some(PassageRow {
+            file_id,
+            name,
+            media_type,
+            page,
+            label,
+            text,
+        }) = row
+        else {
             continue;
         };
         let (ocr, mut text) = strip_ocr(text);
@@ -1391,7 +1506,9 @@ pub async fn search(
         found.push(Found {
             file_id,
             name,
+            media_type,
             page,
+            label,
             number,
             ocr,
             text,
@@ -1399,6 +1516,16 @@ pub async fn search(
         });
     }
     Ok(found)
+}
+
+#[derive(FromRow)]
+struct PassageRow {
+    file_id: String,
+    name: String,
+    media_type: String,
+    page: Option<i64>,
+    label: Option<String>,
+    text: String,
 }
 
 fn strip_ocr(text: String) -> (bool, String) {
@@ -1437,6 +1564,11 @@ pub(crate) async fn clear_passages(
         .execute(&mut *conn)
         .await?;
     sqlx::query("DELETE FROM project_passages WHERE project_id = ? AND file_id = ?")
+        .bind(project)
+        .bind(file)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM project_page_labels WHERE project_id = ? AND file_id = ?")
         .bind(project)
         .bind(file)
         .execute(&mut *conn)
@@ -1514,15 +1646,22 @@ pub(crate) fn page_marker(line: &str) -> Option<i64> {
 struct PageMark {
     number: i64,
     ocr: bool,
+    /// The number printed on the page, as in `[page 55: p. 35]`.
+    label: Option<String>,
 }
 
-/// `[page 4]`, `[page 4: ocr]`, `[page 4: no text]`, and the same for slides
-/// and sheets. The note after the colon does not change the number.
+/// `[page 4]`, `[page 4: ocr]`, `[page 4: no text]`, `[page 55: ocr, p. 35]`,
+/// and the same for slides and sheets. The notes after the colon do not
+/// change the number.
 fn page_mark(line: &str) -> Option<PageMark> {
     let inner = line.trim().strip_prefix('[')?.strip_suffix(']')?;
     if let Some(sheet) = inner.strip_prefix("sheet ") {
         let number = sheet.split_once(':')?.0.trim().parse().ok()?;
-        return Some(PageMark { number, ocr: false });
+        return Some(PageMark {
+            number,
+            ocr: false,
+            label: None,
+        });
     }
     let rest = inner
         .strip_prefix("page ")
@@ -1531,10 +1670,44 @@ fn page_mark(line: &str) -> Option<PageMark> {
         Some((number, note)) => (number.trim(), note.trim()),
         None => (rest.trim(), ""),
     };
+    let notes = note.split(',').map(str::trim);
     Some(PageMark {
         number: number.parse().ok()?,
-        ocr: note == "ocr",
+        ocr: notes.clone().any(|n| n == "ocr"),
+        label: notes
+            .filter_map(|n| n.strip_prefix("p. "))
+            .find(|l| !l.is_empty())
+            .map(str::to_owned),
     })
+}
+
+/// Each page's printed number, where the reader found one.
+pub(crate) fn page_labels(text: &str) -> Vec<(i64, String)> {
+    text.lines()
+        .filter_map(page_mark)
+        .filter_map(|mark| Some((mark.number, mark.label?)))
+        .collect()
+}
+
+/// The page of the file that prints `printed`, or `printed` itself when the
+/// file prints no numbers of its own. People and the model both go by the
+/// number on the page.
+pub(crate) async fn page_at(
+    pool: &SqlitePool,
+    project: &str,
+    file: &str,
+    printed: i64,
+) -> anyhow::Result<i64> {
+    let page: Option<i64> = sqlx::query_scalar(
+        "SELECT page FROM project_page_labels WHERE project_id = ? AND file_id = ? AND label = ? \
+         ORDER BY page LIMIT 1",
+    )
+    .bind(project)
+    .bind(file)
+    .bind(printed.to_string())
+    .fetch_optional(pool)
+    .await?;
+    Ok(page.unwrap_or(printed))
 }
 
 /// A line no longer than a passage, cut at spaces where it is.

@@ -11,6 +11,7 @@ is marked `[page N: no text]` instead of being dropped.
 import re
 import subprocess
 import sys
+from collections import Counter
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -96,13 +97,11 @@ def from_images(text, blobs):
     return "empty", ""
 
 
-def emit(label, number, kind, body):
-    if kind == "ocr":
-        head = f"[{label} {number}: ocr]"
-    elif kind == "empty":
-        head = f"[{label} {number}: no text]"
-    else:
-        head = f"[{label} {number}]"
+def emit(label, number, kind, body, printed=None):
+    notes = {"ocr": ["ocr"], "empty": ["no text"]}.get(kind, [])
+    if printed:
+        notes.append(f"p. {printed}")
+    head = f"[{label} {number}: {', '.join(notes)}]" if notes else f"[{label} {number}]"
     sys.stdout.write(head + "\n")
     body = (body or "").strip()
     if body:
@@ -148,6 +147,7 @@ def pdf_pages(path):
     try:
         sys.stdout.write(f"[file pages={doc.page_count}]\n")
         sys.stdout.flush()
+        printed = printed_pages(doc)
         for index in range(doc.page_count):
             page = doc[index]
             text = (page.get_text("text") or "").strip()
@@ -155,9 +155,49 @@ def pdf_pages(path):
                 kind, body = from_images(text, [render_png(page)])
             else:
                 kind, body = "text", text
-            emit("page", index + 1, kind, body)
+            emit("page", index + 1, kind, body, printed.get(index))
     finally:
         doc.close()
+
+
+def printed_pages(doc):
+    """The page number printed on each page, by index, where it is not the
+    page's place in the file: a book's page 35 is often the PDF's page 55."""
+    if doc.get_page_labels():
+        labels = {}
+        for index in range(doc.page_count):
+            label = clean_label(doc[index].get_label())
+            if label and label != str(index + 1):
+                labels[index] = label
+        return labels
+    # Without labels, the number in a running header or footer, where most
+    # pages agree on how far it is from the page's place in the file.
+    found = [edge_numbers(doc[index].get_text("text")) for index in range(doc.page_count)]
+    offsets = Counter(index + 1 - n for index, numbers in enumerate(found) for n in numbers)
+    if not offsets:
+        return {}
+    offset, votes = offsets.most_common(1)[0]
+    if offset <= 0 or votes < max(3, doc.page_count // 4):
+        return {}
+    first = next(index for index, numbers in enumerate(found) if index + 1 - offset in numbers)
+    return {index: str(index + 1 - offset) for index in range(first, doc.page_count)}
+
+
+def edge_numbers(text):
+    """Numbers that start or end a page's first or last lines, where page numbers sit."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    numbers = set()
+    for line in lines[:2] + lines[-3:]:
+        words = line.split()
+        for word in (words[0], words[-1]):
+            if word.isdigit() and len(word) <= 4:
+                numbers.add(int(word))
+    return numbers
+
+
+def clean_label(label):
+    # The label goes inside a `[page N: p. L]` marker.
+    return " ".join((label or "").replace(",", " ").replace("]", " ").replace("[", " ").split())
 
 
 def pdf_pages_pypdf(path):

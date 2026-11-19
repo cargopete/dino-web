@@ -88,6 +88,85 @@ pub fn link_citations(text: &str, sources: &[Source]) -> String {
     out
 }
 
+/// Numbers the linked citations in the order the reply first gives them, as
+/// the sources are listed under it, so a reader meets 1, 2, 3 rather than 17
+/// and then 12. Sources the reply never cites keep their order after the rest.
+/// Call it after [`link_citations`], which has made every number a link.
+pub fn renumber(text: &str, sources: &[Source]) -> (String, Vec<Source>) {
+    let mut order: Vec<usize> = Vec::new();
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        if !fenced {
+            for (_, _, k) in cited(line, sources) {
+                if !order.contains(&k) {
+                    order.push(k);
+                }
+            }
+        }
+    }
+    if order.iter().enumerate().all(|(i, &k)| i == k) {
+        return (text.to_owned(), sources.to_vec());
+    }
+    let uncited: Vec<usize> = (0..sources.len()).filter(|k| !order.contains(k)).collect();
+    order.extend(uncited);
+    let mut new = vec![0; sources.len()];
+    for (place, &k) in order.iter().enumerate() {
+        new[k] = place;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        if fenced {
+            out.push_str(line);
+            continue;
+        }
+        let mut copied = 0;
+        for (start, close, k) in cited(line, sources) {
+            out.push_str(&line[copied..start]);
+            let _ = write!(out, "[{}", new[k] + 1);
+            copied = close;
+        }
+        out.push_str(&line[copied..]);
+    }
+    let sources = order.into_iter().map(|k| sources[k].clone()).collect();
+    (out, sources)
+}
+
+/// Each `[n](url of source n)` in a line, as (start, index of its `]`, n - 1).
+fn cited(line: &str, sources: &[Source]) -> Vec<(usize, usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'[' {
+            i += 1;
+            continue;
+        }
+        let digits = bytes[i + 1..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let close = i + 1 + digits;
+        if (1..=3).contains(&digits)
+            && bytes.get(close) == Some(&b']')
+            && bytes.get(close + 1) == Some(&b'(')
+            && let Ok(n) = line[i + 1..close].parse::<usize>()
+            && let Some(source) = n.checked_sub(1).and_then(|k| sources.get(k))
+            && line[close + 2..].starts_with(&format!("{})", source.url))
+        {
+            found.push((i, close, n - 1));
+        }
+        i = close.max(i + 1);
+    }
+    found
+}
+
 /// Drops a numbered citation whose URL the same line already links by name,
 /// as in `[See the sofa](u) [3](u)`, which shows one page twice.
 /// The pages `text` links to that the model knew only from a search result's
@@ -299,6 +378,24 @@ mod tests {
             snippet: String::new(),
             ..Source::default()
         }
+    }
+
+    #[test]
+    fn citations_are_numbered_as_they_are_met() {
+        let sources = vec![source("u1"), source("u2"), source("u3"), source("u4")];
+        let (text, kept) = renumber(
+            "Rent [3](u3), deposit [1](u1).\n```\n[3](u3)\n```\nAgain [3](u3), see [x](u2).",
+            &sources,
+        );
+        assert_eq!(
+            text,
+            "Rent [1](u3), deposit [2](u1).\n```\n[3](u3)\n```\nAgain [1](u3), see [x](u2)."
+        );
+        let urls: Vec<&str> = kept.iter().map(|s| s.url.as_str()).collect();
+        assert_eq!(urls, ["u3", "u1", "u2", "u4"]);
+        let (same, kept) = renumber("A [1](u1) b [2](u2).", &sources);
+        assert_eq!(same, "A [1](u1) b [2](u2).");
+        assert_eq!(kept.len(), 4);
     }
 
     #[test]
