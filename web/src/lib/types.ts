@@ -106,7 +106,7 @@ export type Project = ProjectSummary & ProjectSettings & {
 };
 
 // `answering` is true while a reply is being written, perhaps from another tab.
-export type Chat = ChatSummary & { messages: Message[]; answering?: boolean };
+export type Chat = ChatSummary & { messages: Message[]; answering?: boolean; socratic?: boolean };
 
 export type StreamEvent =
   | { event: "user"; data: Message }
