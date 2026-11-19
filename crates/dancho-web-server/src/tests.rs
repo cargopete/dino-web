@@ -4616,6 +4616,7 @@ async fn a_lecture_recording_is_transcribed_with_times() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
