@@ -3,11 +3,13 @@
 //! One engine runs a single loop, two files at a time, so a textbook does not
 //! sit inside the request that added it and a restart picks the file up again.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Context;
+use futures_util::StreamExt as _;
 use sqlx::SqlitePool;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
@@ -15,6 +17,7 @@ use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 
 use crate::chat::Engine;
+use crate::docs::Look;
 use crate::docs::PageUpdate;
 use crate::projects;
 
@@ -176,6 +179,7 @@ async fn claim(pool: &SqlitePool) -> anyhow::Result<Option<Job>> {
     }))
 }
 
+#[allow(clippy::too_many_lines)]
 async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
     let (Some(files), Some(extractor)) = (&engine.files, &engine.extractor) else {
         anyhow::bail!("documents are not available");
@@ -194,6 +198,12 @@ async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
         return commit(engine, job, &text, None, 0, 0).await;
     }
     let mut raw = String::new();
+    let mut wanted: Vec<Wanted> = Vec::new();
+    let share = if engine.vision.is_some() {
+        READ_SHARE
+    } else {
+        100
+    };
     let mut total: Option<i64> = None;
     let mut done = 0_i64;
     let mut empty = 0_i64;
@@ -211,7 +221,7 @@ async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
             biased;
             update = rx.recv() => {
                 let Some(update) = update else { break };
-                if !absorb(&engine.pool, job, &mut raw, &mut total, &mut done, &mut empty, &mut ocr, &mut over, &update).await? {
+                if !absorb(&engine.pool, job, (&mut raw, &mut wanted, share), &mut total, &mut done, &mut empty, &mut ocr, &mut over, &update).await? {
                     gone = true;
                     break;
                 }
@@ -229,7 +239,7 @@ async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
         if !absorb(
             &engine.pool,
             job,
-            &mut raw,
+            (&mut raw, &mut wanted, share),
             &mut total,
             &mut done,
             &mut empty,
@@ -263,6 +273,12 @@ async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
     if !still_reading(&engine.pool, &job.project, &job.file).await? {
         return Ok(());
     }
+    if !wanted.is_empty() {
+        look_at_pages(engine, job, &path, &mut raw, wanted).await;
+        if !still_reading(&engine.pool, &job.project, &job.file).await? {
+            return Ok(());
+        }
+    }
     let text = projects::tidy(&raw);
     commit(
         engine,
@@ -286,8 +302,7 @@ async fn transcribe(engine: &Engine, job: &Job, path: &std::path::Path) -> anyho
             &engine.pool,
             &job.project,
             &job.file,
-            Some(total),
-            done,
+            (Some(total), done, 100),
             0,
             0,
         )
@@ -313,7 +328,7 @@ async fn transcribe(engine: &Engine, job: &Job, path: &std::path::Path) -> anyho
 async fn absorb(
     pool: &SqlitePool,
     job: &Job,
-    raw: &mut String,
+    (raw, wanted, share): (&mut String, &mut Vec<Wanted>, i64),
     total: &mut Option<i64>,
     done: &mut i64,
     empty: &mut i64,
@@ -332,24 +347,216 @@ async fn absorb(
         }
         *done = update.done;
         raw.push_str(&update.block);
+        if let Some(page) = update.number.filter(|_| update.look.any()) {
+            wanted.push(Wanted {
+                end: raw.len(),
+                page,
+                look: update.look,
+            });
+        }
         if raw.chars().count() > RAW_CHARS {
             *over = true;
         }
     }
-    progress(pool, &job.project, &job.file, *total, *done, *empty, *ocr).await
+    progress(
+        pool,
+        &job.project,
+        &job.file,
+        (*total, *done, share),
+        *empty,
+        *ocr,
+    )
+    .await
+}
+
+/// A page the reader marked for a vision model, and where its block ends in the raw text.
+struct Wanted {
+    end: usize,
+    page: i64,
+    look: Look,
+}
+
+/// Pages drawn and looked at together; a deck is turned into pages once per batch.
+const LOOK_BATCH: usize = 24;
+const LOOKS_AT_ONCE: usize = 8;
+/// The part of the progress bar that reading the text takes when pages may
+/// be looked at after: on a textbook, looking takes several times as long.
+const READ_SHARE: i64 = 40;
+/// Failures in a row that end the pass, as a bad key or a model gone would.
+const LOOK_FAILURES: usize = 3;
+
+/// Adds to each marked page what a vision model sees there: its figures
+/// described and its drawn maths as LaTeX. Within the caps on pages and spend
+/// for this file and for the day; a page past them keeps its text alone.
+/// Nothing here fails the file.
+async fn look_at_pages(
+    engine: &Engine,
+    job: &Job,
+    path: &std::path::Path,
+    raw: &mut String,
+    wanted: Vec<Wanted>,
+) {
+    let (Some(vision), Some(extractor)) = (&engine.vision, &engine.extractor) else {
+        return;
+    };
+    let limits = vision.limits;
+    let cached: Vec<(i64, String)> =
+        sqlx::query_as("SELECT page, text FROM page_looks WHERE file_id = ? AND model = ?")
+            .bind(&job.file)
+            .bind(vision.model())
+            .fetch_all(&engine.pool)
+            .await
+            .unwrap_or_default();
+    let mut notes: HashMap<i64, String> = cached.into_iter().collect();
+    let todo: Vec<(i64, Look)> = wanted
+        .iter()
+        .filter(|w| !notes.contains_key(&w.page))
+        .map(|w| (w.page, w.look))
+        .take(limits.file_pages)
+        .collect();
+    let cached = wanted
+        .iter()
+        .filter(|w| notes.contains_key(&w.page))
+        .count();
+    let skipped = wanted.len() - cached - todo.len();
+    let mut spent = 0.0_f64;
+    let mut failures = 0;
+    let mut looked = 0_usize;
+    let mut capped = skipped > 0;
+    let mut through = 0;
+    'batches: for batch in todo.chunks(LOOK_BATCH) {
+        let today = spent_today(&engine.pool).await;
+        if spent >= limits.file_usd || today >= limits.daily_usd {
+            capped = true;
+            break;
+        }
+        if !matches!(
+            still_reading(&engine.pool, &job.project, &job.file).await,
+            Ok(true)
+        ) {
+            return;
+        }
+        let numbers: Vec<i64> = batch.iter().map(|(page, _)| *page).collect();
+        let drawn = match extractor.render(path, &job.media_type, &numbers).await {
+            Ok(drawn) => drawn,
+            Err(error) => {
+                tracing::warn!(file = %job.file, "pages could not be drawn for the vision model: {error:#}");
+                break;
+            }
+        };
+        let looks = futures_util::stream::iter(drawn.into_iter().filter_map(|(page, png)| {
+            let look = batch.iter().find(|(p, _)| *p == page)?.1;
+            Some(async move { (page, vision.read_page(&png, look).await) })
+        }))
+        .buffer_unordered(LOOKS_AT_ONCE)
+        .collect::<Vec<_>>()
+        .await;
+        through += batch.len();
+        let _ = sqlx::query(
+            "UPDATE project_files SET progress = ? \
+             WHERE project_id = ? AND file_id = ? AND status = 'reading'",
+        )
+        .bind(look_progress(through, todo.len()))
+        .bind(&job.project)
+        .bind(&job.file)
+        .execute(&engine.pool)
+        .await;
+        for (page, seen) in looks {
+            match seen {
+                Ok(seen) => {
+                    failures = 0;
+                    looked += 1;
+                    spent += seen.usd;
+                    record_look(&engine.pool, &job.file, page, vision.model(), &seen).await;
+                    notes.insert(page, seen.text);
+                }
+                Err(error) => {
+                    failures += 1;
+                    tracing::warn!(file = %job.file, page, "the vision model could not read a page: {error:#}");
+                    if failures >= LOOK_FAILURES {
+                        break 'batches;
+                    }
+                }
+            }
+        }
+    }
+    // From the end, so each block's offset still holds when it is reached.
+    for w in wanted.iter().rev() {
+        if let Some(note) = notes.get(&w.page).filter(|n| !n.is_empty()) {
+            raw.insert_str(w.end, note);
+        }
+    }
+    tracing::info!(
+        file = %job.file,
+        marked = wanted.len(),
+        looked,
+        usd = spent,
+        capped,
+        "looked at a project file's figures and maths"
+    );
+}
+
+fn look_progress(finished: usize, of: usize) -> i64 {
+    let finished = i64::try_from(finished.min(of)).unwrap_or(0);
+    let of = i64::try_from(of.max(1)).unwrap_or(1);
+    (READ_SHARE + finished * (99 - READ_SHARE) / of).clamp(READ_SHARE, 99)
+}
+
+async fn spent_today(pool: &SqlitePool) -> f64 {
+    sqlx::query_scalar("SELECT usd FROM vision_spend WHERE day = date('now')")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0.0)
+}
+
+/// Counts a look against the day, and keeps what it found for the file.
+pub(crate) async fn record_look(
+    pool: &SqlitePool,
+    file: &str,
+    page: i64,
+    model: &str,
+    seen: &crate::vision::Seen,
+) {
+    count_spend(pool, seen.usd).await;
+    let _ = sqlx::query(
+        "INSERT OR REPLACE INTO page_looks (file_id, page, model, text, usd) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(file)
+    .bind(page)
+    .bind(model)
+    .bind(&seen.text)
+    .bind(seen.usd)
+    .execute(pool)
+    .await;
+}
+
+pub(crate) async fn count_spend(pool: &SqlitePool, usd: f64) {
+    let _ = sqlx::query(
+        "INSERT INTO vision_spend (day, usd, pages) VALUES (date('now'), ?, 1) \
+         ON CONFLICT(day) DO UPDATE SET usd = usd + excluded.usd, pages = pages + 1",
+    )
+    .bind(usd)
+    .execute(pool)
+    .await;
+}
+
+/// Whether a look now would stay inside the day's cap.
+pub(crate) async fn may_look(pool: &SqlitePool, limits: crate::vision::Limits) -> bool {
+    spent_today(pool).await < limits.daily_usd
 }
 
 async fn progress(
     pool: &SqlitePool,
     project: &str,
     file: &str,
-    total: Option<i64>,
-    done: i64,
+    (total, done, share): (Option<i64>, i64, i64),
     empty: i64,
     ocr: i64,
 ) -> anyhow::Result<bool> {
     let denom = total.unwrap_or(done).max(done).max(1);
-    let percent = (done.saturating_mul(100) / denom).clamp(0, 99);
+    let percent = (done.saturating_mul(share) / denom).clamp(0, 99);
     let pages = total.or(Some(done).filter(|n| *n > 0));
     let updated = sqlx::query(
         "UPDATE project_files SET progress = ?, pages = ?, read_pages = ?, empty_pages = ?, \
