@@ -264,26 +264,26 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         names,
         [
             "user",
+            "title",
             "tool",
             "tool_done",
             "sources",
             "text",
             "text",
-            "title",
             "done"
         ]
     );
+    assert_eq!(events[1].1["title"], "Weather in Sofia today?");
     assert_eq!(
-        events[1].1,
+        events[2].1,
         json!({ "id": "call-1", "name": "web_search",
                                      "input": { "query": "sofia weather" } })
     );
-    assert_eq!(events[2].1["ok"], true);
+    assert_eq!(events[3].1["ok"], true);
     assert_eq!(
-        events[3].1["sources"][0]["url"],
+        events[4].1["sources"][0]["url"],
         "https://weather.example/sofia"
     );
-    assert_eq!(events[6].1["title"], "Weather in Sofia today?");
     let done = &events[7].1;
     assert_eq!(done["role"], "assistant");
     assert_eq!(
@@ -4563,6 +4563,7 @@ async fn admin_usage_adds_up_spend_per_user() {
 /// "slow" pauses between pages. "bad" cannot be read. "retry" fails once, then
 /// reads. "printed" is "big" with the book's own page numbers, twenty behind
 /// the PDF's. "slides" is a deck of two slides.
+#[allow(clippy::too_many_lines)]
 fn project_extractor() -> crate::docs::Extractor {
     let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -4620,6 +4621,16 @@ if grep -q runover "$1"; then
   j=0
   while [ $j -lt 24 ]; do printf 'The logarithm section goes on, line %d.\n' $j; j=$((j+1)); done
   printf 'Equation 3.30 states that the derivative of ln x is 1/x.\n\n[page 2: p. 10]\n'
+  j=0
+  while [ $j -lt 24 ]; do printf 'The proof that follows, line %d.\n' $j; j=$((j+1)); done
+  exit 0
+fi
+if grep -q nextdoor "$1"; then
+  printf '[file pages=2]\n[page 1: p. 55]\n'
+  j=0
+  while [ $j -lt 24 ]; do printf 'The comparison section goes on, line %d.\n' $j; j=$((j+1)); done
+  printf 'The figure shows the partial sums of the harmonic series grow without a bound.\n\n[page 2: p. 56]\n'
+  printf 'The table lists the partial sums of the harmonic series.\n'
   j=0
   while [ $j -lt 24 ]; do printf 'The proof that follows, line %d.\n' $j; j=$((j+1)); done
   exit 0
@@ -5169,6 +5180,113 @@ async fn a_citation_of_text_before_a_page_break_opens_its_own_page() {
     assert_eq!(
         done["sources"][0]["snippet"],
         "Equation 3.30 states that the derivative of ln x is 1/x."
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_citation_stays_on_its_page_when_the_repeat_says_barely_more() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "s1",
+                "search_project",
+                json!({ "query": "harmonic", "file": "nextdoor.pdf", "page": 56 }),
+            ),
+            saying("The partial sums of the harmonic series grow [1]."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Series" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/uploads")
+        .header("content-type", "application/octet-stream")
+        .header("x-filename", "nextdoor.pdf")
+        .body(Body::from(&b"%PDF-1.7 nextdoor"[..]))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let book = serde_json::from_slice::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": book })),
+    )
+    .await;
+    assert_eq!(await_file(&app, &id, &book).await["status"], "ready");
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "What do the harmonic series' partial sums do?" })),
+    )
+    .await;
+    let results = factory.inputs.lock().unwrap()[1].clone();
+    let TurnInput::ToolResults { results, .. } = results else {
+        panic!("{results:?}");
+    };
+    let found = &results[0].output.content;
+    assert!(
+        found.contains(&format!(
+            "/api/files/{book}#page=2\n[page 1: p. 55]\nThe comparison section goes on"
+        )) && found.contains("without a bound.\n[page 2: p. 56]\nThe table lists"),
+        "{found}"
+    );
+
+    // The repeat from page 1 holds one more of the claim's words than page 2's
+    // own sentence: not enough to say the evidence is there.
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let page_two = format!("/api/files/{book}#page=2");
+    assert_eq!(
+        done["content"],
+        format!("The partial sums of the harmonic series grow [1]({page_two}).")
+    );
+    assert_eq!(done["sources"][0]["url"], page_two.as_str());
+    assert_eq!(done["sources"][0]["title"], "nextdoor.pdf, p. 56");
+    assert_eq!(
+        done["sources"][0]["snippet"],
+        "The table lists the partial sums of the harmonic series."
     );
 }
 
@@ -6487,6 +6605,23 @@ async fn a_cross_origin_upload_may_name_its_file() {
         .unwrap()
         .to_owned();
     assert!(allowed.contains("x-filename"), "{allowed}");
+}
+
+#[tokio::test]
+async fn a_range_request_preflight_is_cached() {
+    let app = Router::new()
+        .route("/api/files/f", axum::routing::get(|| async { "" }))
+        .layer(crate::cors("https://dancho.online").unwrap());
+    let request = Request::builder()
+        .method("OPTIONS")
+        .uri("/api/files/f")
+        .header("origin", "https://dancho.online")
+        .header("access-control-request-method", "GET")
+        .header("access-control-request-headers", "range")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.headers()["access-control-max-age"], "7200");
 }
 
 #[tokio::test]
@@ -10563,6 +10698,55 @@ async fn a_figure_in_a_project_answer_that_nothing_holds_is_flagged() {
 }
 
 #[tokio::test]
+async fn a_step_of_the_working_that_does_not_add_up_is_flagged() {
+    let factory = scripted(vec![
+        vec![
+            calling("s1", "search_project", json!({ "query": "депозит" })),
+            saying(
+                "Депозитът е 1000 евро [1], а за 3 месеца прави \
+                 $$1000 \\cdot 3 = 3000,$$ \
+                 с лихва $$\\frac{3000 \\cdot 4}{100} = 150.$$",
+            ),
+        ],
+        vec![saying("Сметката: $$1000 \\cdot 3 = 3000.$$")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = grounding_app(pool, factory);
+    let (chat, _) = searched_project_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &uri,
+        None,
+        Some(json!({ "content": "Колко е депозитът?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let content = done["content"].as_str().unwrap();
+    assert!(
+        content.ends_with(
+            "One step of the working does not add up: $\\frac{3000 \\cdot 4}{100}$ comes to \
+             about 120, not 150. Check the values that lead to it."
+        ),
+        "{content}"
+    );
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &uri,
+        None,
+        Some(json!({ "content": "А сметката?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["content"], "Сметката: $$1000 \\cdot 3 = 3000.$$");
+}
+
+#[tokio::test]
 async fn a_file_given_whole_cannot_close_its_own_fence() {
     let factory = scripted(vec![vec![saying("ok")]]);
     let pool = db::open(&temp_db()).await.unwrap();
@@ -11015,10 +11199,10 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn project_settings_pick_the_model_and_turn_the_web_off() {
+async fn project_settings_pick_the_model_and_the_web_starts_off() {
     let factory = scripted(vec![
-        vec![saying("На Ultra.")],
-        vec![saying("Без уеб.")],
+        vec![saying("На Ultra, без уеб.")],
+        vec![saying("С уеб.")],
         vec![saying("Само от файловете.")],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
@@ -11064,7 +11248,7 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         saved["starters"],
         json!(["Изпитай ме по глава 1", "Напиши доклад"])
     );
-    assert_eq!(saved["web_search"], true);
+    assert_eq!(saved["web_search"], false);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body)[0]["default_model"], "claude-opus-5.5");
 
@@ -11091,29 +11275,6 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         factory.models.lock().unwrap().last().map(String::as_str),
         Some("claude-opus-5.5")
     );
-    assert!(
-        factory
-            .tools_offered
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|t| t == "web_fetch")
-    );
-
-    let (status, _, _) = patch(json!({ "web_search": false, "default_model": "" })).await;
-    assert_eq!(status, StatusCode::OK);
-    call(
-        &app,
-        "POST",
-        &messages,
-        None,
-        Some(json!({ "content": "А сега?" })),
-    )
-    .await;
-    assert_eq!(
-        factory.models.lock().unwrap().last().map(String::as_str),
-        Some(crate::models::DEFAULT)
-    );
     let offered = factory.tools_offered.lock().unwrap().clone();
     assert!(
         !offered
@@ -11128,7 +11289,43 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
     );
     assert!(!prompt.contains("answer from the web or what"), "{prompt}");
 
-    let (status, _, _) = patch(json!({ "web_search": true, "strict_grounding": true })).await;
+    let (status, _, _) = patch(json!({ "web_search": true, "default_model": "" })).await;
+    assert_eq!(status, StatusCode::OK);
+    call(
+        &app,
+        "POST",
+        &messages,
+        None,
+        Some(json!({ "content": "А сега?" })),
+    )
+    .await;
+    assert_eq!(
+        factory.models.lock().unwrap().last().map(String::as_str),
+        Some(crate::models::DEFAULT)
+    );
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "web_fetch")
+    );
+    let prompt = factory.prompt.lock().unwrap().clone();
+    for rule in [
+        "When the files do not cover what was asked, say so plainly in your first sentence.",
+        "is not the one asked for under another name",
+        "Before saying that the files do not give, name or number something, search for it",
+        "may sit inside a numbered theorem",
+        "the question asks for the precise value or the rigorous treatment, search again",
+        "check that every step gives the next",
+        "Name each file the same way throughout a reply, by its title",
+        "never as the lead answer, and is labelled as such",
+    ] {
+        assert!(prompt.contains(rule), "{rule}\n{prompt}");
+    }
+
+    let (status, _, _) = patch(json!({ "strict_grounding": true })).await;
     assert_eq!(status, StatusCode::OK);
     call(
         &app,
@@ -11148,6 +11345,12 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         ),
         "{prompt}"
     );
+    // Strict projects never answer from what the model knows, so there is nothing to label.
+    assert!(
+        prompt.contains("say so plainly in your first sentence"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("labelled as such"), "{prompt}");
 }
 
 #[tokio::test]
@@ -11396,6 +11599,13 @@ async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(prompt.contains("```quiz block"), "{prompt}");
     assert!(prompt.contains("```flashcards block"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "with an answer key kept apart from the questions or as a test to print or hand \
+             out, write it in Markdown instead"
+        ) && prompt.contains("the answer key under its own heading after the last question"),
+        "{prompt}"
+    );
     let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
     let reply = json(&body)["messages"][1].clone();
     // The block is the page's to draw: no citation is linked inside it.

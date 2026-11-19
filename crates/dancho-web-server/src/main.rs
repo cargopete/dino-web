@@ -32,6 +32,7 @@ mod rerank;
 mod retrieve;
 mod search;
 mod sources;
+mod steps;
 mod study;
 mod tools;
 mod trace;
@@ -497,7 +498,9 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
             header::CONTENT_RANGE,
             header::ACCEPT_RANGES,
             header::HeaderName::from_static("x-upload-offset"),
-        ]))
+        ])
+        // Without it each of pdf.js's range requests waits on its own preflight.
+        .max_age(std::time::Duration::from_secs(7200)))
 }
 
 fn with_voice(engine: Engine, config: &Config) -> Engine {

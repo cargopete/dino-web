@@ -1283,6 +1283,16 @@ impl Engine {
             .await?;
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
+        if chat.title == DEFAULT_TITLE {
+            let title = title_from(content);
+            db::rename_chat(&self.pool, user, &chat.id, &title).await?;
+            let _ = tx
+                .send(Event::Title {
+                    title,
+                    changed: false,
+                })
+                .await;
+        }
 
         let found = self.search_first(ask).await;
         let found = found.as_ref();
@@ -1403,7 +1413,7 @@ impl Engine {
                     .await;
             }
             self.save_trace(&asked_id, Some(&reply.id), &trace).await?;
-            self.retitle(user, chat, content, topic, tx).await?;
+            self.retitle(user, chat, topic, tx).await?;
             if let Ending::Failed(message) = &ending {
                 let _ = tx.send(failure(message.clone())).await;
             }
@@ -2025,20 +2035,18 @@ impl Engine {
         db::save_trace(&self.pool, asked, reply, trace).await
     }
 
-    /// Names a new chat from its first message, or renames one whose subject
-    /// the model says has changed.
+    /// Renames a chat whose subject the model says has changed. A new chat was
+    /// named from its first message when the reply began.
     async fn retitle(
         &self,
         user: &str,
         chat: &db::Chat,
-        content: &str,
         topic: Option<String>,
         tx: &mpsc::Sender<Event>,
     ) -> anyhow::Result<()> {
         let changed = chat.title != DEFAULT_TITLE;
         let title = match topic {
             Some(topic) if topic != chat.title => topic,
-            _ if !changed => title_from(content),
             _ => return Ok(()),
         };
         db::rename_chat(&self.pool, user, &chat.id, &title).await?;
@@ -3147,8 +3155,8 @@ impl Engine {
 
     /// Each cited passage's snippet made the words of it that bear out what
     /// the reply says where it cites it. A page citation whose words stand on
-    /// another page of the passage, as one that runs over a page break, is
-    /// moved to that page, in `text` as well.
+    /// another page of the passage, as one that runs over a page break, and
+    /// not on its own, is moved to that page, in `text` as well.
     async fn quote_sources(
         &self,
         project: &str,
@@ -3169,10 +3177,17 @@ impl Engine {
             else {
                 continue;
             };
-            let Some(quote) = crate::quotes::best(&passage, &claim) else {
+            let linked = crate::projects::cited_page(self.files_base(), project, &source.url)
+                .map(|(_, page)| page);
+            let Some((quote, page)) = (match linked {
+                Some(linked) => crate::quotes::placed(&passage, linked, &claim)
+                    .map(|(quote, page)| (quote, Some(page))),
+                None => crate::quotes::best(&passage, &claim).map(|quote| (quote, None)),
+            }) else {
                 continue;
             };
-            if let Some((url, title)) = self.repoint(project, source, &passage, &quote, lang).await
+            if let Some(page) = page.filter(|page| Some(*page) != linked)
+                && let Some((url, title)) = self.repoint(project, source, page, lang).await
             {
                 *text = text.replace(&format!("]({})", source.url), &format!("]({url})"));
                 source.url = url;
@@ -3182,21 +3197,15 @@ impl Engine {
         }
     }
 
-    /// The link and title of `source` at the page of `passage` that holds
-    /// `quote`, when that is not the page it links.
+    /// The link and title of page citation `source` moved to `page`.
     async fn repoint(
         &self,
         project: &str,
         source: &Source,
-        passage: &str,
-        quote: &str,
+        page: i64,
         lang: Lang,
     ) -> Option<(String, String)> {
         let (file, linked) = crate::projects::cited_page(self.files_base(), project, &source.url)?;
-        let page = crate::quotes::page_of(passage, Some(linked), quote)?;
-        if page == linked {
-            return None;
-        }
         let url = format!(
             "{}page={page}",
             source.url.strip_suffix(&format!("page={linked}"))?
@@ -3692,16 +3701,35 @@ impl Engine {
             crate::figures::unseen_decimals(text, &seen)
         };
         let unseen = self.not_in_project(Some(project), unseen).await;
-        if unseen.is_empty() {
+        let wrong = crate::steps::wrong_steps(text);
+        if !wrong.is_empty() {
+            recorder.note(format!(
+                "{}: {}",
+                crate::steps::WRONG,
+                wrong
+                    .iter()
+                    .map(|s| format!("{} ≈ {}, not {}", s.worked, s.about, s.stated))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        if !unseen.is_empty() {
+            recorder.note(format!(
+                "{} (in the answer): {}",
+                crate::figures::UNCHECKED,
+                unseen.join(", ")
+            ));
+        }
+        if wrong.is_empty() && unseen.is_empty() {
             return;
         }
-        recorder.note(format!(
-            "{} (in the answer): {}",
-            crate::figures::UNCHECKED,
-            unseen.join(", ")
-        ));
         text.truncate(text.trim_end().len());
-        text.push_str(&lang.unchecked_answer(&unseen));
+        if !wrong.is_empty() {
+            text.push_str(&lang.wrong_steps(&wrong));
+        }
+        if !unseen.is_empty() {
+            text.push_str(&lang.unchecked_answer(&unseen));
+        }
     }
 
     /// Of `figures`, those still in a file the reply leaves: a file made again
@@ -5992,6 +6020,10 @@ fn project_rule(project: &crate::projects::Context) -> String {
         );
     }
     if project.has_ready() {
+        rule.push_str(COVERED_RULE);
+        if !project.strict {
+            rule.push_str(OUTSIDE_RULE);
+        }
         rule.push_str(PAGES_RULE);
         rule.push_str(if project.viewable {
             VIEW_RULE
@@ -6020,6 +6052,27 @@ fn project_rule(project: &crate::projects::Context) -> String {
     rule
 }
 
+/// The v2 benchmark on 1.0.5 gave a generalised ratio test as Raabe's test,
+/// said a rule was in no numbered theorem when it was Theorem 3.9, and took a
+/// coarse e from an early chapter over the rigorous section's.
+const COVERED_RULE: &str = "\n\nWhen the files do not cover what was asked, say so plainly \
+    in your first sentence. Never present something near it as the thing asked about: a \
+    different test, theorem, formula or method the files do give is not the one asked for \
+    under another name, so if you mention it, say that it is a different thing. Before saying \
+    that the files do not give, name or number something, search for it by name and by its \
+    wording, and read the lines around it: a formula with its own number may sit inside a \
+    numbered theorem or definition. When the first passages give an estimate, an approximate \
+    value or an informal version and the question asks for the precise value or the rigorous \
+    treatment, search again for that, as in the section that defines it formally, and give \
+    what that part says. In a worked calculation, work each intermediate value out from the \
+    ones before it and check that every step gives the next. Name each file the same way \
+    throughout a reply, by its title, such as the book's name, rather than by passage numbers \
+    alone.";
+
+const OUTSIDE_RULE: &str = " What you add from your own knowledge rather than the files comes \
+    after what the files say, never as the lead answer, and is labelled as such, as in \"This \
+    is not in the project's files:\"; never suggest the files are built around it.";
+
 /// The page draws these blocks as a quiz it grades and as cards to flip and keep.
 const PAGES_RULE: &str = "\n\nA page marked like [page 55: p. 35] is page 35 as the book \
     prints it, which is the number people use: give pages by that number and ask for them by it. \
@@ -6044,7 +6097,12 @@ const CAPTION_RULE: &str = "A line marked [figure description] (with the figure'
     than that.\n\n";
 
 const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz block; asked \
-     for flashcards, a ```flashcards block. Each holds one JSON object and nothing else, and \
+     for flashcards, a ```flashcards block. When they ask for a quiz laid out in a way the \
+     block cannot show, such as with an answer key kept apart from the questions or as a test to \
+     print or hand out, write it in Markdown instead, in the structure they asked for: the \
+     questions numbered, with no answers among them, then the answer key under its own heading \
+     after the last question, each answer with the title of the file it comes from and its \
+     page. Each block holds one JSON object and nothing else, and \
      the reply around it is a line or two at most: the page draws the block as a quiz that \
      grades each choice, or as cards to flip and keep, so never repeat the questions, answers \
      or cards outside it. Build every question and card from the project's files, from \
