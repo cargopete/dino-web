@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Source } from "@/lib/types";
 import { hostOf, isProjectFile } from "@/lib/url";
 import { IconChevron, IconPage } from "./Icons";
+import { SourceViewerContext } from "./SourceViewer";
 
 export function Sources({ sources }: { sources: Source[] }) {
   const { t } = useI18n();
@@ -91,6 +92,7 @@ function Favicon({ host, className = "rounded-sm" }: { host: string; className?:
 
 function SourceCard({ source, n }: { source: Source; n: number }) {
   const { t } = useI18n();
+  const view = useContext(SourceViewerContext);
   const file = isProjectFile(source.url);
   // Passages of one file share a title, so their opening words tell them apart.
   const host = file ? source.snippet || t.projectFile : hostOf(source.url);
@@ -100,6 +102,9 @@ function SourceCard({ source, n }: { source: Source; n: number }) {
       target="_blank"
       rel="noopener noreferrer"
       title={source.snippet || source.title}
+      onClick={(e) => {
+        if (view && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && view(source)) e.preventDefault();
+      }}
       className="group flex h-full flex-col gap-1.5 rounded-[10px] border border-line bg-elev px-3 py-2.5 transition-colors duration-200 hover:border-line-hi"
     >
       <span className="line-clamp-2 text-sm leading-snug text-ink group-hover:text-accent">{source.title || host}</span>

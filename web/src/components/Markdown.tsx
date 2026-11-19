@@ -1,25 +1,43 @@
 "use client";
 
 import type { Element } from "hast";
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, memo, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { useI18n } from "@/lib/i18n";
 import { normaliseMath, plugins } from "@/lib/markdown";
 import { STUDY_LANGUAGES, type StudyKind } from "@/lib/study";
-import { StudyBlock } from "./Study";
+import { SourceViewerContext } from "./SourceViewer";
+import { StudyBlock, StudyContext } from "./Study";
 
 const components: Components = {
   a({ href, title, children }) {
     if (href?.startsWith("#")) return <a href={href}>{children}</a>;
-    const label = typeof children === "string" ? children : Array.isArray(children) && children.length === 1 ? children[0] : null;
-    const cite = typeof label === "string" && /^\d{1,3}$/.test(label);
     return (
-      <a href={href} target="_blank" rel="noopener noreferrer" title={title} className={cite ? "cite" : undefined}>
+      <Link href={href} title={title}>
         {children}
-      </a>
+      </Link>
     );
   },
 };
+
+// A citation of a project file opens the cited page beside the chat, with the
+// quote its source carries; the link stays a link for a new tab.
+function Link({ href, title, children }: { href?: string; title?: string; children?: ReactNode }) {
+  const view = useContext(SourceViewerContext);
+  const { sources } = useContext(StudyContext);
+  const label = typeof children === "string" ? children : Array.isArray(children) && children.length === 1 ? children[0] : null;
+  const cite = typeof label === "string" && /^\d{1,3}$/.test(label);
+  const open = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!view || !href || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    const source = sources.find((s) => s.url === href) ?? { title: title ?? "", url: href, snippet: "" };
+    if (view(source)) e.preventDefault();
+  };
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" title={title} className={cite ? "cite" : undefined} onClick={open}>
+      {children}
+    </a>
+  );
+}
 
 // A line of a quiz or a card: its paragraphs run on as one line.
 const inlineComponents: Components = { ...components, p: ({ children }) => <>{children}</> };

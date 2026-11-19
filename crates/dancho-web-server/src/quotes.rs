@@ -6,6 +6,9 @@ use crate::retrieve::stems;
 
 /// Long enough for two sentences of a textbook, short enough to read on a chip.
 const MAX_QUOTE_CHARS: usize = 320;
+/// A claim with fewer words than this takes in the sentence before it.
+const CLAIM_WORDS: usize = 6;
+const CLAIM_SENTENCES: usize = 4;
 
 /// Where a whole-file citation points within its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +35,8 @@ pub fn marks(text: &str) -> Vec<Mark> {
     let mut found = Vec::new();
     let mut fenced = false;
     let mut offset = 0;
+    let mut since = 0;
+    let mut last = String::new();
     for line in text.split_inclusive('\n') {
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
@@ -48,12 +53,18 @@ pub fn marks(text: &str) -> Vec<Mark> {
                     .filter_map(parse_cite)
                     .collect();
                 if !cites.is_empty() {
+                    let claim = match claim_before(&text[since..offset + at]) {
+                        fresh if fresh.is_empty() => last.clone(),
+                        fresh => fresh,
+                    };
+                    last.clone_from(&claim);
                     found.push(Mark {
                         start: offset + at,
                         end: offset + close + 1,
                         cites,
-                        claim: claim_before(&line[..at]),
+                        claim,
                     });
+                    since = offset + close + 1;
                 }
                 from = close + 1;
             }
@@ -109,23 +120,44 @@ fn place_of(text: &str) -> Option<At> {
     None
 }
 
-/// The sentence that ends where a citation stands, its links taken out.
+/// What a citation stands at the end of: its sentence, with the ones before
+/// it back to the last citation when it says too little to find on a page,
+/// as "These are Equations 3.5 and 3.6." after the equations themselves.
 fn claim_before(before: &str) -> String {
     let plain = without_links(before);
     let trimmed = plain
         .trim_end()
         .trim_end_matches(['.', '!', '?', ':', ';', ','])
         .trim_end();
-    let start = [". ", "! ", "? ", "\n"]
-        .iter()
-        .filter_map(|end| trimmed.rfind(end).map(|at| at + end.len()))
-        .max()
-        .unwrap_or(0);
-    trimmed[start..]
-        .trim()
-        .trim_start_matches(['-', '*', '#', '>'])
-        .trim()
-        .to_owned()
+    let mut end = trimmed.len();
+    let mut claim = String::new();
+    for _ in 0..CLAIM_SENTENCES {
+        let head = &trimmed[..end];
+        let start = [". ", "! ", "? ", "\n"]
+            .iter()
+            .filter_map(|mark| head.rfind(mark).map(|at| at + mark.len()))
+            .max()
+            .unwrap_or(0);
+        let sentence = head[start..]
+            .trim()
+            .trim_start_matches(['-', '*', '#', '>'])
+            .trim();
+        if sentence.chars().any(char::is_alphabetic) {
+            claim = if claim.is_empty() {
+                sentence.to_owned()
+            } else {
+                format!("{sentence} {claim}")
+            };
+        }
+        if start == 0 || stems(&claim).len() >= CLAIM_WORDS {
+            break;
+        }
+        end = start.saturating_sub(1);
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    claim
 }
 
 /// `[label](target)` as `label`, and a numbered citation as nothing.
@@ -155,15 +187,27 @@ fn without_links(text: &str) -> String {
 pub fn claims(text: &str, sources: &[Source]) -> Vec<String> {
     let mut out = vec![String::new(); sources.len()];
     let mut fenced = false;
+    let mut offset = 0;
+    let mut since = 0;
+    let mut last = String::new();
     for line in text.split_inclusive('\n') {
+        let at = offset;
+        offset += line.len();
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
         }
         if fenced {
+            since = offset;
             continue;
         }
-        for (start, _, k) in crate::reply_text::cited(line, sources) {
-            let claim = claim_before(&line[..start]);
+        for (start, close, k) in crate::reply_text::cited(line, sources) {
+            // Citations side by side share the sentence before the first.
+            let claim = match claim_before(&text[since..at + start]) {
+                fresh if fresh.is_empty() => last.clone(),
+                fresh => fresh,
+            };
+            since = at + close + 3 + sources[k].url.len();
+            last.clone_from(&claim);
             if !claim.is_empty() && !out[k].contains(&claim) {
                 if !out[k].is_empty() {
                     out[k].push(' ');
@@ -343,7 +387,7 @@ mod tests {
         ];
         let text = "Intro line. Water boils at 100 °C [1](u1). Salt raises it [2](u2) [1](u1).\n";
         let found = claims(text, &sources);
-        assert_eq!(found[0], "Water boils at 100 °C Salt raises it");
+        assert_eq!(found[0], "Intro line. Water boils at 100 °C Salt raises it");
         assert_eq!(found[1], "Salt raises it");
     }
 }
