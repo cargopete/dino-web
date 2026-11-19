@@ -61,6 +61,21 @@ dictation uses):
 sudo apt-get install -y ffmpeg
 ```
 
+## Signing in
+
+Accounts are a username and a password. A session lasts 30 days from the last
+visit: every page load renews it, both through the API and through the web's own
+`/session` route, since Safari keeps a cookie set by `api.dancho.online` (another
+network from Vercel's) only seven days.
+
+"Forgotten password?" on the sign-in page asks for the username and a note on how
+to reach the person. It posts to `DANCHO_WEB_ALERT_WEBHOOK`, saying whether the
+account exists and linking to it in the admin page, and waits there under
+"Forgotten passwords" until an admin sets a temporary password (which the person
+must replace when they sign in) or dismisses it. The answer to the asker is the
+same either way, and asks are limited to five an hour per address and three an
+hour per username.
+
 ## Project sources from links
 
 A link added to a project is fetched into a stored file and read like an

@@ -78,7 +78,8 @@ impl Alerter {
         self.client
             .post(&self.webhook)
             .timeout(Duration::from_secs(15))
-            .json(&json!({ "content": text }))
+            // A forgotten-password note is typed by anyone, so it pings no one.
+            .json(&json!({ "content": text, "allowed_mentions": { "parse": [] } }))
     }
 }
 

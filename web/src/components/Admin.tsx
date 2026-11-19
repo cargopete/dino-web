@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Cost, ModelUsage, PlanUsage, Trace, TraceTool, UserUsage } from "@/lib/types";
+import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Cost, ModelUsage, PasswordRequest, PlanUsage, Trace, TraceTool, UserUsage } from "@/lib/types";
 import { IconChevron } from "./Icons";
 import { Markdown } from "./Markdown";
 
@@ -15,6 +15,12 @@ const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never";
 const ms = (n: number) => (n < 1000 ? `${n} ms` : `${(n / 1000).toFixed(1)} s`);
 
+// No 0/O or 1/l/I, as it is read out over the phone.
+const temporaryPassword = () => {
+  const letters = "abcdefghjkmnpqrstuvwxyz23456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => letters[b % letters.length]).join("");
+};
+
 export function Admin() {
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -24,6 +30,7 @@ export function Admin() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [usage, setUsage] = useState<PlanUsage | string | null>(null);
+  const [requests, setRequests] = useState<PasswordRequest[]>([]);
 
   const fail = (e: unknown) => {
     if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setGate({ kind: "denied" });
@@ -35,8 +42,16 @@ export function Admin() {
       try {
         const me = await api.me();
         if (!me.admin) return setGate({ kind: "denied" });
-        setUsers(await api.admin.users());
+        const all = await api.admin.users();
+        setUsers(all);
+        setRequests(await api.admin.passwordRequests());
         setGate({ kind: "ok" });
+        // The link in a forgotten-password message opens that person.
+        const linked = all.find((u) => u.id === new URLSearchParams(window.location.search).get("user"));
+        if (linked) {
+          setUser(linked);
+          setChats(await api.admin.chats(linked.id));
+        }
         api.admin.usage().then(setUsage, (e: Error) => setUsage(e.message));
       } catch (e) {
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setGate({ kind: "denied" });
@@ -59,8 +74,9 @@ export function Admin() {
   };
 
   const reloadUsers = async () => {
-    const fresh = await api.admin.users();
+    const [fresh, waiting] = await Promise.all([api.admin.users(), api.admin.passwordRequests()]);
     setUsers(fresh);
+    setRequests(waiting);
     return fresh;
   };
 
@@ -105,6 +121,18 @@ export function Admin() {
         </a>
       </header>
       <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
+        {!user && (
+          <PasswordRequests
+            requests={requests}
+            users={users}
+            onOpen={openUser}
+            onDone={async (message) => {
+              await reloadUsers();
+              setNotice(message);
+            }}
+            onError={fail}
+          />
+        )}
         {!user && <Usage usage={usage} />}
         {!user && <FamilyNote />}
         <nav className="mb-6 flex flex-wrap items-center gap-2 text-sm" aria-label="Breadcrumb">
@@ -383,6 +411,7 @@ function Users({ users, onOpen }: { users: AdminUser[]; onOpen: (u: AdminUser) =
                 <button type="button" className="text-accent hover:underline" onClick={() => onOpen(u)}>
                   {u.username}
                 </button>
+                {u.password_requested_at && <span className="label ml-2 text-warn">asked for a password</span>}
               </td>
               <td className={`${td} text-muted`}>{when(u.created_at)}</td>
               <td className={`${td} text-muted`}>{when(u.last_seen_at)}</td>
@@ -401,6 +430,110 @@ function Users({ users, onOpen }: { users: AdminUser[]; onOpen: (u: AdminUser) =
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** "Forgotten password?" asks, newest first, each answerable where it stands. */
+function PasswordRequests({
+  requests,
+  users,
+  onOpen,
+  onDone,
+  onError,
+}: {
+  requests: PasswordRequest[];
+  users: AdminUser[];
+  onOpen: (u: AdminUser) => void;
+  onDone: (message: string) => Promise<void>;
+  onError: (e: unknown) => void;
+}) {
+  const [temporary, setTemporary] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  if (!requests.length) return null;
+
+  const run = async (action: () => Promise<string>) => {
+    setBusy(true);
+    try {
+      await onDone(await action());
+    } catch (e) {
+      onError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const field = "min-w-0 flex-1 rounded-[8px] border border-line-hi bg-elev px-3 py-2 font-mono text-sm text-ink outline-none focus:border-accent";
+  const button =
+    "rounded-[8px] border border-line-hi px-3 py-2 text-sm font-medium text-ink transition hover:border-accent hover:text-accent disabled:opacity-60";
+  return (
+    <section className="mb-10 flex flex-col gap-3 rounded-[10px] border border-accent px-4 py-4" aria-label="Forgotten passwords">
+      <p className="text-base font-medium text-ink">Forgotten passwords ({requests.length})</p>
+      {requests.map((r) => {
+        const user = users.find((u) => u.id === r.user_id);
+        const value = temporary[r.id] ?? "";
+        return (
+          <div key={r.id} className="flex flex-col gap-2 border-t border-line pt-3 first-of-type:border-t-0 first-of-type:pt-0">
+            <p className="text-sm">
+              {user ? (
+                <button type="button" className="font-medium text-accent hover:underline" onClick={() => onOpen(user)}>
+                  {r.username}
+                </button>
+              ) : (
+                <span className="font-medium text-ink">{r.username}</span>
+              )}
+              {!user && <span className="label ml-2 text-rust">no such account</span>}
+              <span className="label ml-2 text-faint">{when(r.created_at)}</span>
+            </p>
+            {r.note && <p className="text-sm text-muted">&ldquo;{r.note}&rdquo;</p>}
+            <form
+              className="flex flex-wrap gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!user) return;
+                void run(async () => {
+                  await api.admin.resetPassword(user.id, value);
+                  return `New password for ${user.username}: ${value}. Tell them; they will be asked to choose their own.`;
+                });
+              }}
+            >
+              {user && (
+                <>
+                  <input
+                    className={field}
+                    type="text"
+                    value={value}
+                    onChange={(e) => setTemporary({ ...temporary, [r.id]: e.target.value })}
+                    placeholder="Temporary password"
+                    autoComplete="off"
+                    minLength={8}
+                    required
+                  />
+                  <button type="button" className={button} onClick={() => setTemporary({ ...temporary, [r.id]: temporaryPassword() })}>
+                    Make one
+                  </button>
+                  <button type="submit" disabled={busy} className={`${button} border-accent text-accent`}>
+                    Set new password
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                className={`${button} hover:border-rust hover:text-rust`}
+                onClick={() =>
+                  void run(async () => {
+                    await api.admin.dismissPasswordRequest(r.id);
+                    return `Dismissed the request for ${r.username}.`;
+                  })
+                }
+              >
+                Dismiss
+              </button>
+            </form>
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
@@ -473,12 +606,15 @@ function AccountActions({
           reset();
         }}
       >
-        <p className="label text-muted">
-          Reset password{user.must_change_password && <span className="text-warn"> · temporary password not yet changed</span>}
+        <p className="text-base font-medium text-ink">
+          Set a new password
+          {user.password_requested_at && <span className="label ml-2 text-warn">asked {when(user.password_requested_at)}</span>}
+          {user.must_change_password && <span className="label ml-2 text-warn">temporary password not yet changed</span>}
         </p>
+        <p className="text-sm text-muted">A temporary one: {user.username} must choose their own when they next sign in.</p>
         <div className="flex flex-wrap gap-2">
           <input
-            className={`${field} min-w-0 flex-1`}
+            className={`${field} min-w-0 flex-1 font-mono`}
             type="text"
             value={temporary}
             onChange={(e) => setTemporary(e.target.value)}
@@ -487,8 +623,11 @@ function AccountActions({
             minLength={8}
             required
           />
-          <button type="submit" disabled={busy} className={button}>
-            Set temporary password
+          <button type="button" className={button} onClick={() => setTemporary(temporaryPassword())}>
+            Make one
+          </button>
+          <button type="submit" disabled={busy} className={`${button} border-accent text-accent`}>
+            Set new password
           </button>
         </div>
       </form>

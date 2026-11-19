@@ -586,6 +586,7 @@ async fn accounts_sessions_limits_and_isolation() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let probe = pool.clone();
@@ -839,6 +840,323 @@ async fn accounts_sessions_limits_and_isolation() {
     );
 }
 
+fn quiet_factory() -> Arc<Factory> {
+    Arc::new(Factory {
+        scripts: Mutex::default(),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    })
+}
+
+#[tokio::test]
+async fn sessions_last_a_month_and_slide_while_used() {
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+        alerter: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), quiet_factory()).with_auth(auth, 5),
+    );
+    let (_, headers, _) = call(
+        &app,
+        "POST",
+        "/api/auth/register",
+        None,
+        Some(json!({ "username": "erin", "password": "erins password" })),
+    )
+    .await;
+    let cookie = set_cookies(&headers).remove(0);
+    let max_age: u32 = cookie
+        .split("; ")
+        .find_map(|part| part.strip_prefix("Max-Age="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(max_age >= 30 * 24 * 60 * 60, "{cookie}");
+    let session = cookie.split(';').next().unwrap().to_owned();
+    let lasts = |days: &str| {
+        let pool = pool.clone();
+        let query = format!(
+            "SELECT count(*) FROM sessions WHERE expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{days}')"
+        );
+        async move {
+            sqlx::query_scalar::<_, i64>(&query)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(lasts("+29 days").await, 1);
+
+    // Three weeks on, a visit puts the end a month away again, in the database and the browser.
+    sqlx::query(
+        "UPDATE sessions SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+9 days')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, headers, _) = call(&app, "GET", "/api/me", Some(&session), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let renewed = set_cookies(&headers);
+    assert_eq!(renewed.len(), 1, "{renewed:?}");
+    assert!(renewed[0].starts_with(&format!("{session};")));
+    for attribute in ["Max-Age=2592000", "HttpOnly", "Secure", "SameSite=Lax"] {
+        assert!(renewed[0].contains(attribute), "{attribute}: {renewed:?}");
+    }
+    assert_eq!(lasts("+29 days").await, 1);
+
+    // A month without a visit and it is over.
+    sqlx::query(
+        "UPDATE sessions SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minute')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, headers, _) = call(&app, "GET", "/api/me", Some(&session), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(set_cookies(&headers).is_empty());
+}
+
+async fn forgot(app: &Router, ip: &str, body: Value) -> (StatusCode, String) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/auth/forgot")
+        .header("content-type", "application/json")
+        .header("x-forwarded-for", ip)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_forgotten_password_reaches_the_admin_and_a_reset_answers_it() {
+    let posts = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = posts.clone();
+    let hook = Router::new().route(
+        "/hook",
+        axum::routing::post(move |body: String| {
+            let seen = seen.clone();
+            async move {
+                seen.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&body).unwrap());
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, hook).await.unwrap() });
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+        alerter: Some(Arc::new(crate::alert::Alerter::new(format!(
+            "http://{addr}/hook"
+        )))),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), quiet_factory())
+            .with_auth(auth, 5)
+            .with_admins(vec!["root".into()]),
+    );
+    let (_, root, _) = account(&app, "register", "root", "root password").await;
+    let root = root.unwrap();
+    let (_, vania, me) = account(&app, "register", "vania", "vanias password").await;
+    let vania = vania.unwrap();
+    let vania_id = me["id"].as_str().unwrap().to_owned();
+
+    // An account and no account get the same answer.
+    let asked = forgot(
+        &app,
+        "10.0.0.1",
+        json!({ "username": " Vania ", "note": "call 0888 123 456\n@everyone" }),
+    )
+    .await;
+    let unknown = forgot(&app, "10.0.0.2", json!({ "username": "nobody" })).await;
+    assert_eq!(asked, (StatusCode::NO_CONTENT, String::new()));
+    assert_eq!(unknown, asked);
+
+    let mut waited = 0;
+    while posts.lock().unwrap().len() < 2 && waited < 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        waited += 1;
+    }
+    let posts = posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    let text = |name: &str| {
+        posts
+            .iter()
+            .find(|post| post["content"].as_str().unwrap().contains(name))
+            .unwrap_or_else(|| panic!("no post for {name}: {posts:?}"))
+            .clone()
+    };
+    let known = text("`vania`");
+    assert_eq!(
+        known["content"],
+        format!(
+            "Forgotten password: `vania` (an account).\nNote: call 0888 123 456 @everyone\n\
+             https://dancho.example/admin?user={vania_id}"
+        )
+    );
+    assert_eq!(known["allowed_mentions"], json!({ "parse": [] }));
+    assert_eq!(
+        text("`nobody`")["content"],
+        "Forgotten password: `nobody` (no such account).\nhttps://dancho.example/admin"
+    );
+    assert!(
+        posts
+            .iter()
+            .all(|post| !post.to_string().contains("vanias password"))
+    );
+
+    // Three asks an hour for a name, from anywhere, whether or not it exists.
+    for name in ["vania", "nobody"] {
+        for ip in ["10.0.1.1", "10.0.1.2"] {
+            let (status, _) = forgot(&app, ip, json!({ "username": name })).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{name} from {ip}");
+        }
+        let (status, body) = forgot(&app, "10.0.1.3", json!({ "username": name })).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{name}");
+        assert!(body.contains("rate_limited"));
+    }
+    // And five an hour from one address, whatever the names.
+    for n in 0..5 {
+        let (status, _) = forgot(
+            &app,
+            "10.0.2.1",
+            json!({ "username": format!("someone{n}") }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let (status, _) = forgot(&app, "10.0.2.1", json!({ "username": "someone9" })).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    // The admin sees what is waiting; nobody else does.
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        "/api/admin/password-requests",
+        Some(&vania),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        "/api/admin/password-requests",
+        Some(&root),
+        None,
+    )
+    .await;
+    let waiting: Value = serde_json::from_str(&body).unwrap();
+    let for_vania: Vec<&Value> = waiting
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["username"] == "vania")
+        .collect();
+    assert_eq!(for_vania.len(), 3);
+    assert!(for_vania.iter().all(|r| r["user_id"] == vania_id.as_str()));
+    assert!(
+        for_vania
+            .iter()
+            .any(|r| r["note"] == "call 0888 123 456 @everyone")
+    );
+    let stranger = waiting
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["username"] == "nobody")
+        .unwrap()
+        .clone();
+    assert_eq!(stranger["user_id"], Value::Null);
+    let row = |users: &Value, name: &str| {
+        users
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["username"] == name)
+            .unwrap()
+            .clone()
+    };
+    let (_, _, body) = call(&app, "GET", "/api/admin/users", Some(&root), None).await;
+    let users: Value = serde_json::from_str(&body).unwrap();
+    assert!(row(&users, "vania")["password_requested_at"].is_string());
+
+    // A new password from the admin answers vania's asks, and must be replaced.
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/admin/users/{vania_id}/password"),
+        Some(&root),
+        Some(json!({ "password": "temporary one" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        "/api/admin/password-requests",
+        Some(&root),
+        None,
+    )
+    .await;
+    let waiting: Value = serde_json::from_str(&body).unwrap();
+    let names: Vec<&str> = waiting
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["username"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"vania"), "{names:?}");
+    assert!(names.contains(&"nobody"), "{names:?}");
+    let (_, _, body) = call(&app, "GET", "/api/admin/users", Some(&root), None).await;
+    let users: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(row(&users, "vania")["password_requested_at"], Value::Null);
+    assert_eq!(row(&users, "vania")["must_change_password"], true);
+    let (status, _, _) = call(&app, "GET", "/api/me", Some(&vania), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, me) = account(&app, "login", "vania", "temporary one").await;
+    assert_eq!(
+        (status, me["must_change_password"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+
+    // One that matched no account is dismissed by hand.
+    let id = stranger["id"].as_str().unwrap();
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/admin/password-requests/{id}"),
+        Some(&root),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM password_requests WHERE id = ?")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
 #[tokio::test]
 async fn a_sign_up_code_gates_new_accounts() {
     let factory = Arc::new(Factory {
@@ -855,6 +1173,7 @@ async fn a_sign_up_code_gates_new_accounts() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: Some("letmein".into()),
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool, Tools::new(None), factory).with_auth(auth, 5));
@@ -953,6 +1272,7 @@ async fn traces_feedback_admin_and_deleting_an_account() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
@@ -1197,6 +1517,7 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
@@ -6297,6 +6618,7 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
@@ -7284,6 +7606,7 @@ async fn chats_are_found_by_what_was_said_in_them() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let probe = pool.clone();
@@ -8396,6 +8719,7 @@ async fn a_shared_project_lets_each_role_do_only_its_part() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -10444,6 +10768,7 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let ghosts = db::open_ghosts().await.unwrap();
