@@ -24,6 +24,25 @@ export function plugins(contents: { label: string; prefix: string }): Pick<Optio
   };
 }
 
+const BLOCKS = new Set(["p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th", "pre", "blockquote"]);
+
+// Marks each block with where its Markdown starts and ends, so a selection in
+// the preview can be found in the source.
+export function rehypePositions() {
+  const mark = (node: Root | Element) => {
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      const at = child.position;
+      if (BLOCKS.has(child.tagName) && at?.start.offset !== undefined && at.end.offset !== undefined) {
+        child.properties.dataStart = at.start.offset;
+        child.properties.dataEnd = at.end.offset;
+      }
+      mark(child);
+    }
+  };
+  return (tree: Root) => mark(tree);
+}
+
 function rehypeContents({ label, prefix }: { label: string; prefix: string }) {
   return (tree: Root) => {
     const headings = tree.children.filter((n): n is Element => n.type === "element" && /^h[1-3]$/.test(n.tagName));

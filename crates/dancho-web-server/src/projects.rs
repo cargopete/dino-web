@@ -1638,20 +1638,62 @@ async fn save_answer(
         let (name, sha256) = readable_upload(&engine, &user, &saved.id).await?;
         uploads.push((saved.id, name, sha256));
     }
-    let added = immediate(&engine, async |conn| {
+    let added = add_uploads(&engine, &id, &uploads).await?;
+    Ok((StatusCode::ACCEPTED, Json(added)))
+}
+
+/// Markdown kept as a project source under `title`, such as a document from
+/// the panel beside a chat.
+pub(crate) async fn keep_markdown(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    title: &str,
+    text: &str,
+) -> ApiResult<Vec<ProjectFile>> {
+    allowed(engine, user, project, Role::Editor).await?;
+    let Some(files) = &engine.files else {
+        return Err(unavailable());
+    };
+    if text.trim().is_empty() {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "empty",
+            "there is no text to keep",
+        ));
+    }
+    let saved = files
+        .save(
+            user,
+            "upload",
+            MARKDOWN,
+            text.trim().as_bytes(),
+            Some(title),
+        )
+        .await?;
+    let (name, sha256) = readable_upload(engine, user, &saved.id).await?;
+    add_uploads(engine, project, &[(saved.id, name, sha256)]).await
+}
+
+async fn add_uploads(
+    engine: &Engine,
+    project: &str,
+    uploads: &[(String, String, String)],
+) -> ApiResult<Vec<ProjectFile>> {
+    let added = immediate(engine, async |conn| {
         let mut added = Vec::new();
-        for (file, name, sha256) in &uploads {
-            if file_in(conn, &engine, &id, file).await?.is_none() {
-                let name = free_name(conn, &id, name).await?;
-                insert_file(conn, &id, file, &name, sha256).await?;
+        for (file, name, sha256) in uploads {
+            if file_in(conn, engine, project, file).await?.is_none() {
+                let name = free_name(conn, project, name).await?;
+                insert_file(conn, project, file, &name, sha256).await?;
             }
-            added.extend(file_in(conn, &engine, &id, file).await?);
+            added.extend(file_in(conn, engine, project, file).await?);
         }
         Ok(added)
     })
     .await?;
     crate::ingest::poke();
-    Ok((StatusCode::ACCEPTED, Json(added)))
+    Ok(added)
 }
 
 /// `name`, or `name (2)` and on, so a saved answer never shadows a file.

@@ -268,6 +268,8 @@ struct Draft {
     limits: Limits,
     /// Pages kept with the files made in this chat, which are not read again.
     kept: Vec<String>,
+    /// Documents beside the chat written or changed in this reply.
+    documents: Vec<String>,
     recorder: Recorder,
 }
 
@@ -348,6 +350,8 @@ pub struct Ask {
     pub call: bool,
     /// The Research switch: a long, cited report, with far more looked up.
     pub research: bool,
+    /// The document open beside the chat when this was sent.
+    pub document: Option<String>,
 }
 
 /// Continuing a reply that was cut off at the output limit.
@@ -437,6 +441,12 @@ pub enum Event {
     Memory {
         memory: String,
     },
+    /// A document written or changed beside the chat, to open or read again.
+    Document {
+        id: String,
+        title: String,
+        version: i64,
+    },
     Done(Message),
     Error {
         message: String,
@@ -459,6 +469,7 @@ impl Event {
             Self::File(_) => "file",
             Self::Image { .. } => "image",
             Self::Memory { .. } => "memory",
+            Self::Document { .. } => "document",
             Self::Done(_) => "done",
             Self::Error { .. } => "error",
         }
@@ -1160,6 +1171,7 @@ impl Engine {
             mut recorder,
             project,
             asked: said,
+            documents,
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
@@ -1202,6 +1214,7 @@ impl Engine {
             let mut reply = self
                 .store_reply(&chat.id, (&text, &sources, suggestions), model, drawn, made)
                 .await?;
+            crate::canvas::belong_to(&self.pool, &documents, &reply.id).await?;
             if truncated {
                 db::set_truncated(&self.pool, &reply.id, true).await?;
                 reply.truncated = true;
@@ -1262,6 +1275,7 @@ impl Engine {
             covered: false,
             limits: Limits::REPLY,
             kept: self.kept_pages(&job.chat.id).await,
+            documents: Vec::new(),
             recorder: Recorder::start(&job.model),
         };
         let memory = self.memory(&job.user).await?;
@@ -1497,6 +1511,7 @@ impl Engine {
                 Limits::REPLY
             },
             kept: self.kept_pages(&ask.chat.id).await,
+            documents: Vec::new(),
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -1536,6 +1551,18 @@ impl Engine {
             }
         }
         let mut tools = self.definitions(project.as_ref());
+        // A sensitive chat's documents would hold its stand-ins, which the panel cannot put back.
+        if !self.ghost && !ask.sensitive && !ask.call {
+            let listed = crate::canvas::listed(&self.pool, &ask.user, &ask.chat.id).await?;
+            let open = match &ask.document {
+                Some(id) => crate::canvas::newest(&self.pool, (&ask.user, &ask.chat.id), id)
+                    .await?
+                    .map(|(title, markdown, _)| (id.as_str(), title, markdown)),
+                None => None,
+            };
+            prompt.push_str(&panel_rule(&listed, open.as_ref()));
+            tools.extend(panel_definitions());
+        }
         if ask.research {
             prompt.push_str(RESEARCH_RULE);
             tools.push(plan_definition());
@@ -2123,6 +2150,7 @@ impl Engine {
         let made: Vec<String> = draft.files.iter().map(|f| f.id.clone()).collect();
         let made = made.as_slice();
         let project = draft.project.as_deref();
+        let sources = draft.sources.as_slice();
         let mut covered_early = Vec::with_capacity(calls.len());
         for (call, refused) in calls.iter().zip(&refused) {
             if refused.is_none() && call.name == crate::projects::COVER {
@@ -2165,6 +2193,8 @@ impl Engine {
                 Outcome::Project(self.project_chats_tool(call, project, (user, chat)).await)
             } else if call.name == crate::projects::COVER {
                 Outcome::Tool(tools::Raw::Failed("covered separately".into()))
+            } else if matches!(call.name.as_str(), WRITE_DOCUMENT | EDIT_DOCUMENT) {
+                Outcome::Document(self.panel_tool(call, (user, chat), asked, sources).await)
             } else {
                 self.run_one(call, (user, chat, asked, drawn, made), lang)
                     .await
@@ -2226,6 +2256,9 @@ impl Engine {
                         id: id.clone(),
                         url: url.clone(),
                     }),
+                    Event::Document { id, .. } if !draft.documents.contains(id) => {
+                        draft.documents.push(id.clone());
+                    }
                     _ => {}
                 }
                 tx.send(event).await.ok()?;
@@ -2707,46 +2740,54 @@ impl Engine {
             Ok(found) => tools::Raw::Passages(
                 found
                     .into_iter()
-                    .map(|f| {
-                        let shown = f.label.clone().or_else(|| f.page.map(|n| n.to_string()));
-                        let title = lang.page(&f.name, shown.as_deref());
-                        tools::Passage {
-                            source: Source {
-                                title: if f.ocr {
-                                    format!("{title} (OCR)")
-                                } else {
-                                    title
-                                },
-                                url: self.passage_link(
-                                    project,
-                                    (&f.file_id, &f.media_type, f.origin_url.as_deref()),
-                                    f.page,
-                                    f.number,
-                                ),
-                                snippet: f.text.chars().take(200).collect(),
-                                ..Source::default()
-                            },
-                            // The printed number and the PDF's, so a long answer
-                            // cites the pages the passage gives, not ones it recalls.
-                            text: match (&f.label, f.page) {
-                                // A passage that opens with the end of the page
-                                // before marks its own page where it starts.
-                                (Some(label), Some(page))
-                                    if !f
-                                        .text
-                                        .lines()
-                                        .any(|l| crate::projects::page_marker(l) == Some(page)) =>
-                                {
-                                    format!("[page {page}: p. {label}]\n{}", f.text)
-                                }
-                                _ => f.text,
-                            },
-                            score: f.score,
-                        }
-                    })
+                    .map(|f| self.project_passage(project, lang, f))
                     .collect(),
             ),
             Err(error) => tools::Raw::Failed(format!("the search failed: {error}")),
+        }
+    }
+
+    /// A project search hit as a numbered source and the text the model reads.
+    pub(crate) fn project_passage(
+        &self,
+        project: &str,
+        lang: Lang,
+        f: crate::projects::Found,
+    ) -> tools::Passage {
+        let shown = f.label.clone().or_else(|| f.page.map(|n| n.to_string()));
+        let title = lang.page(&f.name, shown.as_deref());
+        tools::Passage {
+            source: Source {
+                title: if f.ocr {
+                    format!("{title} (OCR)")
+                } else {
+                    title
+                },
+                url: self.passage_link(
+                    project,
+                    (&f.file_id, &f.media_type, f.origin_url.as_deref()),
+                    f.page,
+                    f.number,
+                ),
+                snippet: f.text.chars().take(200).collect(),
+                ..Source::default()
+            },
+            // The printed number and the PDF's, so a long answer
+            // cites the pages the passage gives, not ones it recalls.
+            text: match (&f.label, f.page) {
+                // A passage that opens with the end of the page
+                // before marks its own page where it starts.
+                (Some(label), Some(page))
+                    if !f
+                        .text
+                        .lines()
+                        .any(|l| crate::projects::page_marker(l) == Some(page)) =>
+                {
+                    format!("[page {page}: p. {label}]\n{}", f.text)
+                }
+                _ => f.text,
+            },
+            score: f.score,
         }
     }
 
@@ -3425,6 +3466,39 @@ impl Engine {
         Ok(("The project's note is saved.".into(), lang.remembered()))
     }
 
+    async fn panel_tool(
+        &self,
+        call: &ToolCall,
+        who: (&str, &str),
+        asked: &str,
+        sources: &[Source],
+    ) -> Result<crate::canvas::Written, String> {
+        let text = |key: &str| call.arguments[key].as_str().unwrap_or_default();
+        if call.name == WRITE_DOCUMENT {
+            return crate::canvas::write(
+                &self.pool,
+                who,
+                call.arguments["id"].as_str(),
+                (text("title"), text("markdown")),
+                sources,
+                asked,
+            )
+            .await;
+        }
+        let edits: Vec<(String, String)> = call.arguments["edits"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .map(|e| {
+                        let field = |key: &str| e[key].as_str().unwrap_or_default().to_owned();
+                        (field("find"), field("replace"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        crate::canvas::edit(&self.pool, who, text("id"), &edits, sources, asked).await
+    }
+
     async fn project_chats_tool(
         &self,
         call: &ToolCall,
@@ -4094,7 +4168,12 @@ fn page_key(raw: &str) -> Option<String> {
 fn writes_file(tool: &str) -> bool {
     matches!(
         tool,
-        MAKE_DOCUMENT | ADD_TO_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET | EDIT_SLIDES
+        MAKE_DOCUMENT
+            | ADD_TO_DOCUMENT
+            | MAKE_SLIDES
+            | MAKE_SPREADSHEET
+            | EDIT_SLIDES
+            | WRITE_DOCUMENT
     )
 }
 
@@ -4382,6 +4461,7 @@ enum Outcome {
     Project(Result<(String, String), String>),
     Image(Result<(ImageRef, String), String>),
     Coverage(Result<Coverage, String>),
+    Document(Result<crate::canvas::Written, String>),
 }
 
 fn read_done(result: Result<(String, String), String>, lang: Lang) -> tools::Done {
@@ -4443,7 +4523,29 @@ fn settle(
             },
             None,
         ),
-        Outcome::Diary(Err(message)) | Outcome::Project(Err(message)) => (
+        Outcome::Document(Ok(written)) => (
+            tools::Done {
+                output: dancho_protocol::ToolOutput::success(format!(
+                    "Saved «{}» (id {}), {} characters, as version {}. It is open beside the \
+                     chat; do not repeat it in the reply.",
+                    written.title, written.id, written.chars, written.versions
+                )),
+                summary: if call.name == EDIT_DOCUMENT {
+                    lang.changed_document(&written.title)
+                } else {
+                    lang.wrote_document(&written.title)
+                },
+                new_sources: Vec::new(),
+            },
+            Some(Event::Document {
+                id: written.id,
+                title: written.title,
+                version: written.version,
+            }),
+        ),
+        Outcome::Diary(Err(message))
+        | Outcome::Project(Err(message))
+        | Outcome::Document(Err(message)) => (
             tools::finish(tools::Raw::Failed(message), sources, lang),
             None,
         ),
@@ -4576,6 +4678,98 @@ fn file_done(result: Result<FileRef, String>, lang: Lang) -> (tools::Done, Optio
             None,
         ),
     }
+}
+
+const WRITE_DOCUMENT: &str = "write_document";
+const EDIT_DOCUMENT: &str = "edit_document";
+/// Of the document open beside the chat, how much the model is given: about
+/// 15,000 tokens, past which it edits from what it wrote or asks.
+const MAX_OPEN_DOCUMENT: usize = 60_000;
+
+fn panel_definitions() -> [ToolDefinition; 2] {
+    [
+        ToolDefinition {
+            name: WRITE_DOCUMENT.into(),
+            description: "Write a long piece into a document shown beside the chat, where the \
+                          person reads it, edits it by hand and asks you to rewrite parts: a \
+                          report, essay, article, chapter or plan they ask to have as a document \
+                          or to keep working on. Give the whole text as Markdown with headings, \
+                          cited inline as in a reply. With the id of a document in this chat it \
+                          replaces that document's text as a new version; without, it starts a \
+                          new one. Not for a file to download, which is make_document."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "A document in this chat, to write it again." },
+                    "title": { "type": "string" },
+                    "markdown": { "type": "string", "description": "The whole document." }
+                },
+                "required": ["title", "markdown"]
+            }),
+        },
+        ToolDefinition {
+            name: EDIT_DOCUMENT.into(),
+            description: "Change a document in this chat without writing it again: each edit \
+                          replaces one passage of its current text, copied exactly and found \
+                          once, with new text. Use it for any change to an existing document, \
+                          a word or whole sections; the rest stays as it was."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "edits": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "find": { "type": "string", "description": "Exact text from the document." },
+                                "replace": { "type": "string", "description": "What goes in its place; empty removes it." }
+                            },
+                            "required": ["find", "replace"]
+                        }
+                    }
+                },
+                "required": ["id", "edits"]
+            }),
+        },
+    ]
+}
+
+/// The chat's documents, and the one open beside it in full, so "this" and
+/// "the second section" can be changed by exact passages.
+fn panel_rule(listed: &[(String, String, i64)], open: Option<&(&str, String, String)>) -> String {
+    use std::fmt::Write as _;
+
+    let mut rule = String::from(
+        "\n\nA long piece the person asks to have as a document, or will go on working on, is \
+         written with write_document; the reply then says in a sentence or two what it holds \
+         and does not repeat it. Asked to change a document, change it with edit_document and \
+         say briefly what changed.",
+    );
+    if !listed.is_empty() {
+        rule.push_str(" Documents in this chat:");
+        for (id, title, chars) in listed {
+            let _ = write!(rule, "\n- «{title}» (id {id}, {chars} characters)");
+        }
+    }
+    if let Some((id, title, markdown)) = open {
+        let shown: String = markdown.chars().take(MAX_OPEN_DOCUMENT).collect();
+        let cut = if shown.len() < markdown.len() {
+            "\n[The rest is not shown; change it only by passages you can see.]"
+        } else {
+            ""
+        };
+        let _ = write!(
+            rule,
+            "\n\nThe person has «{title}» (id {id}) open beside the chat as they write: \"this\", \
+             \"the document\" or a section they name means it. Its current text:\n\
+             <document id=\"{id}\">\n{shown}{cut}\n</document>"
+        );
+    }
+    rule
 }
 
 const PLAN_RESEARCH: &str = "plan_research";

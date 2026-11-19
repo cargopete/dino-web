@@ -6,7 +6,7 @@ import { useCallOffered } from "@/lib/speech";
 import { useI18n } from "@/lib/i18n";
 import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
-import { useChats } from "@/lib/useChats";
+import { type DocumentWritten, useChats } from "@/lib/useChats";
 import { api } from "@/lib/api";
 import type { Turn } from "@/lib/thread";
 import type { ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
@@ -31,7 +31,18 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   // Unknown until the panel first loads it; kept fresh by the stream's memory events.
   const [memory, setMemory] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
-  const c = useChats(onUsage, me.usage.limit, setMemory);
+  // Shown only beside the chat it was opened from.
+  const [doc, setDoc] = useState<{ chat: string; doc: ChatDocument } | null>(null);
+  const [docRevision, setDocRevision] = useState(0);
+  // dancho wrote into a document: it opens beside the chat, or the open one shows the change.
+  const written = async (chat: string, w: DocumentWritten) => {
+    if (doc?.chat === chat && doc.doc.id === w.id) return setDocRevision((r) => r + 1);
+    if (c.activeId !== chat) return;
+    try {
+      setDoc({ chat, doc: await api.documents.get(w.id) });
+    } catch {}
+  };
+  const c = useChats(onUsage, me.usage.limit, setMemory, (chat, w) => void written(chat, w));
   const allModels = useModels();
   const names = Object.fromEntries(allModels.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
   const [socraticNext, setSocraticNext] = useState(false);
@@ -39,7 +50,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
     // A new chat has no row to keep the switch on until its first message makes one.
     const fresh = !c.activeId && socraticNext;
     if (fresh) setSocraticNext(false);
-    void c.send(text, { model: models.current?.key, images, files, local, research, socratic: fresh || undefined });
+    void c.send(text, { model: models.current?.key, images, files, local, research, socratic: fresh || undefined, document: openDoc?.id });
   };
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
@@ -51,8 +62,6 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const [call, setCall] = useState<AudioContext | null>(null);
   // A sensitive chat masks what is typed before it leaves the tab; a spoken message could not be.
   const callOffered = useCallOffered(c.mode !== "sensitive");
-  // Shown only beside the chat it was opened from.
-  const [doc, setDoc] = useState<{ chat: string; doc: ChatDocument } | null>(null);
   const openDoc = doc && doc.chat === c.activeId ? doc.doc : null;
   const [source, setSource] = useState<{ chat: string | null; source: Viewed } | null>(null);
   const openSource = source && source.chat === c.activeId ? source.source : null;
@@ -268,7 +277,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           onCall={callOffered ? () => setCall(unlockAudio()) : undefined}
         />
       </main>
-      {openDoc && <DocumentPanel key={openDoc.id} doc={openDoc} onClose={() => setDoc(null)} />}
+      {openDoc && <DocumentPanel key={openDoc.id} doc={openDoc} project={found?.project_id ?? null} revision={docRevision} onClose={() => setDoc(null)} />}
       {openSource && !openDoc && <SourceViewer key={openSource.url} source={openSource} onClose={() => setSource(null)} />}
       {call && (
         <CallView

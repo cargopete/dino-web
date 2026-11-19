@@ -304,7 +304,9 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
             "weather",
             "news",
             "food_diary",
-            "update_memory"
+            "update_memory",
+            "write_document",
+            "edit_document"
         ]
     );
 
@@ -10882,4 +10884,230 @@ async fn quizzes_keep_weak_topics_in_the_project_note_and_cards_export_to_anki()
     );
     let (status, _) = send(&app, "GET", "/api/projects/nope/cards/anki", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn dancho_writes_a_document_and_changes_it_by_passages() {
+    let report = "# Доклад\n\n## Увод\n\nУвод за времето.\n\n## Край\n\nКрай.";
+    let factory = scripted(vec![vec![
+        calling(
+            "w1",
+            "write_document",
+            json!({ "title": "Доклад за времето", "markdown": report }),
+        ),
+        saying("Написах доклада."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let chat = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Напиши доклад като документ" })),
+    )
+    .await;
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .contains(&"edit_document".to_owned())
+    );
+    let events = sse_events(&body);
+    let written = events
+        .iter()
+        .find(|(n, _)| n == "document")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(written["title"], "Доклад за времето");
+    let id = written["id"].as_str().unwrap().to_owned();
+    let reply = events.iter().find(|(n, _)| n == "done").unwrap().1["id"].clone();
+    let (_, body) = send(&app, "GET", &format!("/api/documents/{id}"), None).await;
+    let doc = json(&body);
+    assert_eq!(doc["markdown"], report);
+    assert_eq!(doc["versions"][0]["author"], "dancho");
+    assert_eq!(
+        doc["message_id"], reply,
+        "the document belongs to its reply"
+    );
+
+    factory.scripts.lock().unwrap().push_back(vec![
+        calling(
+            "e1",
+            "edit_document",
+            json!({ "id": id, "edits": [{ "find": "Увод за времето.", "replace": "Кратък увод." }] }),
+        ),
+        calling(
+            "e2",
+            "edit_document",
+            json!({ "id": id, "edits": [{ "find": "липсва", "replace": "x" }] }),
+        ),
+        saying("Съкратих увода."),
+    ]);
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Съкрати увода", "document": id })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains(&format!("<document id=\"{id}\">\n{report}\n</document>")),
+        "the open document goes with the message: {prompt}"
+    );
+    assert!(prompt.contains(&format!("«Доклад за времето» (id {id}")));
+    let events = sse_events(&body);
+    let edited = events.iter().filter(|(n, _)| n == "document").count();
+    assert_eq!(edited, 1, "the failed edit changes nothing");
+    let failed = events
+        .iter()
+        .find(|(n, d)| n == "tool_done" && d["id"] == "e2")
+        .unwrap();
+    assert_eq!(failed.1["ok"], false);
+    let (_, body) = send(&app, "GET", &format!("/api/documents/{id}"), None).await;
+    let doc = json(&body);
+    assert_eq!(
+        doc["markdown"],
+        report.replace("Увод за времето.", "Кратък увод.")
+    );
+    assert_eq!(doc["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["versions"][1]["note"], "Съкрати увода");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_selection_is_cited_from_the_project_and_the_document_kept_in_it() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let factory = scripted(vec![]);
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (project, _) = project_with_file(&app).await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let markdown = "# Наемът\n\nНаемът е 500 лв. на месец.\n\nКрай.";
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/documents"),
+        Some(json!({ "markdown": markdown })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let doc = json(&body);
+    let id = doc["id"].as_str().unwrap().to_owned();
+    let selection = "Наемът е 500 лв. на месец.";
+    let start = markdown[..markdown.find(selection).unwrap()]
+        .chars()
+        .count();
+    let link = format!("http://localhost:3000/api/projects/{project}/files/");
+    // The model answers with the passage it was shown cited as source 1; the
+    // link is read back from what it was asked.
+    factory
+        .scripts
+        .lock()
+        .unwrap()
+        .push_back(vec![saying("Наемът е 500 лв. [1](LINK) на месец.")]);
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/documents/{id}/revise"),
+        Some(
+            json!({ "start": start, "selection": selection, "instruction": "Cite",
+                     "base": doc["version"], "cite": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let TurnInput::User { content } = factory.inputs.lock().unwrap().last().cloned().unwrap()
+    else {
+        panic!("asked as a user turn");
+    };
+    let given = content
+        .lines()
+        .find(|l| l.starts_with("[1] "))
+        .and_then(|l| l.split_whitespace().last())
+        .unwrap()
+        .to_owned();
+    assert!(
+        given.starts_with(&link) || given.contains("/files/"),
+        "{content}"
+    );
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("Passages from the project's files")
+    );
+    let doc = json(&body);
+    assert!(
+        doc["sources"].as_array().unwrap().is_empty(),
+        "a passage the rewrite does not cite is not kept"
+    );
+
+    let current = doc["markdown"].as_str().unwrap().to_owned();
+    let cited = format!("Наемът е 500 лв. на месец [1]({given}).");
+    factory
+        .scripts
+        .lock()
+        .unwrap()
+        .push_back(vec![saying(&cited)]);
+    let picked = "Наемът е 500 лв. [1](LINK) на месец.";
+    let start = current[..current.find(picked).unwrap()].chars().count();
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/documents/{id}/revise"),
+        Some(
+            json!({ "start": start, "selection": picked, "instruction": "Cite",
+                     "base": doc["version"], "cite": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc = json(&body);
+    assert!(doc["markdown"].as_str().unwrap().contains(&cited), "{doc}");
+    assert_eq!(doc["sources"][0]["url"], given.as_str());
+
+    let (status, body) = send(&app, "POST", &format!("/api/documents/{id}/project"), None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let kept = json(&body)[0].clone();
+    assert_eq!(kept["media_type"], "text/markdown");
+    let file = kept["id"].as_str().unwrap();
+    assert_eq!(await_file(&app, &project, file).await["status"], "ready");
+
+    let plain = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{plain}/documents"),
+        Some(json!({ "markdown": "# x\n\ny" })),
+    )
+    .await;
+    let other = json(&body)["id"].as_str().unwrap().to_owned();
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/documents/{other}/project"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a chat outside a project");
 }

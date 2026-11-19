@@ -138,6 +138,20 @@ impl Lang {
         }
     }
 
+    pub fn wrote_document(self, title: &str) -> String {
+        match self {
+            Self::En => format!("wrote «{title}»"),
+            Self::Bg => format!("написа «{title}»"),
+        }
+    }
+
+    pub fn changed_document(self, title: &str) -> String {
+        match self {
+            Self::En => format!("changed «{title}»"),
+            Self::Bg => format!("промени «{title}»"),
+        }
+    }
+
     pub fn remembered(self) -> String {
         match self {
             Self::En => "remembered".into(),
