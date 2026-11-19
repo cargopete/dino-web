@@ -24,7 +24,7 @@ line two
 `;
 
 function partsOf(markdown: string) {
-  const files = unzipSync(docxFromMarkdown(markdown, [{ title: "Example", url: "https://example.com/a", snippet: "" }], "Sources"));
+  const files = unzipSync(docxFromMarkdown(markdown, [{ title: "Example", url: "https://example.com/a", snippet: "" }]));
   return Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, strFromU8(bytes)]));
 }
 
@@ -118,4 +118,14 @@ test("a reply without contents or a marked title page keeps its title as a headi
   assert.doesNotMatch(doc, /w:val="Title"|w:type="page"/);
   const marked = partsOf("# Essay\n\nBy me\n\n---\n\nBody.\n")["word/document.xml"];
   assert.match(marked, /w:val="Title".*By me.*w:type="page".*Body/);
+});
+
+test("a project file's source shows no link and the list keeps together", () => {
+  const own = { title: "bishop-prml.pdf, с. 42", url: "https://api.dancho.online/api/files/f1#page=42", snippet: "" };
+  const files = unzipSync(docxFromMarkdown("# Доклад\n\nТекст [1](https://api.dancho.online/api/files/f1#page=42).", [own, own]));
+  const doc = strFromU8(files["word/document.xml"]);
+  assert.match(doc, /Източници/);
+  assert.doesNotMatch(doc, /api\.dancho\.online/);
+  assert.doesNotMatch(strFromU8(files["word/_rels/document.xml.rels"]), /api\.dancho\.online/);
+  assert.equal(doc.match(/<w:keepNext\/>/g)?.length, 2);
 });

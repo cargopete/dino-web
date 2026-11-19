@@ -1,11 +1,18 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { askedFormat } from "@/lib/asked";
+import { askedFormat, isReport } from "@/lib/asked";
 import { textOf, type Turn } from "@/lib/thread";
 import { TurnView } from "./TurnView";
 
 type Props = { turns: Turn[]; names: Record<string, string>; busy: boolean; ghost: boolean; project?: string | null; restore?: (text: string) => string; onSend: (text: string) => void; onContinue?: () => void; onSplit?: (replyId: string) => void; onBranch?: (replyId: string) => void; onOpenDocument?: (turn: Turn) => void; onResearch?: (plan: string[]) => void };
+
+// The report a reply hands over as a file: its own, or for a short "same, as Word" the latest before it.
+function reportFor(turns: Turn[], i: number): Turn | undefined {
+  if (isReport(textOf(turns[i]))) return turns[i];
+  if (textOf(turns[i]).length > 400) return undefined;
+  return turns.slice(0, i).findLast((t) => t.role === "assistant" && isReport(textOf(t)));
+}
 
 export function Thread({ turns, names, busy, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -26,9 +33,12 @@ export function Thread({ turns, names, busy, ghost, project, restore, onSend, on
       }}
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-8 sm:px-6" aria-live="polite" aria-busy={turns.some((t) => t.streaming)}>
-        {turns.map((t, i) => (
-          <TurnView key={t.key} turn={t} names={names} latest={i === turns.length - 1} ghost={ghost} project={project} restore={restore} onSend={busy ? undefined : onSend} onContinue={busy ? undefined : onContinue} onSplit={busy ? undefined : onSplit} onBranch={busy || ghost ? undefined : onBranch} onOpenDocument={ghost ? undefined : onOpenDocument} onResearch={busy || ghost ? undefined : onResearch} asked={turns[i - 1]?.role === "user" ? askedFormat(textOf(turns[i - 1])) : null} />
-        ))}
+        {turns.map((t, i) => {
+          const asked = turns[i - 1]?.role === "user" ? askedFormat(textOf(turns[i - 1])) : null;
+          return (
+          <TurnView key={t.key} turn={t} names={names} latest={i === turns.length - 1} ghost={ghost} project={project} restore={restore} onSend={busy ? undefined : onSend} onContinue={busy ? undefined : onContinue} onSplit={busy ? undefined : onSplit} onBranch={busy || ghost ? undefined : onBranch} onOpenDocument={ghost ? undefined : onOpenDocument} onResearch={busy || ghost ? undefined : onResearch} asked={asked} report={asked && t.role === "assistant" && !t.streaming ? reportFor(turns, i) : undefined} />
+          );
+        })}
       </div>
     </div>
   );
