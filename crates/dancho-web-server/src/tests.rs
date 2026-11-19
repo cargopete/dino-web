@@ -264,26 +264,26 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         names,
         [
             "user",
+            "title",
             "tool",
             "tool_done",
             "sources",
             "text",
             "text",
-            "title",
             "done"
         ]
     );
+    assert_eq!(events[1].1["title"], "Weather in Sofia today?");
     assert_eq!(
-        events[1].1,
+        events[2].1,
         json!({ "id": "call-1", "name": "web_search",
                                      "input": { "query": "sofia weather" } })
     );
-    assert_eq!(events[2].1["ok"], true);
+    assert_eq!(events[3].1["ok"], true);
     assert_eq!(
-        events[3].1["sources"][0]["url"],
+        events[4].1["sources"][0]["url"],
         "https://weather.example/sofia"
     );
-    assert_eq!(events[6].1["title"], "Weather in Sofia today?");
     let done = &events[7].1;
     assert_eq!(done["role"], "assistant");
     assert_eq!(
@@ -4517,6 +4517,7 @@ async fn admin_usage_adds_up_spend_per_user() {
 /// "slow" pauses between pages. "bad" cannot be read. "retry" fails once, then
 /// reads. "printed" is "big" with the book's own page numbers, twenty behind
 /// the PDF's. "slides" is a deck of two slides.
+#[allow(clippy::too_many_lines)]
 fn project_extractor() -> crate::docs::Extractor {
     let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -4574,6 +4575,16 @@ if grep -q runover "$1"; then
   j=0
   while [ $j -lt 24 ]; do printf 'The logarithm section goes on, line %d.\n' $j; j=$((j+1)); done
   printf 'Equation 3.30 states that the derivative of ln x is 1/x.\n\n[page 2: p. 10]\n'
+  j=0
+  while [ $j -lt 24 ]; do printf 'The proof that follows, line %d.\n' $j; j=$((j+1)); done
+  exit 0
+fi
+if grep -q nextdoor "$1"; then
+  printf '[file pages=2]\n[page 1: p. 55]\n'
+  j=0
+  while [ $j -lt 24 ]; do printf 'The comparison section goes on, line %d.\n' $j; j=$((j+1)); done
+  printf 'The figure shows the partial sums of the harmonic series grow without a bound.\n\n[page 2: p. 56]\n'
+  printf 'The table lists the partial sums of the harmonic series.\n'
   j=0
   while [ $j -lt 24 ]; do printf 'The proof that follows, line %d.\n' $j; j=$((j+1)); done
   exit 0
@@ -5123,6 +5134,113 @@ async fn a_citation_of_text_before_a_page_break_opens_its_own_page() {
     assert_eq!(
         done["sources"][0]["snippet"],
         "Equation 3.30 states that the derivative of ln x is 1/x."
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_citation_stays_on_its_page_when_the_repeat_says_barely_more() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "s1",
+                "search_project",
+                json!({ "query": "harmonic", "file": "nextdoor.pdf", "page": 56 }),
+            ),
+            saying("The partial sums of the harmonic series grow [1]."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Series" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/uploads")
+        .header("content-type", "application/octet-stream")
+        .header("x-filename", "nextdoor.pdf")
+        .body(Body::from(&b"%PDF-1.7 nextdoor"[..]))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let book = serde_json::from_slice::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": book })),
+    )
+    .await;
+    assert_eq!(await_file(&app, &id, &book).await["status"], "ready");
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "What do the harmonic series' partial sums do?" })),
+    )
+    .await;
+    let results = factory.inputs.lock().unwrap()[1].clone();
+    let TurnInput::ToolResults { results, .. } = results else {
+        panic!("{results:?}");
+    };
+    let found = &results[0].output.content;
+    assert!(
+        found.contains(&format!(
+            "/api/files/{book}#page=2\n[page 1: p. 55]\nThe comparison section goes on"
+        )) && found.contains("without a bound.\n[page 2: p. 56]\nThe table lists"),
+        "{found}"
+    );
+
+    // The repeat from page 1 holds one more of the claim's words than page 2's
+    // own sentence: not enough to say the evidence is there.
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let page_two = format!("/api/files/{book}#page=2");
+    assert_eq!(
+        done["content"],
+        format!("The partial sums of the harmonic series grow [1]({page_two}).")
+    );
+    assert_eq!(done["sources"][0]["url"], page_two.as_str());
+    assert_eq!(done["sources"][0]["title"], "nextdoor.pdf, p. 56");
+    assert_eq!(
+        done["sources"][0]["snippet"],
+        "The table lists the partial sums of the harmonic series."
     );
 }
 
@@ -6441,6 +6559,23 @@ async fn a_cross_origin_upload_may_name_its_file() {
         .unwrap()
         .to_owned();
     assert!(allowed.contains("x-filename"), "{allowed}");
+}
+
+#[tokio::test]
+async fn a_range_request_preflight_is_cached() {
+    let app = Router::new()
+        .route("/api/files/f", axum::routing::get(|| async { "" }))
+        .layer(crate::cors("https://dancho.online").unwrap());
+    let request = Request::builder()
+        .method("OPTIONS")
+        .uri("/api/files/f")
+        .header("origin", "https://dancho.online")
+        .header("access-control-request-method", "GET")
+        .header("access-control-request-headers", "range")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.headers()["access-control-max-age"], "7200");
 }
 
 #[tokio::test]
@@ -11018,10 +11153,10 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn project_settings_pick_the_model_and_turn_the_web_off() {
+async fn project_settings_pick_the_model_and_the_web_starts_off() {
     let factory = scripted(vec![
-        vec![saying("На Ultra.")],
-        vec![saying("Без уеб.")],
+        vec![saying("На Ultra, без уеб.")],
+        vec![saying("С уеб.")],
         vec![saying("Само от файловете.")],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
@@ -11067,7 +11202,7 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         saved["starters"],
         json!(["Изпитай ме по глава 1", "Напиши доклад"])
     );
-    assert_eq!(saved["web_search"], true);
+    assert_eq!(saved["web_search"], false);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body)[0]["default_model"], "claude-opus-5.5");
 
@@ -11094,6 +11229,34 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         factory.models.lock().unwrap().last().map(String::as_str),
         Some("claude-opus-5.5")
     );
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(
+        !offered
+            .iter()
+            .any(|t| matches!(t.as_str(), "web_search" | "web_fetch" | "weather" | "news")),
+        "{offered:?}"
+    );
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("Web search and page reads are off in this project."),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("answer from the web or what"), "{prompt}");
+
+    let (status, _, _) = patch(json!({ "web_search": true, "default_model": "" })).await;
+    assert_eq!(status, StatusCode::OK);
+    call(
+        &app,
+        "POST",
+        &messages,
+        None,
+        Some(json!({ "content": "А сега?" })),
+    )
+    .await;
+    assert_eq!(
+        factory.models.lock().unwrap().last().map(String::as_str),
+        Some(crate::models::DEFAULT)
+    );
     assert!(
         factory
             .tools_offered
@@ -11116,35 +11279,7 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         assert!(prompt.contains(rule), "{rule}\n{prompt}");
     }
 
-    let (status, _, _) = patch(json!({ "web_search": false, "default_model": "" })).await;
-    assert_eq!(status, StatusCode::OK);
-    call(
-        &app,
-        "POST",
-        &messages,
-        None,
-        Some(json!({ "content": "А сега?" })),
-    )
-    .await;
-    assert_eq!(
-        factory.models.lock().unwrap().last().map(String::as_str),
-        Some(crate::models::DEFAULT)
-    );
-    let offered = factory.tools_offered.lock().unwrap().clone();
-    assert!(
-        !offered
-            .iter()
-            .any(|t| matches!(t.as_str(), "web_search" | "web_fetch" | "weather" | "news")),
-        "{offered:?}"
-    );
-    let prompt = factory.prompt.lock().unwrap().clone();
-    assert!(
-        prompt.contains("Web search and page reads are off in this project."),
-        "{prompt}"
-    );
-    assert!(!prompt.contains("answer from the web or what"), "{prompt}");
-
-    let (status, _, _) = patch(json!({ "web_search": true, "strict_grounding": true })).await;
+    let (status, _, _) = patch(json!({ "strict_grounding": true })).await;
     assert_eq!(status, StatusCode::OK);
     call(
         &app,
@@ -12697,6 +12832,183 @@ async fn a_kimi_that_begins_in_time_is_never_raced() {
     assert_eq!(trace["model"], "kimi-k3.1-pro");
     assert!(trace.get("race").is_none_or(Value::is_null), "{trace}");
     assert_eq!(*lineup.scripted.models.lock().unwrap(), ["kimi-k3.1-pro"]);
+}
+
+/// A textbook marked as the reader marks a bookmarked PDF: chapters and
+/// sections from the bookmarks, subsections from the type size.
+fn outlined_textbook() -> String {
+    use std::fmt::Write as _;
+    let filler = "Cells divide and grow. ".repeat(4_000);
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "[page 9: p. 1]\n# Chapter 1. Cells\n## 1.1. Membranes*\n{filler}"
+    );
+    let _ = writeln!(text, "[page 10: p. 2]\n{filler}");
+    let _ = writeln!(
+        text,
+        "[page 11: p. 3]\n# Chapter 2. Energy\n## 2.1. Respiration*"
+    );
+    let _ = writeln!(text, "### Glycolysis\nGlucose splits into pyruvate.");
+    let _ = writeln!(text, "[page 12: p. 4]\nTwo ATP are made.");
+    let _ = writeln!(
+        text,
+        "[page 13: p. 5]\n## 2.2. Photosynthesis*\nLight is captured."
+    );
+    let _ = writeln!(
+        text,
+        "[page 14: p. 6]\n### The Calvin Cycle\nCarbon is fixed."
+    );
+    let _ = writeln!(
+        text,
+        "[page 15: p. 7]\n# Chapter 3. Heredity\n## 3.1. Genes*\n{filler}"
+    );
+    text
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_study_guide_to_one_chapter_reads_its_every_subsection_and_finishes_them_all() {
+    let text = outlined_textbook();
+    let factory = scripted(vec![
+        vec![
+            saying(
+                "## Chapter 2. Energy\n## 2.1 Respiration\n### Glycolysis\n## 2.2 Photosynthesis",
+            ),
+            saying("\n### The Calvin Cycle (printed pages 6, PDF page 14)\nCarbon fixation."),
+        ],
+        // One call for the chapter's five headings; it skips the fourth.
+        vec![saying(
+            "@1\nEnergy overview.\n@2\nRespiration note.\n@3\nGlycolysis note.\n@5\nCalvin note.",
+        )],
+        vec![saying("@1\nPhotosynthesis note.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Write a study guide for chapter 2 with key equations" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+    let content = done["content"].as_str().unwrap();
+    assert!(content.contains("The Calvin Cycle"), "{content}");
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let users: Vec<String> = inputs
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::User { content } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    let maps: Vec<&String> = users.iter().filter(|c| c.starts_with("Task: ")).collect();
+    assert_eq!(maps.len(), 2, "{maps:?}");
+    assert!(
+        maps[0].contains("@4 2.2. Photosynthesis* (printed pages 5–6, PDF pages 13–14)"),
+        "{}",
+        maps[0]
+    );
+    assert!(
+        maps[0].contains("@1 Chapter 2. Energy (printed pages 3–6, PDF pages 11–14)"),
+        "{}",
+        maps[0]
+    );
+    assert!(!maps[0].contains("Cells divide"), "only chapter 2 is read");
+    assert!(
+        maps[1].contains("@1 2.2. Photosynthesis*") && !maps[1].contains("@2"),
+        "{}",
+        maps[1]
+    );
+    let covered = users
+        .iter()
+        .find(|c| c.contains("The person's question"))
+        .unwrap();
+    assert!(
+        covered.contains(
+            "\"Учебник.pdf\", chapter 2: 5 of 5 headings, printed pages 3–6, PDF pages 11–14"
+        ),
+        "{covered}"
+    );
+    assert!(
+        covered.contains(
+            "### 2.1. Respiration* (printed pages 3–4, PDF pages 11–12)\nRespiration note."
+        ),
+        "{covered}"
+    );
+    assert!(
+        covered.contains("#### Glycolysis (printed pages 3–4, PDF pages 11–12)\nGlycolysis note."),
+        "{covered}"
+    );
+    assert!(covered.contains("Photosynthesis note."), "{covered}");
+    assert!(
+        covered.contains("a part on every heading above"),
+        "{covered}"
+    );
+    assert!(!covered.contains("1.1. Membranes"), "{covered}");
+    let asked_again = users
+        .iter()
+        .find(|c| c.starts_with("The reply has no part yet"))
+        .expect("the guide was continued for the heading it left out");
+    let listed = asked_again.split("The reply ends with").next().unwrap();
+    assert!(listed.contains("The Calvin Cycle"), "{asked_again}");
+    assert!(!listed.contains("Glycolysis"), "{asked_again}");
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        trace.contains("continued for 1 headings it had no part on"),
+        "{trace}"
+    );
+}
+
+#[tokio::test]
+async fn the_models_own_cover_call_can_be_limited_to_named_sections() {
+    let text = outlined_textbook();
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "c1",
+                "cover_project_file",
+                json!({ "name": "Учебник", "task": "revision notes", "sections": "2.2" }),
+            ),
+            saying("Notes on photosynthesis and the Calvin cycle."),
+        ],
+        vec![saying("@1\nLight.\n@2\nCarbon.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Revision notes on photosynthesis" })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let result = inputs
+        .iter()
+        .find_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => {
+                results.first().map(|r| r.output.content.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        result.contains("section 2.2: 2 of 2 headings, printed pages 5–6, PDF pages 13–14"),
+        "{result}"
+    );
+    assert!(
+        result.contains("### The Calvin Cycle (printed page 6, PDF page 14)\nCarbon."),
+        "{result}"
+    );
+    assert!(!result.contains("Glycolysis"), "{result}");
 }
 
 fn course_zip() -> Vec<u8> {

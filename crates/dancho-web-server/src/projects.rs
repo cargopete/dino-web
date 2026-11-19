@@ -413,7 +413,7 @@ async fn create(
 ) -> ApiResult<(StatusCode, Json<Project>)> {
     let name = clean_name(&body.name)?;
     let id = db::new_id();
-    sqlx::query("INSERT INTO projects (id, user_id, name) VALUES (?, ?, ?)")
+    sqlx::query("INSERT INTO projects (id, user_id, name, web_search) VALUES (?, ?, ?, 0)")
         .bind(&id)
         .bind(&user)
         .bind(&name)

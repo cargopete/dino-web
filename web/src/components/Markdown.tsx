@@ -7,7 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { normaliseMath, plugins, rehypePositions } from "@/lib/markdown";
 import { STUDY_LANGUAGES, type StudyKind } from "@/lib/study";
 import { ResearchPlan } from "./ResearchPlan";
-import { SourceViewerContext } from "./SourceViewer";
+import { SourceViewerContext, preload } from "./SourceViewer";
 import { StudyBlock, StudyContext } from "./Study";
 
 const components: Components = {
@@ -33,8 +33,9 @@ function Link({ href, title, children }: { href?: string; title?: string; childr
     const source = sources.find((s) => s.url === href) ?? { title: title ?? "", url: href, snippet: "" };
     if (view(source)) e.preventDefault();
   };
+  const warm = () => view && href && preload(href);
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" title={title} className={cite ? "cite" : undefined} onClick={open}>
+    <a href={href} target="_blank" rel="noopener noreferrer" title={title} className={cite ? "cite" : undefined} onClick={open} onPointerEnter={warm} onPointerDown={warm} onFocus={warm}>
       {children}
     </a>
   );
