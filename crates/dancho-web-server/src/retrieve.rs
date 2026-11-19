@@ -1499,4 +1499,67 @@ mod tests {
                 .unwrap();
         assert_eq!(vectors, 0);
     }
+
+    /// The real embedder and reranker on a question in one language about a
+    /// passage in the other, and on a paraphrase. Run with `QWEN_API_KEY` set:
+    /// `cargo test live_search -- --ignored`.
+    #[tokio::test]
+    #[ignore = "calls the Qwen embedding and rerank APIs"]
+    async fn live_search_crosses_languages_and_paraphrase() {
+        let key = std::env::var("QWEN_API_KEY").expect("QWEN_API_KEY");
+        let base = std::env::var("DANCHO_WEB_API_BASE")
+            .unwrap_or_else(|_| "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into());
+        let embeddings = Embeddings::qwen(key, &base, DEFAULT_MODEL, DEFAULT_DIMS);
+        let pool = project().await;
+        file(&pool, "en", "history.pdf").await;
+        file(&pool, "bg", "договор.pdf").await;
+        let english = [
+            "The Western Roman Empire collapsed after a long decline, and its disintegration left the former provinces without a central government.",
+            "The empire's trade routes carried grain from Egypt to the capital each year.",
+            "Photosynthesis stores the energy of sunlight in the leaves of the plant.",
+            "The quadratic formula solves any equation of degree two.",
+            "Mitochondria release energy from glucose during cellular respiration.",
+            "The printing press spread books and literacy across Europe after 1450.",
+        ];
+        for (page, text) in (1..).zip(english) {
+            passage(&pool, "en", text, page).await;
+        }
+        let bulgarian = [
+            "Наемателят плаща депозит от 1000 евро, който се връща при напускане на жилището.",
+            "Договорът се сключва за срок от една година и може да бъде продължен.",
+            "Наемът се заплаща до пето число на всеки месец по банков път.",
+            "Наемодателят поема ремонта на покрива и на водопроводната инсталация.",
+        ];
+        for (page, text) in (1..).zip(bulgarian) {
+            passage(&pool, "bg", text, page).await;
+        }
+        index_file(&pool, &embeddings, "p", "en").await.unwrap();
+        index_file(&pool, &embeddings, "p", "bg").await.unwrap();
+        let ask = |query: &str| Ask {
+            queries: vec![query.into()],
+            file: None,
+            page: None,
+            page_to: None,
+        };
+        for (query, wanted) in [
+            ("Защо се разпадна империята?", "collapsed"),
+            (
+                "Как растенията складират енергия от слънцето?",
+                "Photosynthesis",
+            ),
+            (
+                "How much is the security deposit and is it refunded?",
+                "депозит",
+            ),
+            ("Who fixes a leaking roof?", "покрива"),
+            ("Why did Rome fall apart?", "collapsed"),
+        ] {
+            let found = texts_of_hits(&pool, Some(&embeddings), &ask(query)).await;
+            let place = found.iter().position(|text| text.contains(wanted));
+            assert!(
+                place.is_some_and(|place| place < 3),
+                "{query}: {place:?} in {found:?}"
+            );
+        }
+    }
 }
