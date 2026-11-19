@@ -71,6 +71,14 @@ test("maths becomes Word equations, inline and on its own line", () => {
   assert.doesNotMatch(doc, /\\frac|\$\$/);
 });
 
+test("maths with a bar in a table cell is one Word equation in its cell", () => {
+  const doc = partsOf("| Rule | Formula |\n| --- | --- |\n| Product | $$p(Y|X)$$ |\n| Sum | $\\sum_k p(X|k)$ |\n")["word/document.xml"];
+  assert.equal(doc.match(/<w:tc>/g)?.length, 6);
+  assert.equal(doc.match(/<m:oMath>/g)?.length, 2);
+  assert.match(doc, /<w:tc>(?:(?!<\/w:tc>).)*<m:t xml:space="preserve">Y<\/m:t>(?:(?!<\/w:tc>).)*∣(?:(?!<\/w:tc>).)*X<\/m:t>(?:(?!<\/w:tc>).)*<\/w:tc>/);
+  assert.doesNotMatch(doc, /\$|\\vert/);
+});
+
 test("maths KaTeX cannot read is kept as its source", () => {
   const doc = partsOf("$$\\frac{a$$")["word/document.xml"];
   assert.match(doc, /<w:pStyle w:val="Code"\/>.*\\frac\{a/);
