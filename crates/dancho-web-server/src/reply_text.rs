@@ -233,9 +233,64 @@ fn is_cjk(c: char) -> bool {
         | '\u{F900}'..='\u{FAFF}')
 }
 
+/// How a call reply to speech not meant for Dancho begins; the browser keeps it unspoken.
+pub const NOT_FOR_ME: &str = "[not for me]";
+
+/// What a call reply says aloud once its [`NOT_FOR_ME`] mark is taken off,
+/// or `None` when it was meant for the person.
+pub fn not_for_me(text: &str) -> Option<&str> {
+    text.trim_start()
+        .strip_prefix(NOT_FOR_ME)
+        .map(str::trim_start)
+}
+
+/// Phrases of a reply that says it does not know, or hands the checking back.
+const HEDGES: &[&str] = &[
+    "не съм сигур",
+    "не съм проверявал",
+    "не съм го проверявал",
+    "не съм проверил",
+    "не мога да потвърдя",
+    "да потвърдите",
+    "да потвърдиш",
+    "проверете",
+    "уточнете с",
+    "уточни с",
+    "not sure",
+    "haven't checked",
+    "have not checked",
+    "can't confirm",
+    "cannot confirm",
+    "double-check",
+    "confirm with",
+    "check with",
+];
+
+/// Whether a reply hedges in words a search might have spared it.
+pub fn hedges(text: &str) -> bool {
+    let text = text.to_lowercase();
+    HEDGES.iter().any(|hedge| text.contains(hedge))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_not_for_dancho_is_marked_and_a_hedge_is_found() {
+        assert_eq!(
+            not_for_me("  [not for me] Това за мен ли е?"),
+            Some("Това за мен ли е?")
+        );
+        assert_eq!(not_for_me("[not for me]"), Some(""));
+        assert_eq!(not_for_me("Утре е слънчево."), None);
+        assert!(hedges("Звучи познато, но не съм го проверявал."));
+        assert!(hedges(
+            "Не съм сигурна, потвърдете с НОИ или проверете на сайта."
+        ));
+        assert!(hedges("I'm not sure; check with NOI."));
+        assert!(!hedges("Срокът е 30 дни от раждането, според НОИ."));
+    }
 
     fn source(url: &str) -> Source {
         Source {
