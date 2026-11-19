@@ -4213,6 +4213,15 @@ if grep -q chapters "$1"; then
   done
   exit 0
 fi
+if grep -q runover "$1"; then
+  printf '[file pages=2]\n[page 1: p. 9]\n'
+  j=0
+  while [ $j -lt 24 ]; do printf 'The logarithm section goes on, line %d.\n' $j; j=$((j+1)); done
+  printf 'Equation 3.30 states that the derivative of ln x is 1/x.\n\n[page 2: p. 10]\n'
+  j=0
+  while [ $j -lt 24 ]; do printf 'The proof that follows, line %d.\n' $j; j=$((j+1)); done
+  exit 0
+fi
 if grep -q slides "$1"; then
   printf '[file pages=2]\n[slide 1]\nУводен слайд.\n\n[slide 2]\nДепозитът се връща в края на наема.\n'
   exit 0
@@ -4583,10 +4592,11 @@ async fn projects_share_instructions_and_files() {
         })
         .unwrap();
     // The passage opens with the end of page 41, so a sentence cut by the
-    // page break is whole, and is cited at page 42, where its own text starts.
+    // page break is whole, marked as page 41, and is cited at page 42, where
+    // its own text starts.
     assert!(
         found.starts_with(&format!(
-            "[1] big.pdf, p. 42\n/api/files/{}#page=42\nОбщи условия и разпоредби, ред ",
+            "[1] big.pdf, p. 42\n/api/files/{}#page=42\n[page 41]\nОбщи условия и разпоредби, ред ",
             big["id"].as_str().unwrap()
         )) && found.contains("на страница 41.\n[page 42]\nНаемателят плаща депозит от 1000 евро."),
         "{found}"
@@ -4626,6 +4636,111 @@ async fn projects_share_instructions_and_files() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body), json!([]));
+}
+
+#[tokio::test]
+async fn a_citation_of_text_before_a_page_break_opens_its_own_page() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "s1",
+                "search_project",
+                json!({ "query": "equation", "file": "runover.pdf", "page": 10 }),
+            ),
+            saying("Equation 3.30 says the derivative of ln x is 1/x [1]."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Calculus" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/uploads")
+        .header("content-type", "application/octet-stream")
+        .header("x-filename", "runover.pdf")
+        .body(Body::from(&b"%PDF-1.7 runover"[..]))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let book = serde_json::from_slice::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": book })),
+    )
+    .await;
+    assert_eq!(await_file(&app, &id, &book).await["status"], "ready");
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "What does equation 3.30 state?" })),
+    )
+    .await;
+    // Page 2's passage opens with the end of page 1, which holds the equation.
+    let results = factory.inputs.lock().unwrap()[1].clone();
+    let TurnInput::ToolResults { results, .. } = results else {
+        panic!("{results:?}");
+    };
+    let found = &results[0].output.content;
+    assert!(
+        found.contains(&format!(
+            "/api/files/{book}#page=2\n[page 1: p. 9]\nThe logarithm section goes on"
+        )) && found.contains("is 1/x.\n[page 2: p. 10]\nThe proof"),
+        "{found}"
+    );
+
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let page_one = format!("/api/files/{book}#page=1");
+    assert_eq!(
+        done["content"],
+        format!("Equation 3.30 says the derivative of ln x is 1/x [1]({page_one}).")
+    );
+    assert_eq!(done["sources"][0]["url"], page_one.as_str());
+    assert_eq!(done["sources"][0]["title"], "runover.pdf, p. 9");
+    assert_eq!(
+        done["sources"][0]["snippet"],
+        "Equation 3.30 states that the derivative of ln x is 1/x."
+    );
 }
 
 #[tokio::test]
@@ -4737,8 +4852,9 @@ async fn a_project_citation_opens_the_printed_page() {
     // Page 22 is the one the book prints; the PDF has it as page 42.
     let book_url = format!("/api/files/{book}#page=42");
     assert!(
-        results[0].starts_with(&format!("[1] book.pdf, p. 22\n{book_url}\nОбщи условия"))
-            && results[0].contains("на страница 41.\n[page 42: p. 22]\nНаемателят плаща депозит"),
+        results[0].starts_with(&format!(
+            "[1] book.pdf, p. 22\n{book_url}\n[page 41: p. 21]\nОбщи условия"
+        )) && results[0].contains("на страница 41.\n[page 42: p. 22]\nНаемателят плаща депозит"),
         "{}",
         results[0]
     );

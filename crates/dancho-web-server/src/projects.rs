@@ -2323,6 +2323,26 @@ fn cited_at<'a>(files_base: &str, project: &str, url: &'a str) -> Option<(&'a st
     rest.split_once("/text?")
 }
 
+/// The file and page a page citation of a project file links.
+pub fn cited_page<'a>(files_base: &str, project: &str, url: &'a str) -> Option<(&'a str, i64)> {
+    let (file, anchor) = cited_at(files_base, project, url)?;
+    Some((file, anchor.strip_prefix("page=")?.parse().ok()?))
+}
+
+pub async fn file_name(
+    pool: &SqlitePool,
+    project: &str,
+    file: &str,
+) -> anyhow::Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT name FROM project_files WHERE project_id = ? AND file_id = ?")
+            .bind(project)
+            .bind(file)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
 /// The text a citation of a project file points at: its passage, or every
 /// passage of its page. `None` for any other link.
 pub async fn passage_text(
@@ -2334,9 +2354,9 @@ pub async fn passage_text(
     let Some((file, anchor)) = cited_at(files_base, project, url) else {
         return Ok(None);
     };
-    let texts: Vec<String> = if let Some(n) = anchor.strip_prefix("passage=") {
-        sqlx::query_scalar(
-                "SELECT p.text FROM project_passages p JOIN project_files pf \
+    let rows: Vec<(i64, Option<i64>, String)> = if let Some(n) = anchor.strip_prefix("passage=") {
+        sqlx::query_as(
+                "SELECT p.rowid, p.page, p.text FROM project_passages p JOIN project_files pf \
                    ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
                  WHERE p.rowid = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready' AND pf.enabled = 1",
             )
@@ -2346,8 +2366,8 @@ pub async fn passage_text(
             .fetch_all(pool)
             .await?
     } else if let Some(n) = anchor.strip_prefix("page=") {
-        sqlx::query_scalar(
-                "SELECT p.text FROM project_passages p JOIN project_files pf \
+        sqlx::query_as(
+                "SELECT p.rowid, p.page, p.text FROM project_passages p JOIN project_files pf \
                    ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
                  WHERE p.page = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready' AND pf.enabled = 1 \
                  ORDER BY p.rowid",
@@ -2360,11 +2380,25 @@ pub async fn passage_text(
     } else {
         return Ok(None);
     };
-    let text = texts
-        .into_iter()
-        .map(|text| strip_ocr(text).1)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut texts = Vec::with_capacity(rows.len());
+    for (n, page, text) in rows {
+        let before: Option<(Option<i64>, Option<String>, String)> = sqlx::query_as(
+            "SELECT p.page, l.label, p.text FROM project_passages p \
+             LEFT JOIN project_page_labels l ON l.project_id = p.project_id \
+               AND l.file_id = p.file_id AND l.page = p.page \
+             WHERE p.project_id = ? AND p.file_id = ? AND p.rowid < ? ORDER BY p.rowid DESC LIMIT 1",
+        )
+        .bind(project)
+        .bind(file)
+        .bind(n)
+        .fetch_optional(pool)
+        .await?;
+        let before = before
+            .as_ref()
+            .map(|(at, label, text)| (*at, label.as_deref(), text.as_str()));
+        texts.push(mark_repeat(strip_ocr(text).1, page, before));
+    }
+    let text = texts.join("\n");
     Ok((!text.is_empty()).then_some(text))
 }
 
@@ -2439,10 +2473,15 @@ pub async fn file_passages(
     .bind(file)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(n, page, label, text)| (n, page, label, strip_ocr(text).1))
-        .collect())
+    let mut out: Vec<(i64, Option<i64>, Option<String>, String)> = Vec::with_capacity(rows.len());
+    for (n, page, label, text) in rows {
+        let before = out
+            .last()
+            .map(|(_, at, label, text)| (*at, label.as_deref(), text.as_str()));
+        let text = mark_repeat(strip_ocr(text).1, page, before);
+        out.push((n, page, label, text));
+    }
+    Ok(out)
 }
 
 /// Every ready file's text: what a figure said to come from the project must be in.
@@ -2780,6 +2819,51 @@ fn strip_ocr(text: String) -> (bool, String) {
     }
 }
 
+/// A passage cut before repeats were marked, with its repeat marked: lines
+/// ahead of the mark of its own `page` are from the page the passage before it
+/// ended on, `before` as `(its page, its label, its text)`.
+fn mark_repeat(
+    text: String,
+    page: Option<i64>,
+    before: Option<(Option<i64>, Option<&str>, &str)>,
+) -> String {
+    let Some(page) = page else {
+        return text;
+    };
+    let body = if text.starts_with("§ ") {
+        text.find('\n').map_or(text.len(), |i| i + 1)
+    } else {
+        0
+    };
+    let first = text[body..].lines().position(|l| page_mark(l).is_some());
+    let own = first
+        .and_then(|i| text[body..].lines().nth(i))
+        .and_then(page_marker);
+    if first.is_none_or(|i| i == 0) || own != Some(page) {
+        return text;
+    }
+    let Some((at, label, before)) = before else {
+        return text;
+    };
+    let mark = before
+        .lines()
+        .rev()
+        .find(|l| page_mark(l).is_some())
+        .map(str::to_owned)
+        .or_else(|| {
+            at.map(|n| match label {
+                Some(label) => format!("[page {n}: p. {label}]"),
+                None => format!("[page {n}]"),
+            })
+        });
+    match mark {
+        Some(mark) if page_marker(&mark) != Some(page) => {
+            format!("{}{mark}\n{}", &text[..body], &text[body..])
+        }
+        _ => text,
+    }
+}
+
 /// The first lines of `text`, up to about `limit` characters.
 fn head(text: &str, limit: usize) -> String {
     let mut out = String::new();
@@ -2832,7 +2916,8 @@ const PAGE_BREAK_CHARS: usize = PASSAGE_CHARS / 2;
 /// passage starts at a heading, and runs past a page break unless it is
 /// already half full; slides and sheets are never mixed. Each begins with its
 /// section path, `§ Chapter 3 › 3.2 Supply`, which is searched and embedded
-/// with it. The page is where its own text, not the repeat, begins.
+/// with it. The page is where its own text, not the repeat, begins; a repeat
+/// from the page before is marked with that page.
 pub(crate) fn passages(text: &str) -> Vec<(String, Option<i64>)> {
     let mut cut = Cutter::default();
     for line in text.lines() {
@@ -2842,6 +2927,7 @@ pub(crate) fn passages(text: &str) -> Vec<(String, Option<i64>)> {
             }
             cut.page = Some(mark.number);
             cut.ocr = mark.ocr;
+            cut.marks.insert(mark.number, line.trim().to_owned());
             if !cut.lines.is_empty() {
                 cut.lines.push((line.trim().to_owned(), cut.page, true));
             }
@@ -2879,6 +2965,8 @@ struct Cutter {
     lines: Vec<(String, Option<i64>, bool)>,
     path: Vec<(usize, String)>,
     page: Option<i64>,
+    /// Each page's marker as the file has it.
+    marks: HashMap<i64, String>,
     ocr: bool,
     /// Whether the first new line of the passage was on an OCR'd page.
     started_ocr: bool,
@@ -2930,6 +3018,14 @@ impl Cutter {
         if !self.path.is_empty() {
             let path: Vec<&str> = self.path.iter().map(|(_, t)| t.as_str()).collect();
             let _ = writeln!(text, "§ {}", path.join(" › "));
+        }
+        if let Some((line, Some(from), true)) = self.lines.first()
+            && Some(*from) != page
+            && page_mark(line).is_none()
+            && let Some(mark) = self.marks.get(from)
+        {
+            text.push_str(mark);
+            text.push('\n');
         }
         for (line, _, _) in &self.lines {
             text.push_str(line);
@@ -3329,6 +3425,41 @@ mod tests {
         let (_, read) = read_section("book.pdf", &text, "3.1 demand").unwrap();
         assert!(read.contains("and ends on the next page.") && !read.contains("Supply text"));
         assert!(read_section("book.pdf", &text, "9.9").is_err());
+    }
+
+    #[test]
+    fn a_repeat_from_the_page_before_is_marked_with_its_page() {
+        let lines = |what: &str| {
+            (0..40)
+                .map(|i| format!("{what}, line {i}."))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = format!(
+            "[page 1: p. 9]\n{}\nEquation 3.30 is d/dx ln x = 1/x.\n[page 2: p. 10]\n{}",
+            lines("Logarithms"),
+            lines("The proof")
+        );
+        let cut = passages(&text);
+        assert_eq!(cut.len(), 2, "{cut:?}");
+        let (second, page) = &cut[1];
+        assert_eq!(*page, Some(2));
+        assert!(
+            second.starts_with("[page 1: p. 9]\nLogarithms, line "),
+            "{second}"
+        );
+        assert!(second.contains("1/x.\n[page 2: p. 10]\nThe proof, line 0."));
+        let quote = "Equation 3.30 is d/dx ln x = 1/x.";
+        assert_eq!(crate::quotes::page_of(second, Some(2), quote), Some(1));
+
+        // One cut before repeats were marked gets its mark from the passage before.
+        let old = second.strip_prefix("[page 1: p. 9]\n").unwrap().to_owned();
+        let before = Some((Some(1), Some("9"), cut[0].0.as_str()));
+        assert_eq!(mark_repeat(old.clone(), Some(2), before), *second);
+        assert_eq!(mark_repeat(second.clone(), Some(2), before), *second);
+        assert_eq!(mark_repeat(old.clone(), Some(2), None), old);
+        let alone = "Own text.\n[page 3]\nMore.".to_owned();
+        assert_eq!(mark_repeat(alone.clone(), Some(2), before), alone);
     }
 
     #[test]
