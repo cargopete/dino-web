@@ -186,6 +186,7 @@ export type Outgoing = {
   sensitive?: boolean;
   texts?: { name: string; text: string }[];
   call?: boolean;
+  research?: boolean;
 };
 
 // The reply being written in a chat, from its start. Ends at once when none is,
@@ -223,7 +224,7 @@ export async function* continueReply(id: string, lang: Lang, signal: AbortSignal
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files, sensitive, texts, call }: Outgoing,
+  { content, model, images, files, sensitive, texts, call, research }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
@@ -239,6 +240,7 @@ export async function* sendMessage(
       sensitive: sensitive || undefined,
       texts: texts?.length ? texts : undefined,
       call: call || undefined,
+      research: research || undefined,
     }),
     credentials: "include",
     signal,

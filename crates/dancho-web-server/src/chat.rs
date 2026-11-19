@@ -41,15 +41,48 @@ use crate::trace::Ending as TraceEnding;
 use crate::trace::Recorder;
 use crate::trace::ToolTrace;
 
-const MAX_TOOL_ROUNDS: usize = 8;
+/// What one reply may do. A research reply, asked for with the composer's
+/// Research switch, looks up far more and takes minutes, not seconds.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    rounds: usize,
+    searches: usize,
+    fetches: usize,
+    project_searches: usize,
+    project_reads: usize,
+    continuations: usize,
+    time: std::time::Duration,
+}
+
+impl Limits {
+    const REPLY: Self = Self {
+        rounds: 8,
+        searches: 6,
+        fetches: 4,
+        project_searches: 6,
+        project_reads: 8,
+        continuations: 3,
+        time: RESEARCH_BUDGET,
+    };
+    const RESEARCH: Self = Self {
+        rounds: 40,
+        searches: 40,
+        fetches: 30,
+        project_searches: 30,
+        project_reads: 30,
+        continuations: 8,
+        time: std::time::Duration::from_mins(10),
+    };
+}
+
 /// Tool results are hollowed out before the history is saved: the answer that
 /// cited them stays, and a follow-up searches again. Keeping even four pages
 /// made a one-word "thanks" cost 34k input tokens.
 const KEEP_RECENT_RESULTS: usize = 0;
 /// Messages whose photos stay in the history as pixels; older ones keep their ids only.
 const KEEP_RECENT_PHOTOS: usize = 2;
-const MAX_SEARCHES: usize = 6;
-const MAX_FETCHES: usize = 4;
+/// Failed page reads given back to a reply, at most.
+const MAX_RETURNED: usize = 4;
 /// Reads of a link the person gave, and of its further pages, on top of those:
 /// a shop's four-page listing otherwise left none for the products on it.
 const MAX_GIVEN_FETCHES: usize = 4;
@@ -57,15 +90,9 @@ const MAX_GIVEN_FETCHES: usize = 4;
 const MAX_FARES: usize = 2;
 /// Enough to set a few towns side by side.
 const MAX_FORECASTS: usize = 4;
-const MAX_PROJECT_SEARCHES: usize = 6;
-/// About 100,000 characters of a file, enough for an essay on a long one.
-const MAX_PROJECT_READS: usize = 8;
 /// After this long, a reply searches and reads no more and answers with what it
 /// has. Kimi otherwise kept researching for up to three and a half minutes.
 const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
-/// Extra generations after a reply hits its output limit, stitched into the
-/// same answer. Past this the reply is stored as cut off, not as finished.
-const MAX_AUTO_CONTINUATIONS: usize = 3;
 /// How long a model with a backup may leave the question unanswered before the
 /// backup is asked. Moonshot held an overloaded request a minute, five times.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -203,6 +230,7 @@ struct Draft {
     resume: bool,
     /// A whole file was already read section by section in this reply.
     covered: bool,
+    limits: Limits,
     /// Pages kept with the files made in this chat, which are not read again.
     kept: Vec<String>,
     recorder: Recorder,
@@ -224,7 +252,7 @@ impl Draft {
     ) {
         for ((charge, ran), (outcome, _)) in charged.iter().zip(ran).zip(outcomes) {
             let failed = matches!(outcome, Outcome::Tool(tools::Raw::Failed(_)));
-            if !ran || !failed || self.returned >= MAX_FETCHES {
+            if !ran || !failed || self.returned >= MAX_RETURNED {
                 continue;
             }
             match charge {
@@ -283,6 +311,8 @@ pub struct Ask {
     pub sensitive: bool,
     /// Said aloud in a call, and the answer will be spoken.
     pub call: bool,
+    /// The Research switch: a long, cited report, with far more looked up.
+    pub research: bool,
 }
 
 /// Continuing a reply that was cut off at the output limit.
@@ -1139,6 +1169,7 @@ impl Engine {
             model: job.model.clone(),
             resume: true,
             covered: false,
+            limits: Limits::REPLY,
             kept: self.kept_pages(&job.chat.id).await,
             recorder: Recorder::start(&job.model),
         };
@@ -1341,7 +1372,12 @@ impl Engine {
             project_searches: 0,
             project_reads: 0,
             returned: 0,
-            deadline: Instant::now() + self.research_budget,
+            deadline: Instant::now()
+                + if ask.research {
+                    Limits::RESEARCH.time
+                } else {
+                    self.research_budget
+                },
             timed_out: false,
             files_given: !ask.documents.is_empty() || !ask.texts.is_empty(),
             figures_checked: false,
@@ -1350,6 +1386,11 @@ impl Engine {
             model: model.to_owned(),
             resume: false,
             covered: false,
+            limits: if ask.research {
+                Limits::RESEARCH
+            } else {
+                Limits::REPLY
+            },
             kept: self.kept_pages(&ask.chat.id).await,
             recorder: Recorder::start(model),
         };
@@ -1383,7 +1424,11 @@ impl Engine {
                 prompt.push_str(&family_rule(family.trim()));
             }
         }
-        let tools = self.definitions(project.as_ref());
+        let mut tools = self.definitions(project.as_ref());
+        if ask.research {
+            prompt.push_str(RESEARCH_RULE);
+            tools.push(plan_definition());
+        }
         let made = if ask.call {
             self.sessions.create_for_call(model, prompt, tools)
         } else {
@@ -1838,7 +1883,7 @@ impl Engine {
                 if matches!(stop, Some(StopReason::MaxTokens))
                     && !draft.text.trim().is_empty()
                     && !incomplete_tool
-                    && continuations < MAX_AUTO_CONTINUATIONS
+                    && continuations < draft.limits.continuations
                 {
                     continuations += 1;
                     draft.recorder.note(format!(
@@ -1881,11 +1926,12 @@ impl Engine {
                     narration = said;
                 }
             }
-            if round == MAX_TOOL_ROUNDS {
-                return Ending::Failed(format!("stopped after {MAX_TOOL_ROUNDS} rounds of tools"));
+            let rounds = draft.limits.rounds;
+            if round == rounds {
+                return Ending::Failed(format!("stopped after {rounds} rounds of tools"));
             }
             let Some(results) = self
-                .run_tools(&calls, lang, tx, draft, MAX_TOOL_ROUNDS - 1 - round)
+                .run_tools(&calls, lang, tx, draft, rounds - 1 - round)
                 .await
             else {
                 return Ending::Cancelled;
@@ -2297,6 +2343,8 @@ impl Engine {
     ) -> Outcome {
         if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
             Outcome::Image(self.image_tool(call, user, chat, drawn).await)
+        } else if call.name == PLAN_RESEARCH {
+            Outcome::Project(research_plan(call))
         } else if call.name == UPDATE_MEMORY {
             Outcome::Memory(self.memory_tool(call, user, asked).await)
         } else if call.name == crate::diary::FOOD_DIARY {
@@ -3607,8 +3655,8 @@ fn budget_note(call: &ToolCall, draft: &Draft, last_round: bool, out_of_time: bo
     } else if matches!(call.name.as_str(), tools::SEARCH | tools::FETCH) {
         format!(
             "\n\n[Left for this reply: {} searches and {} page reads.]",
-            MAX_SEARCHES.saturating_sub(draft.searches),
-            MAX_FETCHES.saturating_sub(draft.fetches)
+            draft.limits.searches.saturating_sub(draft.searches),
+            draft.limits.fetches.saturating_sub(draft.fetches)
         )
     } else if matches!(
         call.name.as_str(),
@@ -3616,8 +3664,14 @@ fn budget_note(call: &ToolCall, draft: &Draft, last_round: bool, out_of_time: bo
     ) {
         format!(
             "\n\n[Left for this reply: {} project searches and {} file parts to read.]",
-            MAX_PROJECT_SEARCHES.saturating_sub(draft.project_searches),
-            MAX_PROJECT_READS.saturating_sub(draft.project_reads)
+            draft
+                .limits
+                .project_searches
+                .saturating_sub(draft.project_searches),
+            draft
+                .limits
+                .project_reads
+                .saturating_sub(draft.project_reads)
         )
     } else {
         String::new()
@@ -3873,7 +3927,7 @@ fn refusal(
     let over = match call.name.as_str() {
         tools::SEARCH => {
             draft.searches += 1;
-            draft.searches > MAX_SEARCHES
+            draft.searches > draft.limits.searches
         }
         tools::FETCH => {
             let url = call.arguments["url"].as_str().unwrap_or_default();
@@ -3892,7 +3946,7 @@ fn refusal(
             } else {
                 draft.fetches += 1;
                 *charge = Charge::Read;
-                draft.fetches > MAX_FETCHES
+                draft.fetches > draft.limits.fetches
             }
         }
         tools::fares::FLIGHTS | tools::fares::HOTELS => {
@@ -3911,12 +3965,12 @@ fn refusal(
         // Local and quick, so the web's time limit does not apply.
         crate::projects::SEARCH => {
             draft.project_searches += 1;
-            return (draft.project_searches > MAX_PROJECT_SEARCHES)
+            return (draft.project_searches > draft.limits.project_searches)
                 .then_some("no more of these for this reply; answer with what you have");
         }
         crate::projects::READ => {
             draft.project_reads += 1;
-            return (draft.project_reads > MAX_PROJECT_READS).then_some(
+            return (draft.project_reads > draft.limits.project_reads).then_some(
                 "no more parts can be read in this reply. For the rest of the file call \
                  cover_project_file, which reads every section; do not present these parts as the whole",
             );
@@ -4141,6 +4195,79 @@ fn file_done(result: Result<FileRef, String>, lang: Lang) -> (tools::Done, Optio
         ),
     }
 }
+
+const PLAN_RESEARCH: &str = "plan_research";
+const MAX_PLAN_QUESTIONS: usize = 10;
+
+fn plan_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: PLAN_RESEARCH.into(),
+        description: "Set out the research before looking anything up: the sub-questions \
+                      that together answer the request. The person sees them as the plan."
+            .into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "minItems": 2,
+                    "maxItems": MAX_PLAN_QUESTIONS,
+                    "description": "Short sub-questions, in the person's language."
+                }
+            },
+            "required": ["questions"]
+        }),
+    }
+}
+
+/// The plan as the model reads it back, and as the person sees it.
+fn research_plan(call: &ToolCall) -> Result<(String, String), String> {
+    let questions: Vec<&str> = call.arguments["questions"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|q| !q.is_empty())
+                .take(MAX_PLAN_QUESTIONS)
+                .collect()
+        })
+        .unwrap_or_default();
+    if questions.is_empty() {
+        return Err("give the sub-questions as a list of strings".into());
+    }
+    let listed: Vec<String> = questions
+        .iter()
+        .enumerate()
+        .map(|(i, q)| format!("{}. {q}", i + 1))
+        .collect();
+    Ok((
+        format!(
+            "Plan noted:\n{}\nNow look each one up in the project's files and on the web, then \
+             write the report.",
+            listed.join("\n")
+        ),
+        questions.join(" · "),
+    ))
+}
+
+const RESEARCH_RULE: &str = "\n\nThis is a research reply: the person switched on Research, \
+     expects a long, thorough and fully cited report, and will wait several minutes for it. \
+     First call plan_research once with four to eight sub-questions that together answer the \
+     request. Then work through each: where there is a project, search its files \
+     (search_project, read_project_file, or cover_project_file for a whole book), and search \
+     the web and read the best pages, preferring primary, official and recent sources. Read a \
+     page before you rely on it. This reply may search the web up to 40 times, read up to 30 \
+     pages and 30 parts of the project's files, over about ten minutes; make independent \
+     searches together in one step, and stop looking once each sub-question is answered. Then \
+     write the report in the person's language, at least 2,000 words unless the question needs \
+     less: a title, a short summary of the findings first, a section with a heading for each \
+     sub-question, a table where things are compared, and a last section on the limits, saying \
+     what the sources do not cover, where they disagree and what remains uncertain. Cite every \
+     claim inline by its number, the project's passages and web pages alike. Do not make a \
+     Word document: the report is the reply, and one that reaches the length limit is carried \
+     on for you. The numbers above for searches and reads replace the ones given earlier.";
 
 fn read_document_definition() -> ToolDefinition {
     ToolDefinition {

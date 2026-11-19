@@ -326,6 +326,9 @@ struct NewMessage {
     /// Spoken in a call: answered by `models::CALL`, whatever was picked.
     #[serde(default)]
     call: bool,
+    /// The Research switch, in a kept chat only.
+    #[serde(default)]
+    research: bool,
 }
 
 impl NewMessage {
@@ -403,6 +406,7 @@ async fn project_model(engine: &Engine, project: &str) -> anyhow::Result<Option<
         .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer)))
 }
 
+#[allow(clippy::too_many_lines)]
 async fn send_message(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
@@ -502,6 +506,7 @@ async fn send_message(
         texts: body.texts,
         sensitive: body.sensitive,
         call: body.call,
+        research: body.research && !body.call && !engine.ghost,
     };
     let plain = ask.images.is_empty() && ask.documents.is_empty() && ask.texts.is_empty();
     let (ticket, folded) = engine.queue.push(&ask.chat.id, ask.content.clone(), plain);
