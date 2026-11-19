@@ -1364,9 +1364,16 @@ async fn file(
             .map_err(anyhow::Error::from)?;
     }
     // A `download` attribute is ignored across origins, so the server says it.
-    // Documents always download; images only when asked.
-    let document = !file.media_type.starts_with("image/");
-    let disposition = if query.download.is_some() || document {
+    // A PDF opens in the browser, at the page a citation names; other
+    // documents always download, and images only when asked.
+    let pdf = file.media_type == "application/pdf";
+    let shown = file.media_type.starts_with("image/") || pdf;
+    let disposition = if query.download.is_some() || !shown || pdf {
+        let how = if query.download.is_none() && pdf {
+            "inline"
+        } else {
+            "attachment"
+        };
         let name =
             crate::docs::filename(file.prompt.as_deref().unwrap_or("dancho"), &file.media_type);
         let ascii: String = name
@@ -1381,7 +1388,7 @@ async fn file(
             .collect();
         // RFC 6266: a plain fallback, and the real name percent-encoded for browsers that read it.
         format!(
-            "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
+            "{how}; filename=\"{ascii}\"; filename*=UTF-8''{}",
             percent(&name)
         )
     } else {
@@ -1392,6 +1399,7 @@ async fn file(
         .status(status)
         .header(axum::http::header::CONTENT_TYPE, file.media_type)
         .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(axum::http::header::ACCEPT_RANGES, "bytes")
         .header(axum::http::header::CONTENT_LENGTH, slice)
         .header(

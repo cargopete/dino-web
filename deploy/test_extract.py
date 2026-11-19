@@ -104,6 +104,21 @@ def mixed(path):
     scan.close()
 
 
+def numbered(path):
+    """Ten pages of front matter, then a book that prints its own numbers in the footer."""
+    import fitz
+
+    doc = fitz.open()
+    for number in range(1, 31):
+        page = doc.new_page()
+        fonted(page)
+        page.insert_text((72, 80), f"{ENGLISH} A real text layer, long enough not to be a scan, on PDF page {number}.", fontname="dejavu", fontsize=12)
+        if number > 10:
+            page.insert_text((72, 800), f"{number - 10}     Chapter 1 • Rent", fontname="dejavu", fontsize=9)
+    doc.save(path)
+    doc.close()
+
+
 def run_extract(path):
     proc = subprocess.run(
         [sys.executable, str(EXTRACT), str(path), "application/pdf", "ocr"],
@@ -156,7 +171,14 @@ def check():
                 raise SystemExit(f"page {number} lost its sentence")
         # The picture sits on a page that already has a text layer, so it is not a silent gap.
         assert ": no text]" not in book
-    print("extract.py: mixed PDF, OCR accuracy, and 40-page textbook ok")
+
+        numbered_path = tmp / "numbered.pdf"
+        numbered(numbered_path)
+        marks = [line for line in run_extract(numbered_path).splitlines() if line.startswith("[page ")]
+        assert marks[0] == "[page 1]", marks
+        assert marks[10] == "[page 11: p. 1]", marks
+        assert marks[29] == "[page 30: p. 20]", marks
+    print("extract.py: mixed PDF, OCR accuracy, 40-page textbook and printed page numbers ok")
 
 
 def write_fixtures(directory):
