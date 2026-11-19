@@ -33,6 +33,12 @@ pub fn poke() {
     WAKE.notify_waiters();
 }
 
+/// Resolves at the next poke, which follows every file the reader finishes.
+#[cfg(test)]
+pub fn poked() -> tokio::sync::futures::Notified<'static> {
+    WAKE.notified()
+}
+
 /// Starts the reader unless this engine already has one.
 pub fn start(engine: &Engine) {
     if engine.files.is_none() || engine.extractor.is_none() {
