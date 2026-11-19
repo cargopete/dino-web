@@ -3392,7 +3392,10 @@ impl Engine {
         f: crate::projects::Found,
     ) -> tools::Passage {
         let shown = f.label.clone().or_else(|| f.page.map(|n| n.to_string()));
-        let title = lang.page(&f.name, shown.as_deref());
+        let title = match (&shown, &f.section) {
+            (None, Some(section)) => lang.section(&f.name, section),
+            _ => lang.page(&f.name, shown.as_deref()),
+        };
         tools::Passage {
             source: Source {
                 title: if f.ocr {
@@ -6742,16 +6745,16 @@ const HEALTH_RULE: &str = "Health questions get a real answer, the one a friend 
 /// The live test of #299 found the reply's framing sentence printed in the file, and a
 /// "2-page" report three pages long.
 const REPORT_RULE: &str = "A report, essay or study guide written in the reply is the document \
-     itself: it downloads from under the reply as Word and as a PDF made on the server, the \
-     format they asked for offered first. Begin it with its title as a # heading, and write no \
+     itself: asked for as Word or a PDF, it is attached to the reply as that file, and it \
+     downloads from under the reply in either. Begin it with its title as a # heading, and write no \
      sentence before or after it about the report, the file or how to download it. For a title \
      page, put its lines (such as the subject, the name and the date) under the title and end \
      the title page with a line of ---. For a table of contents, write a ## Contents heading in \
      their language (## Съдържание) with a list of the sections: it becomes a real table of \
      contents with page numbers. A length in pages counts the body, not the title page or the \
      contents, at about 500 words a page; stay within a tenth of it. Asked for a report already \
-     in this chat as Word or a PDF, do not write it again: say in one line that it downloads \
-     from under that reply.";
+     in this chat as Word or a PDF, do not write it again: the file is attached to your reply, \
+     so say only that here it is, in one short line (\"Ето го като Word.\").";
 
 const FORMAT_RULE: &str = "Maths is typeset from LaTeX: write $...$ inside a sentence and $$...$$ \
      on lines of its own for an equation set apart; \\(...\\) and \\[...\\] work too. A sum \

@@ -12,3 +12,6 @@ export function askedFormat(text: string): "pdf" | "docx" | null {
   if (pdf < 0) return "docx";
   return pdf <= word ? "pdf" : "docx";
 }
+
+/** A reply written as a document: a # title near its start (#307). */
+export const isReport = (text: string) => /^# \S/m.test(text.trimStart().slice(0, 400));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askedFormat } from "./asked.ts";
+import { askedFormat, isReport } from "./asked.ts";
 
 test("a report asked for as a file offers that file", () => {
   assert.equal(askedFormat("Write a report on eigenvalues, SVD and PCA as a PDF"), "pdf");
@@ -25,4 +25,11 @@ test("a file already sent is not a format asked for", () => {
   assert.equal(askedFormat("Fix the formatting in this Word document"), null);
   assert.equal(askedFormat("What is the longest word in English?"), null);
   assert.equal(askedFormat("a report on x, y and z"), null);
+});
+
+test("a reply is a report when it opens with a # title", () => {
+  assert.ok(isReport("# Фотосинтеза\n\nТекст."));
+  assert.ok(isReport("Ето доклада.\n\n# Фотосинтеза\n\nТекст."));
+  assert.ok(!isReport("## Стъпки\n\n1. Едно"));
+  assert.ok(!isReport("Същият доклад е по-горе."));
 });

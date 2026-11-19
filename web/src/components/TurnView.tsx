@@ -4,6 +4,7 @@ import { textOf, type Turn, withoutSuggestions } from "@/lib/thread";
 import { Feedback } from "./Feedback";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
+import { ReportFile } from "./ReportFile";
 import { SaveAsPdf } from "./SaveAsPdf";
 import { SaveAsMarkdown, SaveAsWord } from "./SaveAsWord";
 import { SaveToProject } from "./SaveToProject";
@@ -32,12 +33,15 @@ type Props = {
   onResearch?: (plan: string[]) => void;
   // The question asked for the answer as this file, which is offered first.
   asked?: "pdf" | "docx" | null;
+  // The report that answer hands over as a file in that format.
+  report?: Turn;
 };
 
-export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked }: Props) {
+export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked, report }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} asked={asked} />;
+  const file = report === turn ? shown : report && restore ? restored(report, restore) : report;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} asked={asked} report={file} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -72,7 +76,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked, report }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const offer = asked && turn.parts.some((p) => p.kind === "text" && p.text.trim()) ? asked : null;
@@ -138,6 +142,9 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
             </button>
           )}
         </div>
+      )}
+      {asked && report && !(asked === "pdf" && (ghost || report.parts.some((p) => p.kind === "image"))) && (
+        <ReportFile report={report} format={asked} />
       )}
       {!turn.streaming && <Pictures sources={turn.sources} text={textOf(turn)} />}
       <Sources sources={turn.sources} />
