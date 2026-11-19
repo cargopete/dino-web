@@ -144,6 +144,8 @@ pub struct Ask {
     pub file: Option<String>,
     pub page: Option<i64>,
     pub page_to: Option<i64>,
+    /// Only passages whose section path names this, such as "4.3" or a chapter title.
+    pub section: Option<String>,
 }
 
 /// One passage after fusion and reranking, best first.
@@ -164,6 +166,7 @@ struct Scope {
     file_id: Option<String>,
     page: Option<i64>,
     page_to: Option<i64>,
+    section: Option<String>,
 }
 
 struct Lists {
@@ -492,6 +495,12 @@ async fn scope(pool: &SqlitePool, project: &str, ask: &Ask) -> anyhow::Result<Sc
         file_id,
         page,
         page_to,
+        section: ask
+            .section
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -557,6 +566,10 @@ async fn lexical_ids(pool: &SqlitePool, scope: &Scope, matching: &str) -> anyhow
            AND (? IS NULL OR project_passages.file_id = ?) \
            AND (? IS NULL OR project_passages.page >= ?) \
            AND (? IS NULL OR project_passages.page <= ?) \
+           AND (? IS NULL OR (instr(project_passages.text, '§ ') BETWEEN 1 AND 7 \
+             AND instr(substr(project_passages.text, instr(project_passages.text, '§ '), \
+               instr(substr(project_passages.text, instr(project_passages.text, '§ ')) || char(10), \
+               char(10))), ?) > 0)) \
          ORDER BY rank LIMIT ?",
     )
     .bind(matching)
@@ -567,6 +580,8 @@ async fn lexical_ids(pool: &SqlitePool, scope: &Scope, matching: &str) -> anyhow
     .bind(scope.page)
     .bind(scope.page_to)
     .bind(scope.page_to)
+    .bind(&scope.section)
+    .bind(&scope.section)
     .bind(LEXICAL_LIMIT)
     .fetch_all(pool)
     .await?;
@@ -593,7 +608,10 @@ async fn vectors(
          WHERE v.project_id = ? AND v.model = ? AND pf.status = 'ready' \
            AND (? IS NULL OR v.file_id = ?) \
            AND (? IS NULL OR p.page >= ?) \
-           AND (? IS NULL OR p.page <= ?)",
+           AND (? IS NULL OR p.page <= ?) \
+           AND (? IS NULL OR (instr(p.text, '§ ') BETWEEN 1 AND 7 \
+             AND instr(substr(p.text, instr(p.text, '§ '), \
+               instr(substr(p.text, instr(p.text, '§ ')) || char(10), char(10))), ?) > 0))",
     )
     .bind(&scope.project)
     .bind(embeddings.model())
@@ -1330,12 +1348,14 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         let scope = Scope {
             project: "p".into(),
             file_id: None,
             page: None,
             page_to: None,
+            section: None,
         };
         for query in [
             "Why did the empire fall?",
@@ -1378,6 +1398,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         let found = texts_of_hits(&pool, Some(&embeddings), &paraphrase).await;
         let collapse = found
@@ -1398,6 +1419,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         let found = texts_of_hits(&pool, None, &both).await;
         assert!(
@@ -1410,6 +1432,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         let found = texts_of_hits(&pool, None, &contract).await;
         assert!(
@@ -1426,6 +1449,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         passage(
             &pool,
@@ -1449,6 +1473,7 @@ mod tests {
             file: Some("notes".into()),
             page: None,
             page_to: None,
+            section: None,
         };
         let found = texts_of_hits(&pool, Some(&embeddings), &wrong_file).await;
         assert!(
@@ -1461,6 +1486,7 @@ mod tests {
             file: Some("history.pdf".into()),
             page: Some(9),
             page_to: Some(11),
+            section: None,
         };
         let found = texts_of_hits(&pool, Some(&embeddings), &wrong_page).await;
         assert!(
@@ -1476,6 +1502,7 @@ mod tests {
                 file: Some("no such file".into()),
                 page: None,
                 page_to: None,
+                section: None,
             },
         )
         .await;

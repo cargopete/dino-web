@@ -3720,6 +3720,21 @@ if grep -q printed "$1"; then
   done
   exit 0
 fi
+if grep -q chapters "$1"; then
+  printf '[file pages=40]\n'
+  i=1
+  while [ $i -le 40 ]; do
+    printf '[page %d]\n' $i
+    if [ $((i % 10)) -eq 1 ]; then printf '# Chapter %d\n' $((i / 10 + 1)); fi
+    if [ $((i % 10)) -eq 4 ]; then printf '## %d.3 Deposits\n' $((i / 10 + 1)); fi
+    if [ $((i % 10)) -eq 5 ]; then printf 'Депозитът в глава %d е %d евро.\n' $((i / 10 + 1)) $(( (i / 10 + 1) * 100 )); fi
+    j=0
+    while [ $j -lt 130 ]; do printf 'Общи условия и разпоредби, ред %d на страница %d.\n' $j $i; j=$((j+1)); done
+    printf '\n'
+    i=$((i+1))
+  done
+  exit 0
+fi
 if grep -q slides "$1"; then
   printf '[file pages=2]\n[slide 1]\nУводен слайд.\n\n[slide 2]\nДепозитът се връща в края на наема.\n'
   exit 0
@@ -4045,11 +4060,13 @@ async fn projects_share_instructions_and_files() {
             _ => None,
         })
         .unwrap();
+    // The passage opens with the end of page 41, so a sentence cut by the
+    // page break is whole, and is cited at page 42, where its own text starts.
     assert!(
         found.starts_with(&format!(
-            "[1] big.pdf, p. 42\n/api/files/{}#page=42\nНаемателят плаща депозит от 1000 евро.",
+            "[1] big.pdf, p. 42\n/api/files/{}#page=42\nОбщи условия и разпоредби, ред ",
             big["id"].as_str().unwrap()
-        )),
+        )) && found.contains("на страница 41.\n[page 42]\nНаемателят плаща депозит от 1000 евро."),
         "{found}"
     );
 
@@ -4197,9 +4214,8 @@ async fn a_project_citation_opens_the_printed_page() {
     // Page 22 is the one the book prints; the PDF has it as page 42.
     let book_url = format!("/api/files/{book}#page=42");
     assert!(
-        results[0].starts_with(&format!(
-            "[1] book.pdf, p. 22\n{book_url}\n[page 42: p. 22]\nНаемателят плаща депозит"
-        )),
+        results[0].starts_with(&format!("[1] book.pdf, p. 22\n{book_url}\nОбщи условия"))
+            && results[0].contains("на страница 41.\n[page 42: p. 22]\nНаемателят плаща депозит"),
         "{}",
         results[0]
     );
@@ -4265,6 +4281,117 @@ async fn a_project_citation_opens_the_printed_page() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_project_file_is_read_by_section_and_outline() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling("o1", "project_outline", json!({ "name": "course.pdf" })),
+            calling(
+                "s1",
+                "search_project",
+                json!({ "query": "депозитът", "section": "3.3" }),
+            ),
+            calling(
+                "r1",
+                "read_project_file",
+                json!({ "name": "course.pdf", "section": "2.3 Deposits" }),
+            ),
+            saying("300 euro [1]."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Курс" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, upload) = upload_named(&app, "course.pdf", b"%PDF-1.7 chapters").await;
+    let file = upload["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(await_file(&app, &id, &file).await["status"], "ready");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какъв е депозитът в 3.3?" })),
+    )
+    .await;
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "project_outline")
+    );
+    let results: Vec<String> = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .collect();
+    let outline = &results[0];
+    assert!(
+        outline.contains("- Chapter 3 (page 21)\n  - 3.3 Deposits (page 24)"),
+        "{outline}"
+    );
+    // Only section 3.3 is searched, though every chapter says the same words.
+    let found = &results[1];
+    assert!(found.contains("Депозитът в глава 3 е 300 евро."), "{found}");
+    assert!(
+        !found.contains("глава 2") && !found.contains("глава 4"),
+        "{found}"
+    );
+    assert!(found.contains("§ Chapter 3 › 3.3 Deposits"), "{found}");
+    let read = &results[2];
+    assert!(
+        read.starts_with("[course.pdf, section 2.3 Deposits.]\n[page 14]\n## 2.3 Deposits"),
+        "{read}"
+    );
+    assert!(read.contains("Депозитът в глава 2 е 200 евро."), "{read}");
+    assert!(!read.contains("# Chapter 3"), "{read}");
 }
 
 async fn post_bytes(
@@ -6951,6 +7078,7 @@ fn ask(query: &str) -> crate::retrieve::Ask {
         file: None,
         page: None,
         page_to: None,
+        section: None,
     }
 }
 
@@ -7467,9 +7595,8 @@ async fn a_follow_up_in_a_project_gets_the_passages_its_last_answer_cited() {
         "{asked}"
     );
     assert!(
-        asked.contains(&format!(
-            "[1] big.pdf, p. 42\n/api/files/{file}#page=42\nНаемателят плаща депозит от 1000 евро."
-        )),
+        asked.contains(&format!("[1] big.pdf, p. 42\n/api/files/{file}#page=42\n"))
+            && asked.contains("[page 42]\nНаемателят плаща депозит от 1000 евро."),
         "{asked}"
     );
     assert!(asked.ends_with("Разкажи повече за точка 1."), "{asked}");
