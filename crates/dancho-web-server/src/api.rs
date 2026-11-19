@@ -5,7 +5,9 @@ use axum::Router;
 use axum::extract::Path;
 use axum::extract::Query;
 use axum::extract::State;
+use axum::http::HeaderValue;
 use axum::http::StatusCode;
+use axum::http::header;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::response::sse;
@@ -13,6 +15,7 @@ use axum::response::sse::KeepAlive;
 use axum::response::sse::Sse;
 use axum::routing::get;
 use axum::routing::post;
+use axum::routing::put;
 use futures_util::Stream;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -41,6 +44,7 @@ pub fn router(engine: Engine) -> Router {
             "/api/chats/{id}",
             get(get_chat).patch(rename_chat).delete(delete_chat),
         )
+        .route("/api/chats/{id}/socratic", put(set_socratic))
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/chats/{id}/continue", post(continue_reply))
         .route("/api/chats/{id}/live", get(follow_reply))
@@ -74,7 +78,25 @@ pub fn router(engine: Engine) -> Router {
         .merge(crate::filing::routes())
         .merge(crate::study::routes())
         .merge(crate::canvas::routes())
+        .layer(axum::middleware::map_response(untransformed))
         .with_state(engine)
+}
+
+/// A compressing proxy, such as Next's own server behind its `/api` rewrite,
+/// gzips an event stream and holds it back until about half a megabyte has
+/// built up: minutes of reasoning. `no-transform` tells it to pass it through.
+async fn untransformed(mut response: Response) -> Response {
+    let stream = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
+    if stream {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-transform"),
+        );
+    }
+    response
 }
 
 #[derive(Debug)]
@@ -253,6 +275,7 @@ async fn get_chat(
         "title": chat.title,
         "updated_at": chat.updated_at,
         "project_id": chat.project_id,
+        "socratic": chat.socratic,
         "messages": messages,
         "answering": engine.is_answering(&chat.id),
         "ghost": engine.ghost,
@@ -281,6 +304,25 @@ async fn rename_chat(
         .await?
         .ok_or_else(ApiError::not_found)?;
     Ok(Json(chat))
+}
+
+#[derive(Deserialize)]
+struct Socratic {
+    on: bool,
+}
+
+async fn set_socratic(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<Socratic>,
+) -> ApiResult<StatusCode> {
+    let engine = place(&engine, &id)?;
+    if db::set_socratic(&engine.pool, &user, &id, body.on).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found())
+    }
 }
 
 async fn delete_chat(
@@ -332,6 +374,9 @@ struct NewMessage {
     /// The document open beside the chat, which "this" may mean.
     #[serde(default)]
     document: Option<String>,
+    /// The Socratic switch, kept with the chat; absent leaves it as it is.
+    #[serde(default)]
+    socratic: Option<bool>,
 }
 
 impl NewMessage {
@@ -461,9 +506,15 @@ async fn send_message(
             "a message is at most {MAX_MESSAGE_CHARS} characters"
         )));
     }
-    let chat = db::get_chat(&engine.pool, &user, &id)
+    let mut chat = db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    if let Some(on) = body.socratic
+        && on != chat.socratic
+    {
+        db::set_socratic(&engine.pool, &user, &id, on).await?;
+        chat.socratic = on;
+    }
     let model = match &chat.project_id {
         Some(project) if body.model.is_none() && !body.call => {
             project_model(&engine, project).await?.unwrap_or(model)
@@ -1449,7 +1500,7 @@ async fn file(
         .map_err(anyhow::Error::from)?)
 }
 
-fn percent(text: &str) -> String {
+pub(crate) fn percent(text: &str) -> String {
     use std::fmt::Write as _;
     text.bytes().fold(String::new(), |mut out, b| {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {

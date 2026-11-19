@@ -31,6 +31,7 @@ use tower::ServiceExt;
 use crate::api;
 use crate::chat::Engine;
 use crate::chat::SessionFactory;
+use crate::chat::SystemPrompt;
 use crate::db;
 use crate::tools::Tools;
 use crate::tools::search::Serper;
@@ -83,6 +84,8 @@ struct Factory {
     restored: Arc<Mutex<Option<SessionState>>>,
     tools_offered: Mutex<Vec<String>>,
     prompt: Mutex<String>,
+    /// How much of the prompt was marked to be cached on its own.
+    stable: Mutex<usize>,
     models: Mutex<Vec<String>>,
     for_calls: AtomicUsize,
 }
@@ -91,7 +94,7 @@ impl SessionFactory for Factory {
     fn create_for_call(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         self.for_calls.fetch_add(1, Ordering::SeqCst);
@@ -101,10 +104,11 @@ impl SessionFactory for Factory {
     fn create(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
-        *self.prompt.lock().unwrap() = system_prompt;
+        *self.stable.lock().unwrap() = system_prompt.stable;
+        *self.prompt.lock().unwrap() = system_prompt.text;
         *self.tools_offered.lock().unwrap() = tools.into_iter().map(|t| t.name).collect();
         let turns: VecDeque<_> = self.scripts.lock().unwrap().pop_front().unwrap().into();
         // An empty script stands for a provider that refuses the account.
@@ -231,6 +235,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -356,6 +361,7 @@ async fn bad_requests_are_refused_before_the_model_runs() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -434,6 +440,7 @@ async fn bulgarian_reaches_the_prompt_the_search_and_the_summaries() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -571,6 +578,7 @@ async fn accounts_sessions_limits_and_isolation() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -839,6 +847,7 @@ async fn a_sign_up_code_gates_new_accounts() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -936,6 +945,7 @@ async fn traces_feedback_admin_and_deleting_an_account() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1170,6 +1180,7 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1510,6 +1521,7 @@ async fn models_photos_and_old_drawings() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1678,6 +1690,7 @@ async fn a_reply_finishes_and_is_saved_after_the_browser_leaves() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1711,6 +1724,29 @@ async fn a_reply_finishes_and_is_saved_after_the_browser_leaves() {
     assert_eq!(status, StatusCode::NO_CONTENT, "nothing left to follow");
     let (status, _, _) = call(&app, "POST", &format!("/api/chats/{chat}/stop"), None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn a_reply_stream_tells_proxies_not_to_compress_it() {
+    let app = api::router(Engine::new(
+        db::open(&temp_db()).await.unwrap(),
+        Tools::new(None),
+        scripted(vec![vec![saying("Hello.")]]),
+    ));
+    let chat = new_chat(&app).await;
+    let (status, headers, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers["content-type"], "text/event-stream");
+    assert_eq!(headers["cache-control"], "no-cache, no-transform");
+    let (_, headers, _) = call(&app, "GET", "/api/health", None, None).await;
+    assert!(headers.get("cache-control").is_none(), "only event streams");
 }
 
 fn refusing(text: &str) -> Vec<ModelEvent> {
@@ -1840,6 +1876,7 @@ async fn sonnet_answers_when_qwen_cannot() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1936,6 +1973,7 @@ async fn sonnet_answers_when_kimi_cannot() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1976,7 +2014,7 @@ impl SessionFactory for Deaf {
     fn create(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -2014,6 +2052,7 @@ async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2077,6 +2116,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2182,6 +2222,7 @@ async fn documents_and_slides() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2522,6 +2563,7 @@ async fn documents_read_back_in_their_own_chat() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2643,6 +2685,7 @@ async fn documents_in() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2754,6 +2797,7 @@ async fn memory_is_kept_edited_and_read() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2848,6 +2892,7 @@ fn scripted(scripts: Vec<Script>) -> Arc<Factory> {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     })
@@ -3475,6 +3520,7 @@ async fn health_names_the_release_and_commit() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -3493,7 +3539,7 @@ impl SessionFactory for Hanging {
     fn create(
         &self,
         model: &str,
-        _: String,
+        _: SystemPrompt,
         _: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         Ok(Box::new(HangingSession(
@@ -3730,7 +3776,7 @@ fn qwen_without_its_key_is_a_configuration_error() {
         moonshot_key: Some("m".into()),
     };
     let error = sessions
-        .create(crate::models::DEFAULT, String::new(), Vec::new())
+        .create(crate::models::DEFAULT, "".into(), Vec::new())
         .err()
         .unwrap();
     assert!(
@@ -3739,7 +3785,7 @@ fn qwen_without_its_key_is_a_configuration_error() {
     );
     assert!(
         sessions
-            .create(crate::models::KIMI, String::new(), Vec::new())
+            .create(crate::models::KIMI, "".into(), Vec::new())
             .is_ok()
     );
 }
@@ -3923,6 +3969,7 @@ async fn projects_share_instructions_and_files() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -4057,6 +4104,23 @@ async fn projects_share_instructions_and_files() {
         prompt.contains("name=\"Договор.pdf\">\nДоговор за наем. Наем: 500 лв.\n</file id=\""),
         "{prompt}"
     );
+    // The files and instructions come first, cached apart from the date and
+    // memory after them.
+    let stable = *factory.stable.lock().unwrap();
+    let (head, rest) = prompt.split_at(stable);
+    assert!(
+        head.starts_with("This chat is in the person's project"),
+        "{head}"
+    );
+    assert!(
+        head.contains("<instructions>") && head.contains("</file id=\""),
+        "{head}"
+    );
+    assert!(!head.contains("Today's date"), "{head}");
+    assert!(
+        rest.contains("Today's date") && rest.contains("What you remember"),
+        "{rest}"
+    );
     assert!(
         !factory
             .tools_offered
@@ -4088,6 +4152,28 @@ async fn projects_share_instructions_and_files() {
     assert_eq!(listed["files"][0]["in_context"], true, "{listed}");
     assert_eq!(listed["in_context"]["files"], 2, "{listed}");
     assert_eq!(listed["searched"]["files"], 1, "{listed}");
+
+    // A pin is read in full, so the book is too long to pin; the contract is not.
+    for (file, pinned) in [
+        (big["id"].as_str().unwrap(), false),
+        (listed["files"][0]["id"].as_str().unwrap(), true),
+    ] {
+        let (status, _, body) = call(
+            &app,
+            "PATCH",
+            &format!("{files_uri}/{file}"),
+            None,
+            Some(json!({ "pinned": true })),
+        )
+        .await;
+        if pinned {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(json(&body)["pinned"], true, "{body}");
+            assert_eq!(json(&body)["in_context"], true, "{body}");
+        } else {
+            assert_eq!(json(&body)["code"], "pin_too_long", "{body}");
+        }
+    }
 
     let (_, _, body) = call(
         &app,
@@ -4246,6 +4332,7 @@ async fn a_project_citation_opens_the_printed_page() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -4398,6 +4485,101 @@ async fn a_project_citation_opens_the_printed_page() {
 }
 
 #[tokio::test]
+async fn pasted_text_is_a_project_source_and_can_be_edited() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("500.")], vec![saying("600.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+        stable: Mutex::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/notes"),
+        None,
+        Some(json!({ "title": "Бележки от срещата", "text": "Наемът е 500 лв." })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let note = json(&body);
+    assert_eq!(note["name"], "Бележки от срещата.md");
+    let file = note["id"].as_str().unwrap().to_owned();
+    assert_eq!(await_file(&app, &id, &file).await["status"], "ready");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let ask = |content: &'static str| {
+        let app = app.clone();
+        let chat = chat.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                &format!("/api/chats/{chat}/messages"),
+                None,
+                Some(json!({ "content": content })),
+            )
+            .await;
+        }
+    };
+    ask("Колко е наемът?").await;
+    assert!(factory.prompt.lock().unwrap().contains("Наемът е 500 лв."));
+
+    let (status, _, body) = call(
+        &app,
+        "PUT",
+        &format!("/api/projects/{id}/notes/{file}"),
+        None,
+        Some(json!({ "text": "Наемът е 600 лв." })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let edited = json(&body)["id"].as_str().unwrap().to_owned();
+    assert_eq!(await_file(&app, &id, &edited).await["status"], "ready");
+    ask("А сега?").await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("Наемът е 600 лв."), "{prompt}");
+    assert!(!prompt.contains("Наемът е 500 лв."), "{prompt}");
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/notes"),
+        None,
+        Some(json!({ "text": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn a_photo_of_a_handout_is_a_project_file() {
     let factory = Arc::new(Factory {
         scripts: Mutex::new(VecDeque::from([vec![saying("900 euro.")]])),
@@ -4405,6 +4587,7 @@ async fn a_photo_of_a_handout_is_a_project_file() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -4491,6 +4674,7 @@ async fn a_project_file_is_read_by_section_and_outline() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -5344,6 +5528,7 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -6070,6 +6255,7 @@ async fn a_long_document_grows_a_part_at_a_time() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -7467,6 +7653,16 @@ async fn a_shared_project_lets_each_role_do_only_its_part() {
         ("POST", format!("{base}/answers"), json!({ "message": "x" })),
         (
             "POST",
+            format!("{base}/notes"),
+            json!({ "title": "Бележка", "text": "Текст." }),
+        ),
+        (
+            "PUT",
+            format!("{base}/notes/{contract}"),
+            json!({ "text": "Текст." }),
+        ),
+        (
+            "POST",
             format!("{base}/members"),
             json!({ "username": "carol", "role": "viewer" }),
         ),
@@ -7613,7 +7809,7 @@ async fn a_shared_project_lets_each_role_do_only_its_part() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    for (method, uri, body) in [&writes[1], &writes[2], &writes[10]] {
+    for (method, uri, body) in [&writes[1], &writes[2], &writes[12]] {
         assert_eq!(
             attempt(bob, method, uri, body).await,
             StatusCode::FORBIDDEN,
@@ -9726,6 +9922,155 @@ async fn a_reply_opens_as_a_document_edited_by_hand_and_by_selection() {
         StatusCode::NOT_FOUND,
         "the document goes with its chat"
     );
+}
+
+#[tokio::test]
+async fn a_socratic_chat_tutors_with_questions_until_switched_off() {
+    let factory = scripted(vec![
+        vec![saying("What do you already know?")],
+        vec![saying("And then?")],
+        vec![saying("It is 4.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+    let id = new_chat(&app).await;
+    let socratic = |factory: &Arc<Factory>| {
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("This chat is in Socratic mode")
+    };
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "What is 2+2?", "socratic": true })),
+    )
+    .await;
+    assert!(socratic(&factory));
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["socratic"],
+        true
+    );
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "I don't know" })),
+    )
+    .await;
+    assert!(socratic(&factory), "the chat keeps the mode");
+    let (status, _) = send(
+        &app,
+        "PUT",
+        &format!("/api/chats/{id}/socratic"),
+        Some(json!({ "on": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Just tell me" })),
+    )
+    .await;
+    assert!(!socratic(&factory));
+    let (status, _) = send(
+        &app,
+        "PUT",
+        "/api/chats/nope/socratic",
+        Some(json!({ "on": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn quizzes_keep_weak_topics_in_the_project_note_and_cards_export_to_anki() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), scripted(vec![])));
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, body) = send(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Учебник: 5" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    send(
+        &app,
+        "PATCH",
+        &format!("/api/projects/{project}"),
+        Some(json!({ "memory": "Изпитът е на 3 юни." })),
+    )
+    .await;
+    let quiz = |weak: Value, strong: Value| json!({ "title": "Глава 5", "score": 1, "total": 2, "weak": weak, "strong": strong, "lang": "bg" });
+    let quizzes = format!("/api/projects/{project}/quizzes");
+    let (status, _) = send(
+        &app,
+        "POST",
+        &quizzes,
+        Some(quiz(json!(["Депозит", "Наем"]), json!([]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let memory = |body: &str| json(body)["memory"].as_str().unwrap().to_owned();
+    let (_, body) = send(&app, "GET", &format!("/api/projects/{project}"), None).await;
+    assert_eq!(
+        memory(&body),
+        "Изпитът е на 3 юни.\n\nСлаби теми от тестовете:\n- Депозит\n- Наем"
+    );
+    send(
+        &app,
+        "POST",
+        &quizzes,
+        Some(quiz(json!([]), json!(["депозит"]))),
+    )
+    .await;
+    let (_, body) = send(&app, "GET", &format!("/api/projects/{project}"), None).await;
+    assert_eq!(
+        memory(&body),
+        "Изпитът е на 3 юни.\n\nСлаби теми от тестовете:\n- Наем",
+        "a topic answered right since leaves the list"
+    );
+
+    let cards = format!("/api/projects/{project}/cards");
+    send(
+        &app,
+        "POST",
+        &cards,
+        Some(json!({ "deck": "Депозит", "cards": [{ "front": "Колко?\tДве", "back": "1000 \"евро\"", "page": 42 }] })),
+    )
+    .await;
+    let request = Request::builder()
+        .uri(format!("{cards}/anki"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let disposition = response.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
+    assert!(disposition.contains("Anki.txt"), "{disposition}");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.starts_with("#separator:tab\n#html:true\n"), "{text}");
+    let row = text.lines().last().unwrap();
+    assert!(
+        row.starts_with(
+            "\"Колко? Две\"\t\"1000 \"\"евро\"\"<br><small>p. 42</small>\"\t\
+             \"Учебник: 5::Депозит\"\t\"dancho\"\t\"dancho-"
+        ),
+        "{row}"
+    );
+    let (status, _) = send(&app, "GET", "/api/projects/nope/cards/anki", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

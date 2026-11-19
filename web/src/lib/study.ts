@@ -11,6 +11,8 @@ export type Question = {
   explain?: string;
   source?: number;
   page?: string;
+  // The idea it tests, shared by questions on the same idea.
+  topic?: string;
 };
 
 export type Quiz = { title: string; questions: Question[] };
@@ -69,7 +71,7 @@ export function parseQuiz(json: string): Quiz | null {
     const q = str(item.q ?? item.question);
     if (!q) continue;
     const options = Array.isArray(item.options) ? item.options.map(str).filter(Boolean) : [];
-    const base = { q, explain: str(item.explain ?? item.explanation) || undefined, source: source(item.source), page: page(item.page) };
+    const base = { q, explain: str(item.explain ?? item.explanation) || undefined, source: source(item.source), page: page(item.page), topic: str(item.topic) || undefined };
     if (options.length >= 2) {
       let answer = typeof item.answer === "number" ? item.answer : NaN;
       if (Number.isNaN(answer)) {
@@ -124,6 +126,23 @@ function pageLink(page: string | undefined, sources: Source[]): string | undefin
   if (files.size !== 1) return undefined;
   const [[file, offsets]] = files;
   return offsets.size === 1 ? `${file}#page=${printed + [...offsets][0]}` : undefined;
+}
+
+const TOPIC_CHARS = 80;
+
+/**
+ * The topics a finished quiz showed to be weak, with a question on them missed,
+ * and those it showed known, with every question on them right. A question with
+ * no topic stands for its own.
+ */
+export function quizTopics(quiz: Quiz, right: boolean[]): { weak: string[]; strong: string[] } {
+  const missed = new Map<string, boolean>();
+  quiz.questions.forEach((q, i) => {
+    const topic = (q.topic || q.q).split(/\s+/).join(" ").slice(0, TOPIC_CHARS);
+    missed.set(topic, (missed.get(topic) ?? false) || !right[i]);
+  });
+  const all = [...missed];
+  return { weak: all.filter(([, m]) => m).map(([t]) => t), strong: all.filter(([, m]) => !m).map(([t]) => t) };
 }
 
 /** How many questions or cards a block still being written holds so far. */

@@ -23,6 +23,15 @@ XLS = "application/vnd.ms-excel"
 ODS = "application/vnd.oasis.opendocument.spreadsheet"
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 IMAGES = ("image/jpeg", "image/png", "image/webp")
+TXT = "text/plain"
+MD = "text/markdown"
+HTML = "text/html"
+EPUB = "application/epub+zip"
+ODT = "application/vnd.oasis.opendocument.text"
+ODP = "application/vnd.oasis.opendocument.presentation"
+RTF = "application/rtf"
+# A text file above this is a dump or a log, not something to read.
+MAX_TEXT_BYTES = 50_000_000
 # The first line of a figure's caption, as textbooks in English and Bulgarian print it.
 CAPTION = re.compile(r"^(figure|fig\.|фигура|фиг\.|графика|диаграма|схема|chart|diagram)\s*\d", re.IGNORECASE)
 # The server keeps far less than this; a huge sheet only needs to stop early.
@@ -845,6 +854,300 @@ def image(path):
     return ""
 
 
+def plain(path):
+    """Text and Markdown as they are, in UTF-8 or Windows-1251."""
+    with open(path, "rb") as f:
+        raw = f.read(MAX_TEXT_BYTES)
+    return decoded(raw).replace("\r\n", "\n").replace("\r", "\n")
+
+
+class Readable:
+    """HTML as Markdown-ish text: headings, paragraphs, list items and tables,
+    without scripts, styles or navigation."""
+
+    SKIP = {"script", "style", "noscript", "template", "svg", "nav", "head", "button", "select"}
+    BLOCKS = {"p", "div", "section", "article", "br", "li", "tr", "blockquote", "pre", "dd", "dt",
+              "figcaption", "caption", "aside", "header", "footer", "main", "table", "ul", "ol"}
+
+    def __init__(self):
+        from html.parser import HTMLParser
+
+        outer = self
+
+        class Parser(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                outer.start(tag, dict(attrs))
+
+            def handle_startendtag(self, tag, attrs):
+                outer.start(tag, dict(attrs))
+                outer.end(tag)
+
+            def handle_endtag(self, tag):
+                outer.end(tag)
+
+            def handle_data(self, data):
+                outer.data(data)
+
+        self.parser = Parser(convert_charrefs=True)
+        self.lines, self.line, self.skip = [], [], 0
+        self.rows, self.row, self.cell = None, None, None
+
+    def feed(self, text):
+        self.parser.feed(text)
+        self.parser.close()
+        self.flush()
+        return "\n".join(self.lines)
+
+    def flush(self, prefix=""):
+        text = " ".join("".join(self.line).split())
+        if text:
+            self.lines.append(prefix + text)
+        self.line = []
+
+    def start(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+            return
+        if self.skip:
+            return
+        if tag == "table":
+            self.flush()
+            self.rows = []
+        elif tag == "tr" and self.rows is not None:
+            self.row = []
+        elif tag in ("td", "th") and self.row is not None:
+            self.cell = []
+        elif tag == "img" and attrs.get("alt", "").strip():
+            self.line.append(f" [image: {' '.join(attrs['alt'].split())}] ")
+        elif tag in self.BLOCKS or (len(tag) == 2 and tag[0] == "h" and tag[1].isdigit()):
+            self.flush()
+
+    def end(self, tag):
+        if tag in self.SKIP:
+            self.skip = max(0, self.skip - 1)
+            return
+        if self.skip:
+            return
+        if tag in ("td", "th") and self.cell is not None and self.row is not None:
+            self.row.append("".join(self.cell))
+            self.cell = None
+        elif tag == "tr" and self.row is not None and self.rows is not None:
+            self.rows.append(self.row)
+            self.row = None
+        elif tag == "table" and self.rows is not None:
+            table = markdown_table(self.rows)
+            if table:
+                self.lines.append(table)
+            self.rows = None
+        elif len(tag) == 2 and tag[0] == "h" and tag[1].isdigit():
+            self.flush("#" * min(int(tag[1]), 6) + " ")
+        elif tag == "li":
+            self.flush("- ")
+        elif tag in self.BLOCKS:
+            self.flush()
+
+    def data(self, data):
+        if self.skip:
+            return
+        if self.cell is not None:
+            self.cell.append(data)
+        else:
+            self.line.append(data)
+
+
+def html(path):
+    return Readable().feed(plain(path))
+
+
+def epub(path):
+    """An e-book's chapters in reading order, each as its own `[chapter N]`."""
+    import posixpath
+    import zipfile
+    from xml.etree import ElementTree
+
+    with zipfile.ZipFile(path) as z:
+        container = ElementTree.fromstring(z.read("META-INF/container.xml"))
+        opf_path = next(e.get("full-path") for e in container.iter() if e.tag.endswith("rootfile"))
+        opf = ElementTree.fromstring(z.read(opf_path))
+        base = posixpath.dirname(opf_path)
+        items = {e.get("id"): e.get("href") for e in opf.iter() if e.tag.endswith("}item")}
+        spine = [items[e.get("idref")] for e in opf.iter() if e.tag.endswith("itemref") and e.get("idref") in items]
+        chapters, size = [], 0
+        for href in spine:
+            name = posixpath.normpath(posixpath.join(base, href.split("#")[0]))
+            try:
+                info = z.getinfo(name)
+            except KeyError:
+                continue
+            if info.file_size > MAX_TEXT_BYTES:
+                continue
+            text = Readable().feed(decoded(z.read(name))).strip()
+            if not text:
+                continue
+            chapters.append(f"[chapter {len(chapters) + 1}]\n{text}")
+            size += len(text)
+            if size > MAX_CHARS:
+                break
+    return "\n\n".join(chapters)
+
+
+DRAW = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
+PRESENTATION = "{urn:oasis:names:tc:opendocument:xmlns:presentation:1.0}"
+
+
+def odf_root(path):
+    import zipfile
+    from xml.etree import ElementTree
+
+    with zipfile.ZipFile(path) as z:
+        if z.getinfo("content.xml").file_size > MAX_ODS_XML:
+            sys.exit("the document is too large to read")
+        return ElementTree.fromstring(z.read("content.xml"))
+
+
+def odf_text(el):
+    """An OpenDocument paragraph's text, spaces and tabs included."""
+    parts = [el.text or ""]
+    for child in el:
+        if child.tag == f"{TEXT}s":
+            parts.append(" " * int(child.get(f"{TEXT}c", 1)))
+        elif child.tag in (f"{TEXT}tab", f"{TEXT}line-break"):
+            parts.append(" ")
+        elif child.tag != f"{TEXT}note":
+            parts.append(odf_text(child))
+        parts.append(child.tail or "")
+    return " ".join("".join(parts).split())
+
+
+def odf_blocks(el, lines):
+    for child in el:
+        if child.tag == f"{TEXT}h":
+            level = int(child.get(f"{TEXT}outline-level", 1))
+            text = odf_text(child)
+            if text:
+                lines.append("#" * min(level, 6) + " " + text)
+        elif child.tag == f"{TEXT}p":
+            text = odf_text(child)
+            if text:
+                lines.append(text)
+            odf_blocks(child, lines)
+        elif child.tag == f"{TEXT}list":
+            for item in child.iter(f"{TEXT}list-item"):
+                text = " ".join(odf_text(p) for p in item.findall(f"{TEXT}p"))
+                if text:
+                    lines.append(f"- {text}")
+        elif child.tag == f"{TABLE}table":
+            rows = [
+                [" ".join(odf_text(p) for p in c.iter(f"{TEXT}p")) for c in row.iter(f"{TABLE}table-cell")]
+                for row in child.iter(f"{TABLE}table-row")
+            ]
+            table = markdown_table(rows)
+            if table:
+                lines.append(table)
+        elif child.tag in (f"{TEXT}section", f"{OFFICE}text", f"{DRAW}frame", f"{DRAW}text-box"):
+            odf_blocks(child, lines)
+
+
+def odt(path):
+    lines = []
+    for body in odf_root(path).iter(f"{OFFICE}text"):
+        odf_blocks(body, lines)
+    return "\n".join(lines)
+
+
+def odp(path, ocr=False):
+    root = odf_root(path)
+    pages = list(root.iter(f"{DRAW}page"))
+    if ocr:
+        sys.stdout.write(f"[file pages={len(pages)}]\n")
+    slides = []
+    for number, page in enumerate(pages, start=1):
+        lines = []
+        for frame in page.iter(f"{DRAW}frame"):
+            if frame.get(f"{PRESENTATION}class") == "title":
+                text = " ".join(odf_text(p) for p in frame.iter(f"{TEXT}p"))
+                if text:
+                    lines.append(f"## {text}")
+                continue
+            odf_blocks(frame, lines)
+        notes = [odf_text(p) for n in page.iter(f"{PRESENTATION}notes") for p in n.iter(f"{TEXT}p")]
+        notes = " ".join(n for n in notes if n)
+        if notes:
+            lines.append(f"Notes: {notes}")
+        text = "\n".join(lines)
+        if ocr:
+            emit("slide", number, "text" if text else "empty", text)
+        else:
+            slides.append(f"[slide {number}]" + (f"\n{text}" if text else ""))
+    return "" if ocr else "\n\n".join(slides)
+
+
+RTF_SKIP = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "header", "footer", "headerl",
+            "headerr", "footerl", "footerr", "object", "themedata", "datastore", "xmlnstbl",
+            "listtable", "listoverridetable", "rsidtbl", "generator", "latentstyles"}
+
+
+def rtf(path):
+    """Plain text out of RTF, with its code page, so Bulgarian survives."""
+    with open(path, "rb") as f:
+        raw = f.read(MAX_TEXT_BYTES).decode("latin-1")
+    page = re.search(r"\\ansicpg(\d+)", raw)
+    encoding = f"cp{page.group(1)}" if page else "cp1252"
+    out, pending = [], bytearray()
+    stack, skip, uc, drop = [], False, 1, 0
+
+    def spill():
+        if pending:
+            out.append(pending.decode(encoding, errors="replace"))
+            pending.clear()
+
+    token = re.compile(r"\\([a-z]{1,32})(-?\d{1,10})? ?|\\'([0-9a-f]{2})|\\([^a-z])|([{}])|[\r\n]+|([^\\{}\r\n]+)", re.I)
+    for m in token.finditer(raw):
+        word, arg, hexed, symbol, brace, text = m.groups()
+        if brace == "{":
+            stack.append((skip, uc))
+        elif brace == "}":
+            spill()
+            skip, uc = stack.pop() if stack else (False, 1)
+        elif skip:
+            continue
+        elif symbol:
+            spill()
+            if symbol == "*":
+                skip = True
+            elif symbol in "~":
+                out.append(" ")
+            elif symbol in "\\{}":
+                out.append(symbol)
+        elif hexed:
+            if drop:
+                drop -= 1
+            else:
+                pending.append(int(hexed, 16))
+        elif word:
+            spill()
+            if word in RTF_SKIP:
+                skip = True
+            elif word in ("par", "line", "row", "sect", "page"):
+                out.append("\n")
+            elif word in ("tab", "cell"):
+                out.append(" ")
+            elif word == "uc":
+                uc = int(arg or 1)
+            elif word == "u" and arg:
+                out.append(chr(int(arg) % 65536))
+                drop = uc
+        elif text:
+            spill()
+            if drop:
+                skipped = min(drop, len(text))
+                text, drop = text[skipped:], drop - skipped
+            out.append(text)
+    spill()
+    lines = [" ".join(line.split()) for line in "".join(out).split("\n")]
+    return "\n".join(line for line in lines if line)
+
+
 def main():
     path, media_type = sys.argv[1], sys.argv[2]
     # `ocr` is the project ingest. A file sent in a chat is read without it,
@@ -866,6 +1169,19 @@ def main():
         text = xls(path)
     elif media_type == ODS:
         text = ods(path)
+    elif media_type in (TXT, MD):
+        text = plain(path)
+    elif media_type == HTML:
+        text = html(path)
+    elif media_type == EPUB:
+        text = epub(path)
+    elif media_type == ODT:
+        text = odt(path)
+    elif media_type == ODP:
+        text = odp(path, ocr=ocr)
+    elif media_type == RTF:
+        text = rtf(path)
+
     else:
         sys.exit(f"cannot read {media_type}")
     sys.stdout.write(text)

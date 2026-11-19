@@ -46,6 +46,7 @@ function fileSummary(file: ProjectFile, t: Strings): string {
   if (file.empty_pages > 0) bits.push(t.fileEmpty(file.empty_pages));
   if (file.status === "ready") bits.push(t.fileChars(file.chars));
   if (file.origin_url) bits.push(t.fileFrom(hostOf(file.origin_url)));
+  if (file.pinned && file.enabled) bits.push(t.filePinned);
   if (file.status === "ready" && file.in_context !== undefined) bits.push(file.in_context ? t.fileInContext : t.fileSearched);
   return bits.join(" · ");
 }
@@ -80,6 +81,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [draft, setDraft] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [pasting, setPasting] = useState<{ title: string; text: string } | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -207,6 +209,17 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       }
     });
     await Promise.all(workers);
+  };
+
+  const addNote = async () => {
+    if (!pasting?.text.trim()) return;
+    try {
+      await api.projects.addNote(id, pasting.title, pasting.text);
+      setPasting(null);
+      update(await api.projects.get(id));
+    } catch (e) {
+      setProblem(reason(e));
+    }
   };
 
   const retry = async (file: string) => {
@@ -460,10 +473,15 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               {t.projectFiles}
             </h2>
             {editor && (
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => setPasting((p) => (p ? null : { title: "", text: "" }))} className={button}>
+                {t.pasteText}
+              </button>
               <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
                 <IconPlus width={14} height={14} />
                 {t.addFiles}
               </button>
+            </div>
             )}
             <input
               ref={picker}
@@ -491,6 +509,29 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               }}
             />
           </div>
+          {pasting && (
+            <div className="mt-3 flex flex-col gap-2">
+              <input
+                value={pasting.title}
+                maxLength={80}
+                placeholder={t.noteTitle}
+                aria-label={t.noteTitle}
+                onChange={(e) => setPasting({ ...pasting, title: e.target.value })}
+                className="w-full rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+              />
+              <textarea
+                value={pasting.text}
+                rows={6}
+                placeholder={t.noteText}
+                aria-label={t.noteText}
+                onChange={(e) => setPasting({ ...pasting, text: e.target.value })}
+                className="min-h-32 w-full resize-y rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm leading-relaxed text-ink outline-none placeholder:text-faint focus:border-accent"
+              />
+              <button type="button" disabled={!pasting.text.trim()} onClick={() => void addNote()} className={`${button} self-end`}>
+                {t.addNote}
+              </button>
+            </div>
+          )}
           <p className="mt-1 text-sm text-muted">
             {t.projectFilesLead} {t.projectUsage(project.used.files, project.limits.files, project.used.chars, project.limits.chars)}
             {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole"
@@ -633,6 +674,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                           editor={editor}
                           onNote={(description) => void changeFile(() => api.projects.changeFile(id, f.id, { description }))}
                           onSwitch={() => void changeFile(() => api.projects.changeFile(id, f.id, { enabled: !f.enabled }))}
+                          onPin={() => void changeFile(() => api.projects.changeFile(id, f.id, { pinned: !f.pinned }))}
                           onPreview={() => setPreviewing(f.id)}
                           onReplace={() => {
                             replacing.current = f.id;
@@ -752,13 +794,14 @@ type DetailsProps = {
   editor: boolean;
   onNote: (description: string) => void;
   onSwitch: () => void;
+  onPin: () => void;
   onPreview: () => void;
   onReplace: () => void;
   onRestore: (version: string) => void;
   onRefresh: () => void;
 };
 
-function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onRestore, onRefresh }: DetailsProps) {
+function FileDetails({ file, editor, onNote, onSwitch, onPin, onPreview, onReplace, onRestore, onRefresh }: DetailsProps) {
   const { t } = useI18n();
   const link = "label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent disabled:text-faint disabled:no-underline";
   return (
@@ -781,6 +824,7 @@ function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onR
         file.description && <p className="text-sm text-muted">{file.description}</p>
       )}
       {!file.enabled && <p className="text-xs text-muted">{t.fileOffLead}</p>}
+      {file.enabled && file.pinned && <p className="text-xs text-muted">{t.filePinLead}</p>}
       <div className="flex flex-wrap gap-x-4 gap-y-1.5">
         <button type="button" onClick={onPreview} disabled={file.status !== "ready"} className={link}>
           {t.filePreview}
@@ -790,6 +834,11 @@ function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onR
             <button type="button" onClick={onSwitch} className={link}>
               {file.enabled ? t.fileSwitchOff : t.fileSwitchOn}
             </button>
+            {file.enabled && file.status === "ready" && (
+              <button type="button" onClick={onPin} className={link}>
+                {file.pinned ? t.fileUnpin : t.filePin}
+              </button>
+            )}
             {file.origin_url ? (
               <button type="button" onClick={onRefresh} className={link}>
                 {t.fileRefresh}

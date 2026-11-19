@@ -56,6 +56,13 @@ const TONE: Record<FileKind, string> = {
   XLS: "bg-wash-green text-ok",
   ODS: "bg-wash-green text-ok",
   CSV: "bg-wash-green text-ok",
+  ODT: "bg-wash-blue text-accent",
+  ODP: "bg-wash-rust text-rust",
+  EPUB: "bg-wash-blue text-accent",
+  RTF: "bg-wash-blue text-accent",
+  TXT: "bg-inset text-muted",
+  MD: "bg-inset text-muted",
+  HTML: "bg-inset text-muted",
 };
 
 // Any other kind, such as a file a sensitive chat read in the browser, is neutral.
@@ -113,7 +120,7 @@ export function FileCard({ file }: { file: FileRef }) {
       <Badge kind={kind} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm text-ink">{file.name}</span>
-        <span className="label text-faint">{kind === "PPTX" ? t.presentation : kind === "PDF" ? t.pdfDocument : ["XLSX", "XLS", "ODS", "CSV"].includes(kind) ? t.spreadsheet : t.wordDocument}</span>
+        <span className="label text-faint">{kind === "PPTX" || kind === "ODP" ? t.presentation : kind === "PDF" ? t.pdfDocument : ["XLSX", "XLS", "ODS", "CSV"].includes(kind) ? t.spreadsheet : t.wordDocument}</span>
       </span>
       <IconDownload width={16} height={16} className="shrink-0 text-muted" />
     </a>

@@ -44,8 +44,13 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const c = useChats(onUsage, me.usage.limit, setMemory, (chat, w) => void written(chat, w));
   const allModels = useModels();
   const names = Object.fromEntries(allModels.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
-  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = [], research = false) =>
-    c.send(text, { model: models.current?.key, images, files, local, research, document: openDoc?.id });
+  const [socraticNext, setSocraticNext] = useState(false);
+  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = [], research = false) => {
+    // A new chat has no row to keep the switch on until its first message makes one.
+    const fresh = !c.activeId && socraticNext;
+    if (fresh) setSocraticNext(false);
+    void c.send(text, { model: models.current?.key, images, files, local, research, socratic: fresh || undefined, document: openDoc?.id });
+  };
   const { t, chatTitle } = useI18n();
   const [drawer, setDrawer] = useState(false);
   const projects = useProjects();
@@ -79,6 +84,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
       allModels.choose(key);
     },
   };
+  const socratic = activeProject && c.mode === "kept" ? (c.activeId ? !!c.thread?.socratic : socraticNext) : null;
+  const toggleSocratic = () => (c.activeId ? c.setSocratic(c.activeId, !socratic) : setSocraticNext(!socratic));
   const projectName = projects.projects.find((p) => p.id === activeProject)?.name ?? t.project;
   const title =
     c.mode === "sensitive"
@@ -253,6 +260,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           autoFocusKey={c.activeId ?? "new"}
           models={models}
           mode={c.mode}
+          socratic={socratic === null ? undefined : { on: socratic, toggle: toggleSocratic }}
           onCall={callOffered ? () => setCall(unlockAudio()) : undefined}
         />
       </main>
