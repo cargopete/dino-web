@@ -969,6 +969,9 @@ impl Engine {
             self.own_up(&mut text, &made, unchecked, lang, &mut recorder)
                 .await;
         }
+        if ask.call {
+            call_notes(&mut text, &mut recorder);
+        }
         let (text, suggestions, topic) = self
             .finish_text(&text, &sources, lang, model, finished, &mut recorder)
             .await;
@@ -2790,6 +2793,22 @@ impl Engine {
     }
 }
 
+/// How the trace notes on call replies begin; a review counts them by these.
+pub const NOT_ADDRESSED: &str = "call: not addressed to Dancho";
+pub const HEDGED: &str = "call: hedged without looking it up";
+
+/// Takes the not-for-me mark off a call reply, and notes it and any hedge
+/// given without a search. A reply that says nothing is stored as an ellipsis.
+fn call_notes(text: &mut String, recorder: &mut Recorder) {
+    if let Some(said) = reply_text::not_for_me(text) {
+        let said = if said.is_empty() { "…" } else { said };
+        *text = said.to_owned();
+        recorder.note(NOT_ADDRESSED);
+    } else if !recorder.has_tools() && reply_text::hedges(text) {
+        recorder.note(HEDGED);
+    }
+}
+
 /// Restores `state` with `messages` added at its end, each question followed
 /// by its answer, or by a stand-in where none was kept.
 /// The operator's note on who is who, which every person's chats are given.
@@ -3836,8 +3855,19 @@ const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message
      the answer ends: no offer of more help, no \"just ask\" and no question back unless you \
      need its answer, since they will simply say so. The transcript may \
      have misheard a word; when it plainly did, answer what was meant, and when you cannot tell, \
-     ask briefly. Searching and reading pages work as usual, and are worth the pause when the \
-     answer depends on them. When what they say may be urgent, such as labour, bleeding, chest \
+     ask briefly. The transcript is whatever the microphone heard, and it is not always the \
+     person talking to you: it can be someone else in the room, a television, or another phone \
+     or assistant on speaker. Speech not addressed to you, such as people talking to each other, \
+     a narration, a reply to someone else, or a voice that speaks to you as though you were \
+     someone you are not, is not a question to answer or agree with. Begin the reply to it with \
+     [not for me], which is never said aloud: the first time, follow it with a short \
+     \"Is that for me?\" in their language; after that write [not for me] and nothing else \
+     until someone speaks to you again. Searching and reading pages work as usual, and the \
+     thirty words are for the answer after them. When the honest answer would be that you are \
+     not sure of a fact a search could settle, such as a rule, a deadline, a form, a price, \
+     opening hours or a timetable, search first and say what you found; never say you have \
+     not checked, and never tell them to confirm something you could have looked up, since a \
+     call has no sources on a screen and a hedge is the whole answer. When what they say may be urgent, such as labour, bleeding, chest \
      pain, a fall or someone unwell, the first words are what to do now, with the emergency number when it fits; \
      no congratulations or small talk first, and treat it as urgent until they say otherwise.";
 
