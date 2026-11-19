@@ -72,3 +72,42 @@ is kept as its own source. The server fetches every link source again once a
 week, and syncs each folder: new files are added, a file the folder shows as
 modified is fetched and read again, and one that fails keeps its last copy and
 shows why on the project page.
+
+## Google Drive
+
+Private Drive files are off until five settings are given on the API host; a
+server with some but not all of them refuses to start. A person connects their
+Google account once from a project page and then picks files in Google's
+Picker. The app asks only for the `drive.file` scope, which reaches the files
+picked and nothing else, so Google does not require a security assessment.
+Folders cannot be picked this way: with `drive.file` a picked folder does not
+open its contents. A folder shared by link still syncs without any of this.
+
+Setting it up, in the [Google Cloud console](https://console.cloud.google.com/):
+
+1. Create or choose a project. Note its project number (Dashboard, Project info).
+2. APIs & Services, Library: enable the **Google Drive API** and the
+   **Google Picker API**.
+3. Google Auth Platform: on Branding, give the app's name and support email
+   and add `dancho.online` as an authorised domain. On Data access, add the
+   scope `https://www.googleapis.com/auth/drive.file`. On Audience, choose
+   External and publish the app to production (while it is in testing, only
+   the test users listed there can connect).
+4. Clients: create an OAuth client of type **Web application**, with
+   authorised JavaScript origin `https://dancho.online` and authorised
+   redirect URI `https://dancho.online/api/google/callback`, which is
+   `DANCHO_WEB_APP_URL` followed by `/api/google/callback`.
+5. APIs & Services, Credentials: create an API key, restrict it to the Google
+   Picker API, and allow only the website `https://dancho.online/*`.
+6. On the API host, set and restart:
+
+```sh
+GOOGLE_OAUTH_CLIENT_ID=...apps.googleusercontent.com
+GOOGLE_OAUTH_CLIENT_SECRET=...
+GOOGLE_PICKER_API_KEY=...        # the key from step 5
+GOOGLE_CLOUD_PROJECT_NUMBER=...  # the number from step 1
+DANCHO_WEB_TOKEN_KEY=...         # openssl rand -base64 32, kept with the backups
+```
+
+The refresh tokens are stored encrypted with `DANCHO_WEB_TOKEN_KEY`. Losing or
+changing it disconnects everyone; they connect again from a project page.

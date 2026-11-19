@@ -12,6 +12,7 @@ mod diary;
 mod docs;
 mod figures;
 mod filing;
+mod google;
 mod images;
 mod ingest;
 mod lang;
@@ -319,6 +320,10 @@ fn assemble(
         }
     };
     let engine = with_voice(engine, config);
+    let engine = match config.google.clone() {
+        Some(google) => engine.with_google(google),
+        None => engine,
+    };
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {
         engine.with_extractor(extractor)

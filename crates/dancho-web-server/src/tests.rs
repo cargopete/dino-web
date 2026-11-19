@@ -8984,6 +8984,191 @@ async fn a_shared_drive_folder_syncs_and_reads_a_changed_file_again() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_private_drive_file_is_read_through_a_connected_account() {
+    use axum::extract::{Form, Path as UrlPath, Query as UrlQuery};
+    use axum::response::IntoResponse;
+    use std::collections::HashMap;
+    let revoked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let gone = revoked.clone();
+    let google = Router::new()
+        .route(
+            "/token",
+            axum::routing::post(|Form(form): Form<HashMap<String, String>>| async move {
+                assert_eq!(form["client_id"], "client-1");
+                assert_eq!(form["client_secret"], "secret-1");
+                match (
+                    form["grant_type"].as_str(),
+                    form.get("code"),
+                    form.get("refresh_token"),
+                ) {
+                    ("authorization_code", Some(code), _) if code == "good" => {
+                        assert_eq!(
+                            form["redirect_uri"],
+                            "https://app.example/api/google/callback"
+                        );
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({ "access_token": "a1", "refresh_token": "r1" })),
+                        )
+                    }
+                    ("refresh_token", _, Some(token)) if token == "r1" => (
+                        StatusCode::OK,
+                        axum::Json(json!({ "access_token": "a2", "expires_in": 3599 })),
+                    ),
+                    _ => (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({ "error": "invalid_grant" })),
+                    ),
+                }
+            }),
+        )
+        .route(
+            "/revoke",
+            axum::routing::post(move |Form(form): Form<HashMap<String, String>>| {
+                let gone = gone.clone();
+                async move {
+                    gone.lock().unwrap().push(form["token"].clone());
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/drive/files/{id}",
+            axum::routing::get(
+                |UrlPath(id): UrlPath<String>,
+                 UrlQuery(query): UrlQuery<HashMap<String, String>>,
+                 headers: axum::http::HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer a2");
+                    match (id.as_str(), query.get("alt").map(String::as_str)) {
+                        ("F1", None) => axum::Json(
+                            json!({ "name": "Договор.pdf", "mimeType": "application/pdf" }),
+                        )
+                        .into_response(),
+                        ("F1", Some("media")) => "%PDF-1.7 a private contract".into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, google).await.unwrap() });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let app = api::router(
+        Engine::new(
+            pool.clone(),
+            Tools::new(None),
+            scripted(vec![vec![saying("ok")]]),
+        )
+        .with_files(crate::images::Store::new(dir, pool.clone(), None).unwrap())
+        .with_extractor(project_extractor())
+        .with_google(crate::google::Google {
+            client_id: "client-1".into(),
+            client_secret: "secret-1".into(),
+            picker_key: "picker-1".into(),
+            app_id: "123".into(),
+            token_key: [9; 32],
+            redirect_url: "https://app.example/api/google/callback".into(),
+            app_url: "https://app.example".into(),
+            endpoints: crate::google::Endpoints {
+                auth: format!("http://{addr}/auth"),
+                token: format!("http://{addr}/token"),
+                revoke: format!("http://{addr}/revoke"),
+                drive: format!("http://{addr}/drive"),
+            },
+        }),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(&app, "GET", "/api/google", None, None).await;
+    assert_eq!(
+        json(&body),
+        json!({ "available": true, "connected": false, "client_id": "client-1", "picker_key": "picker-1", "app_id": "123" })
+    );
+
+    let (status, headers, _) = call(&app, "GET", "/api/google/connect", None, None).await;
+    assert!(status.is_redirection());
+    let consent = reqwest::Url::parse(headers["location"].to_str().unwrap()).unwrap();
+    let asked: HashMap<String, String> = consent.query_pairs().into_owned().collect();
+    assert_eq!(asked["scope"], "https://www.googleapis.com/auth/drive.file");
+    assert_eq!(asked["access_type"], "offline");
+    let state = asked["state"].clone();
+    let (_, headers, _) = call(
+        &app,
+        "GET",
+        "/api/google/callback?code=good&state=forged",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(headers["location"], "https://app.example/?google=refused");
+    let back = format!("/api/google/callback?code=good&state={state}");
+    let (_, headers, _) = call(&app, "GET", &back, None, None).await;
+    assert_eq!(headers["location"], "https://app.example/?google=connected");
+    let (_, headers, _) = call(&app, "GET", &back, None, None).await;
+    assert_eq!(
+        headers["location"], "https://app.example/?google=refused",
+        "a state is used once"
+    );
+    let stored: String = sqlx::query_scalar("SELECT refresh_token FROM google_accounts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !stored.contains("r1"),
+        "the refresh token is kept encrypted"
+    );
+    let (_, _, body) = call(&app, "POST", "/api/google/token", None, None).await;
+    assert_eq!(json(&body)["access_token"], "a2");
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let sources = format!("/api/projects/{project}/sources");
+    let (status, _, body) =
+        call(&app, "POST", &sources, None, Some(json!({ "drive": "F1" }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let file = json(&body);
+    assert_eq!(file["name"], "Договор.pdf");
+    assert_eq!(
+        file["origin_url"],
+        "https://drive.google.com/file/d/F1/view"
+    );
+    let id = file["id"].as_str().unwrap().to_owned();
+    assert_eq!(await_file(&app, &project, &id).await["status"], "ready");
+    let (status, _, body) =
+        call(&app, "POST", &sources, None, Some(json!({ "drive": "F1" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let refresh = format!("/api/projects/{project}/files/{id}/refresh");
+    let (status, _, body) = call(&app, "POST", &refresh, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _, _) = call(&app, "DELETE", "/api/google", None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(*revoked.lock().unwrap(), ["r1"]);
+    let (status, _, _) = call(&app, "POST", "/api/google/token", None, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(&app, "POST", &refresh, None, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, _, body) = call(&app, "GET", &format!("/api/projects/{project}"), None, None).await;
+    let shown = json(&body);
+    assert_eq!(shown["files"][0]["status"], "ready", "the copy stays");
+    assert!(
+        shown["files"][0]["sync_error"]
+            .as_str()
+            .unwrap()
+            .contains("connect Google Drive")
+    );
+}
+
+#[tokio::test]
 async fn an_answer_saved_to_the_project_is_searchable() {
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
