@@ -5883,7 +5883,7 @@ fn document_definitions() -> [ToolDefinition; 2] {
             description: "Make a Word document (.docx) the user can download: a letter, CV, \
                           form, plan or recipe card, made to be printed, sent or filled in. Not \
                           for a report, study guide, essay or summary that is there to be read: \
-                          write that in full in the reply, which downloads as Word from under \
+                          write that in full in the reply, which downloads as Word or PDF from under \
                           it. Write the whole content here, in the user's language. Text may use **bold** and *italic*. When it is \
                           the person's own words, such as dictation written down, keep their \
                           voice: their contractions, idioms and turns of phrase stay, and only \
@@ -6678,7 +6678,7 @@ const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the pers
 const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
      A report, study guide, essay, summary or anything else written to be read goes in full \
      in the reply, with Markdown headings, however long, even when it is asked for as a \
-     Word document: every reply has buttons under it that download it as Word, PDF or Markdown, so \
+     Word document or a PDF: every reply has buttons under it that download it as Word, PDF or Markdown, the one asked for first, so \
      say that in one line instead of making a file. A letter, CV or form to print, send or \
      fill in is made with make_document. If you find a mistake in a document, deck or spreadsheet you just made, make it \
      again with the fix rather than describing the mistake. When new material arrives \

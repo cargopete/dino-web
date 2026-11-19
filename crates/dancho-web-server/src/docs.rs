@@ -30,6 +30,8 @@ pub const PPT: &str = "application/vnd.ms-powerpoint";
 pub const ZIP: &str = "application/zip";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
+/// A reply as Word is text and equations; this is a long book's worth.
+pub const MAX_REPLY_DOCX_BYTES: usize = 10 * 1024 * 1024;
 /// A deck is turned into a PDF first, which takes `LibreOffice` a while.
 const RENDER_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -99,6 +101,55 @@ impl DocGen {
         .await;
         let _ = tokio::fs::remove_file(&out).await;
         let _ = tokio::fs::remove_file(&pdf_out).await;
+        result
+    }
+}
+
+impl DocGen {
+    /// A PDF of a .docx the browser built from a reply, by `LibreOffice`.
+    pub async fn pdf_of_docx(&self, docx: &[u8]) -> anyhow::Result<Vec<u8>> {
+        // Each conversion is a whole LibreOffice process; a queue of them should not starve chat.
+        static CONVERSIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let _turn = CONVERSIONS.acquire().await?;
+        let stem = std::env::temp_dir().join(format!("dancho-pdf-{}", crate::db::new_id()));
+        let source = stem.with_extension("docx");
+        let out = stem.with_extension("pdf");
+        tokio::fs::write(&source, docx).await?;
+        let result = async {
+            let mut child = tokio::process::Command::new(&self.program)
+                .args(&self.args)
+                .arg(&out)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .context("the document generator could not be started")?;
+            let mut stdin = child.stdin.take().context("no stdin for the generator")?;
+            let spec = serde_json::json!({ "kind": "pdf", "source": source });
+            stdin.write_all(spec.to_string().as_bytes()).await?;
+            drop(stdin);
+            let output = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+                .await
+                .context("the PDF took too long to make")??;
+            match tokio::fs::read(&out).await {
+                Ok(pdf) if pdf.len() as u64 <= MAX_BYTES => Ok(pdf),
+                Ok(_) => bail!("the PDF came out larger than expected"),
+                Err(_) => {
+                    let said = String::from_utf8_lossy(&output.stderr);
+                    bail!(
+                        "{}",
+                        said.lines()
+                            .rev()
+                            .find_map(|line| line.strip_prefix("pdf failed: "))
+                            .unwrap_or("no PDF was written")
+                    )
+                }
+            }
+        }
+        .await;
+        let _ = tokio::fs::remove_file(&source).await;
+        let _ = tokio::fs::remove_file(&out).await;
         result
     }
 }

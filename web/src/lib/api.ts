@@ -90,6 +90,17 @@ export const api = {
     if (!res.ok) throw await toError(res);
     return res.arrayBuffer();
   },
+  // The .docx of a reply, back as a PDF rendered by LibreOffice.
+  pdf: async (docx: Uint8Array) => {
+    const res = await fetch(`${BASE}/api/pdf`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/octet-stream" },
+      body: new Blob([docx as BlobPart]),
+    });
+    if (!res.ok) throw await toError(res);
+    return res.blob();
+  },
   // A call names its language; dictation leaves it to be guessed.
   transcribe: (audio: Blob, lang?: Lang) =>
     call<{ text: string }>(`/transcribe${lang ? `?lang=${lang}` : ""}`, { method: "POST", body: audio, headers: { "content-type": audio.type || "audio/webm" } }),
