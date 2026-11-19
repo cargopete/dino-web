@@ -4467,6 +4467,7 @@ async fn pasted_text_is_a_project_source_and_can_be_edited() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
