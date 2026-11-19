@@ -512,8 +512,7 @@ async fn passages_for(
         page_to: None,
         section: None,
     };
-    let found =
-        crate::projects::search(&engine.pool, engine.embeddings.as_deref(), &project, &ask).await?;
+    let found = crate::projects::search(&engine.pool, engine.search(), &project, &ask).await?;
     let mut passages: Vec<crate::tools::Passage> = Vec::new();
     for hit in found {
         let passage = engine.project_passage(&project, lang, hit);

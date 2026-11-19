@@ -280,7 +280,7 @@ impl Vision {
 
 /// List prices, USD per million tokens in and out. A model not listed is
 /// costed high, so the caps hold.
-fn price(model: &str) -> (f64, f64) {
+pub(crate) fn price(model: &str) -> (f64, f64) {
     match model {
         "claude-haiku-5-5" => (0.10, 0.50),
         "claude-haiku-4-5" => (1.0, 5.0),

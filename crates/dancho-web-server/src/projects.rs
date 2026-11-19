@@ -2730,11 +2730,11 @@ const CONTINUATION_CHARS: usize = 600;
 
 pub async fn search(
     pool: &SqlitePool,
-    embeddings: Option<&crate::retrieve::Embeddings>,
+    search: crate::retrieve::Search<'_>,
     project: &str,
     ask: &crate::retrieve::Ask,
 ) -> anyhow::Result<Vec<Found>> {
-    let hits = crate::retrieve::rank(pool, embeddings, project, ask).await?;
+    let hits = crate::retrieve::rank(pool, search, project, ask).await?;
     let mut found = Vec::with_capacity(hits.len());
     for hit in hits {
         let row: Option<PassageRow> = sqlx::query_as(

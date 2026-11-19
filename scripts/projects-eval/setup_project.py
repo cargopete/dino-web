@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--api", default="https://api.dancho.online")
     parser.add_argument("--origin", default="https://dancho.online")
     parser.add_argument("--credentials", help='file holding "username password"')
+    parser.add_argument("--dev", action="store_true", help="the server runs with DANCHO_WEB_DEV_AUTH=1: no sign-in")
     parser.add_argument("--name", default="Projects benchmark")
     parser.add_argument("--project", help="add the corpus documents it lacks to this existing project instead")
     parser.add_argument("--questions", help="question set whose documents to upload (default questions.json, v1)")
@@ -25,7 +26,8 @@ def main():
     use_questions(args.questions)
 
     client = Dancho(args.api, args.origin)
-    client.login(*credentials(args.credentials))
+    if not args.dev:
+        client.login(*credentials(args.credentials))
     pid = args.project
     if not pid:
         status, project = client.call("POST", "/api/projects", {"name": args.name})

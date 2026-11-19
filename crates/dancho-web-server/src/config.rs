@@ -27,6 +27,8 @@ pub struct Config {
     pub embed_model: String,
     /// Dimensions of `embed_model`.
     pub embed_dims: usize,
+    /// `DANCHO_WEB_RERANK`: which reranker grades a project search's shortlist.
+    pub rerank: Option<crate::rerank::Choice>,
     /// Absent means Claude is not offered.
     pub anthropic_api_key: Option<String>,
     /// Absent means Normal is Qwen instead of Kimi.
@@ -163,6 +165,8 @@ impl Config {
         let google = google_from_env(&auth)?;
         let (embed, embed_model, embed_dims) =
             embedding_from_env(qwen_api_key.is_some(), gemini_api_key.is_some())?;
+        let anthropic_api_key = non_empty("ANTHROPIC_API_KEY");
+        let rerank = rerank_from_env(anthropic_api_key.is_some(), embed)?;
         Ok(Self {
             report_at: report_at.parse().with_context(|| {
                 format!("DANCHO_WEB_COST_REPORT_AT={report_at} is not a time of day")
@@ -180,7 +184,8 @@ impl Config {
             embed,
             embed_model,
             embed_dims,
-            anthropic_api_key: non_empty("ANTHROPIC_API_KEY"),
+            rerank,
+            anthropic_api_key,
             moonshot_api_key,
             alert_webhook: non_empty("DANCHO_WEB_ALERT_WEBHOOK"),
             moonshot_low_balance,
@@ -215,6 +220,17 @@ impl Config {
             research_cap: research_cap()?,
         })
     }
+}
+
+fn rerank_from_env(
+    anthropic: bool,
+    embed: Option<crate::retrieve::Backend>,
+) -> Result<Option<crate::rerank::Choice>> {
+    crate::rerank::Choice::choose(
+        non_empty("DANCHO_WEB_RERANK").as_deref(),
+        anthropic,
+        embed == Some(crate::retrieve::Backend::Qwen),
+    )
 }
 
 fn embedding_from_env(

@@ -1,7 +1,8 @@
 //! Hybrid search over one project's passages.
 //!
 //! Keyword lists (a phrase, a proximity query, AND, then OR) and a vector list
-//! are fused with reciprocal rank, then the top of that list is reranked.
+//! are fused with reciprocal rank, then the top of that list is reranked: by
+//! Claude (`crate::rerank`) or by Qwen's reranker, as `DANCHO_WEB_RERANK` says.
 //! Vectors come from Alibaba's `qwen3.7-text-embedding` on the Qwen key:
 //! Bulgarian is one of its languages, so a question and a passage need not
 //! share a word. At $0.07 per million tokens a 1.5-million-character book
@@ -62,6 +63,10 @@ const MIN_SCORE: f32 = 0.2;
 /// While another file has a passage worth keeping, one file takes at most
 /// this many of the `MAX_HITS` slots.
 const MAX_PER_FILE: usize = 6;
+/// A reranked passage's score is mostly its grade.
+const GRADE_WEIGHT: f32 = 0.85;
+/// The least a passage the model graded 2 of 3, holding part of the answer, gets.
+const WORTHY_GRADE: f32 = 0.5;
 
 const STOPWORDS: &[&str] = &[
     "the",
@@ -214,7 +219,27 @@ pub struct Embeddings {
     batch: usize,
     pace: Duration,
     baseline: f32,
+    /// Off when another reranker, or none, was chosen.
+    rerank: bool,
     transport: Transport,
+}
+
+/// What a search runs with.
+#[derive(Clone, Copy, Default)]
+pub struct Search<'a> {
+    pub embeddings: Option<&'a Embeddings>,
+    pub reranker: Option<&'a crate::rerank::Reranker>,
+    /// The reply the search is for, which keeps its grades and their cost.
+    pub reply: Option<&'a crate::rerank::Reply>,
+}
+
+impl<'a> From<Option<&'a Embeddings>> for Search<'a> {
+    fn from(embeddings: Option<&'a Embeddings>) -> Self {
+        Self {
+            embeddings,
+            ..Self::default()
+        }
+    }
 }
 
 /// What `search_project` was asked for.
@@ -272,13 +297,20 @@ impl Embeddings {
     }
 
     pub fn reranks(&self) -> bool {
-        matches!(
-            &self.transport,
-            Transport::Http(Http {
-                service: Service::Qwen { .. },
-                ..
-            })
-        )
+        self.rerank
+            && matches!(
+                &self.transport,
+                Transport::Http(Http {
+                    service: Service::Qwen { .. },
+                    ..
+                })
+            )
+    }
+
+    #[must_use]
+    pub fn without_rerank(mut self) -> Self {
+        self.rerank = false;
+        self
     }
 
     /// `None` when no backend was chosen: search stays keyword-only.
@@ -330,6 +362,7 @@ impl Embeddings {
             batch: QWEN_BATCH,
             pace: Duration::ZERO,
             baseline: 0.0,
+            rerank: true,
             transport: Transport::Http(Http {
                 client,
                 key,
@@ -360,6 +393,7 @@ impl Embeddings {
             batch: QWEN_BATCH,
             pace: Duration::ZERO,
             baseline: 0.0,
+            rerank: true,
             transport: Transport::Script(Arc::new(f)),
         }
     }
@@ -418,6 +452,9 @@ impl Embeddings {
 
     /// Scores aligned with `docs`, or `None` when this embedder has no reranker.
     async fn rerank(&self, query: &str, docs: &[String]) -> anyhow::Result<Option<Vec<f32>>> {
+        if !self.rerank {
+            return Ok(None);
+        }
         match &self.transport {
             Transport::Http(http) => http.rerank(query, docs).await,
             #[cfg(test)]
@@ -651,7 +688,7 @@ pub async fn index_pending(pool: &SqlitePool, embeddings: &Embeddings) -> anyhow
 /// The best passages for `ask`, best first.
 pub async fn rank(
     pool: &SqlitePool,
-    embeddings: Option<&Embeddings>,
+    search: Search<'_>,
     project: &str,
     ask: &Ask,
 ) -> anyhow::Result<Vec<Hit>> {
@@ -660,10 +697,14 @@ pub async fn rank(
         return Ok(Vec::new());
     }
     let scope = scope(pool, project, ask).await?;
-    let lists = candidates(pool, embeddings, &scope, &queries).await?;
+    let lists = candidates(pool, search.embeddings, &scope, &queries).await?;
     let fused = fuse(lists.lexical.iter().chain(&lists.vector));
     let mut order = ranked(&fused);
-    order.truncate(RERANK_POOL);
+    order.truncate(if search.reranker.is_some() {
+        crate::rerank::POOL
+    } else {
+        RERANK_POOL
+    });
     // A passage that shares no word with the query can only come from the
     // vector side; its best few always reach the final scoring.
     for id in lists
@@ -678,7 +719,7 @@ pub async fn rank(
     if order.is_empty() {
         return Ok(Vec::new());
     }
-    finish(pool, embeddings, &queries, &order, &fused, &lists.cosine).await
+    finish(pool, search, &queries, &order, &fused, &lists.cosine).await
 }
 
 /// `query` plus up to two further wordings, in order, without duplicates.
@@ -927,7 +968,7 @@ fn fuse<'a>(lists: impl IntoIterator<Item = &'a Vec<i64>>) -> HashMap<i64, f32> 
 
 async fn finish(
     pool: &SqlitePool,
-    embeddings: Option<&Embeddings>,
+    search: Search<'_>,
     queries: &[String],
     order: &[i64],
     fused: &HashMap<i64, f32>,
@@ -936,14 +977,14 @@ async fn finish(
     let passages = texts_of(pool, order).await?;
     let texts: HashMap<i64, String> = passages
         .iter()
-        .map(|(id, (_, text))| (*id, text.clone()))
+        .map(|(id, row)| (*id, row.text.clone()))
         .collect();
     let best_rrf = order
         .iter()
         .filter_map(|id| fused.get(id).copied())
         .fold(0.0, f32::max);
     let term_sets: Vec<Vec<Term>> = queries.iter().map(|query| terms(query)).collect();
-    let api = api_scores(embeddings, queries, order, &texts).await;
+    let api = api_scores(search.embeddings, queries, order, &texts).await;
     let mut hits: Vec<(Hit, f32)> = order
         .iter()
         .filter_map(|id| {
@@ -970,6 +1011,25 @@ async fn finish(
             .total_cmp(&a.0.score)
             .then(a.0.rowid.cmp(&b.0.rowid))
     });
+    let grades = match search.reranker {
+        Some(reranker) => {
+            let candidates: Vec<crate::rerank::Candidate> = hits
+                .iter()
+                .take(crate::rerank::POOL)
+                .filter_map(|(hit, _)| {
+                    let row = passages.get(&hit.rowid)?;
+                    Some(crate::rerank::Candidate {
+                        id: hit.rowid,
+                        file: &row.name,
+                        page: row.page,
+                        text: &row.text,
+                    })
+                })
+                .collect();
+            reranker.grade(queries, &candidates, search.reply).await
+        }
+        None => None,
+    };
     let best = hits.first().map_or(0.0, |(hit, _)| hit.score);
     let best_semantic = hits
         .iter()
@@ -978,55 +1038,110 @@ async fn finish(
     let floor = MIN_SCORE.max(KEEP_RATIO * best);
     // Keyword evidence exists only in the query's language, so a passage in
     // another language is kept on its semantic score alone.
-    hits.retain(|(hit, semantic)| {
-        hit.score >= floor || (best_semantic > 0.0 && *semantic >= KEEP_RATIO * best_semantic)
-    });
-    let file_of = |hit: &Hit| passages.get(&hit.rowid).map(|(file, _)| file.as_str());
-    Ok(diverse(
-        hits.into_iter().map(|(hit, _)| hit).collect(),
-        file_of,
-    ))
+    let kept = |hit: &Hit, semantic: f32| {
+        hit.score >= floor || (best_semantic > 0.0 && semantic >= KEEP_RATIO * best_semantic)
+    };
+    let file_of = |hit: &Hit| passages.get(&hit.rowid).map(|row| row.file_id.as_str());
+    let Some(grades) = grades else {
+        hits.retain(|(hit, semantic)| kept(hit, *semantic));
+        return Ok(diverse(
+            hits.into_iter().map(|(hit, _)| hit).collect(),
+            file_of,
+            |_| true,
+        ));
+    };
+    let worthy = |hit: &Hit| grades.get(&hit.rowid).is_some_and(|g| *g >= WORTHY_GRADE);
+    Ok(diverse(graded(hits, &grades, kept), file_of, worthy))
+}
+
+/// What the model graded, by grade; then what the fused order kept, below
+/// every graded passage, to fill spare places.
+fn graded(
+    hits: Vec<(Hit, f32)>,
+    grades: &crate::rerank::Grades,
+    kept: impl Fn(&Hit, f32) -> bool,
+) -> Vec<Hit> {
+    let (mut out, mut rest) = (Vec::new(), Vec::new());
+    for (mut hit, semantic) in hits {
+        if let Some(grade) = grades.get(&hit.rowid) {
+            hit.score = GRADE_WEIGHT * grade + (1.0 - GRADE_WEIGHT) * hit.score;
+            out.push(hit);
+        } else if kept(&hit, semantic) {
+            rest.push(hit);
+        }
+    }
+    let lowest = out.iter().map(|hit| hit.score).fold(1.0, f32::min);
+    for hit in &mut rest {
+        hit.score = hit.score.clamp(0.0, 1.0) * lowest * 0.99;
+    }
+    out.extend(rest);
+    out.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.rowid.cmp(&b.rowid)));
+    out
 }
 
 /// The best `MAX_HITS`, with no file holding more than `MAX_PER_FILE` while
-/// another file's passage is waiting.
-fn diverse<'a>(hits: Vec<Hit>, file_of: impl Fn(&Hit) -> Option<&'a str>) -> Vec<Hit> {
-    let mut taken: HashMap<Option<&str>, usize> = HashMap::new();
-    let (mut chosen, mut waiting) = (Vec::new(), Vec::new());
-    for hit in hits {
-        let count = taken.entry(file_of(&hit)).or_default();
-        if *count < MAX_PER_FILE {
-            *count += 1;
+/// another file has a `worthy` passage waiting. Only such a passage displaces
+/// one: a weak one from another file pushed out answers of the first (#273).
+fn diverse<'a>(
+    mut hits: Vec<Hit>,
+    file_of: impl Fn(&Hit) -> Option<&'a str>,
+    worthy: impl Fn(&Hit) -> bool,
+) -> Vec<Hit> {
+    let waiting = hits.split_off(MAX_HITS.min(hits.len()));
+    let mut chosen = hits;
+    for hit in waiting.into_iter().filter(|hit| worthy(hit)) {
+        let mut taken: HashMap<Option<&str>, usize> = HashMap::new();
+        for chosen in &chosen {
+            *taken.entry(file_of(chosen)).or_default() += 1;
+        }
+        let own = file_of(&hit);
+        let Some(crowded) = taken
+            .into_iter()
+            .find(|(file, count)| *count > MAX_PER_FILE && *file != own)
+            .map(|(file, _)| file)
+        else {
+            continue;
+        };
+        if let Some(last) = chosen.iter().rposition(|c| file_of(c) == crowded) {
+            chosen.remove(last);
             chosen.push(hit);
-        } else {
-            waiting.push(hit);
         }
     }
-    chosen.truncate(MAX_HITS);
-    let room = MAX_HITS - chosen.len();
-    chosen.extend(waiting.into_iter().take(room));
     chosen.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.rowid.cmp(&b.rowid)));
     chosen
 }
 
-/// Each passage's file and text.
-async fn texts_of(
-    pool: &SqlitePool,
-    ids: &[i64],
-) -> anyhow::Result<HashMap<i64, (String, String)>> {
+struct Row {
+    file_id: String,
+    name: String,
+    page: Option<i64>,
+    text: String,
+}
+
+/// Each passage's file, page and text.
+async fn texts_of(pool: &SqlitePool, ids: &[i64]) -> anyhow::Result<HashMap<i64, Row>> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT rowid, file_id, text FROM project_passages \
-         WHERE rowid IN (SELECT value FROM json_each(?))",
+    let rows: Vec<(i64, String, String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT p.rowid, p.file_id, pf.name, p.page, p.text FROM project_passages p \
+         JOIN project_files pf ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
+         WHERE p.rowid IN (SELECT value FROM json_each(?))",
     )
     .bind(serde_json::to_string(ids)?)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, file, text)| (id, (file, text)))
+        .map(|(id, file_id, name, page, text)| {
+            let row = Row {
+                file_id,
+                name,
+                page,
+                text,
+            };
+            (id, row)
+        })
         .collect())
 }
 
@@ -1727,7 +1842,7 @@ mod tests {
             page_to: None,
             section: None,
         };
-        let before = rank(&pool, Some(&resized), "p", &ask).await.unwrap();
+        let before = rank(&pool, Some(&resized).into(), "p", &ask).await.unwrap();
         assert!(before.is_empty(), "{before:?}");
         assert_eq!(index_pending(&pool, &resized).await.unwrap(), 2);
         assert_eq!(models(pool.clone()).await, ["old@4"]);
@@ -1736,7 +1851,7 @@ mod tests {
         let other = Embeddings::scripted_as("new", 4, |text| concept(text)[..4].to_vec());
         assert_eq!(index_pending(&pool, &other).await.unwrap(), 2);
         assert_eq!(models(pool.clone()).await, ["new@4"]);
-        let found = rank(&pool, Some(&other), "p", &ask).await.unwrap();
+        let found = rank(&pool, Some(&other).into(), "p", &ask).await.unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
     }
 
@@ -1816,7 +1931,7 @@ mod tests {
         embeddings: Option<&Embeddings>,
         ask: &Ask,
     ) -> Vec<String> {
-        let hits = rank(pool, embeddings, "p", ask).await.unwrap();
+        let hits = rank(pool, embeddings.into(), "p", ask).await.unwrap();
         let mut out = Vec::new();
         for hit in hits {
             assert!((0.0..=1.0).contains(&hit.score), "{}", hit.score);
@@ -2049,7 +2164,7 @@ mod tests {
         );
         let missing = rank(
             &pool,
-            None,
+            Search::default(),
             "p",
             &Ask {
                 queries: vec!["empire".into()],
@@ -2286,5 +2401,193 @@ mod tests {
                 "{query}: {place:?} in {found:?}"
             );
         }
+    }
+
+    /// The id the prompt gave the passage holding `needle`, as JSON.
+    fn id_of(prompt: &str, needle: &str) -> Option<String> {
+        prompt.split("<passage id=\"").skip(1).find_map(|chunk| {
+            let (id, rest) = chunk.split_once('"')?;
+            let body = rest.split("</passage>").next()?;
+            body.contains(needle).then(|| format!("\"{id}\""))
+        })
+    }
+
+    async fn limits() -> SqlitePool {
+        let pool = project().await;
+        file(&pool, "book", "calculus.pdf").await;
+        passage(
+            &pool,
+            "book",
+            "Index: limit, limit of a sum, limit laws, limit at infinity",
+            900,
+        )
+        .await;
+        passage(
+            &pool,
+            "book",
+            "Exercises on the limit: find each limit. Limit 1, limit 2.",
+            80,
+        )
+        .await;
+        passage(
+            &pool,
+            "book",
+            "Definition. We say f(x) tends to L as x approaches a when f(x) can be made \
+             as close to L as we like; L is then the limit, written lim f(x) = L.",
+            50,
+        )
+        .await;
+        pool
+    }
+
+    fn limit_ask() -> Ask {
+        Ask {
+            queries: vec!["limit".into()],
+            file: None,
+            page: None,
+            page_to: None,
+            section: None,
+        }
+    }
+
+    async fn reranked(
+        pool: &SqlitePool,
+        reranker: &crate::rerank::Reranker,
+        reply: &crate::rerank::Reply,
+    ) -> Vec<String> {
+        let search = Search {
+            embeddings: None,
+            reranker: Some(reranker),
+            reply: Some(reply),
+        };
+        let hits = rank(pool, search, "p", &limit_ask()).await.unwrap();
+        let mut out = Vec::new();
+        for hit in hits {
+            assert!((0.0..=1.0).contains(&hit.score), "{}", hit.score);
+            let text: String =
+                sqlx::query_scalar("SELECT text FROM project_passages WHERE rowid = ?")
+                    .bind(hit.rowid)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            out.push(text);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn the_reranker_puts_the_answer_first_and_grades_a_repeat_once() {
+        let pool = limits().await;
+        let fused = texts_of_hits(&pool, None, &limit_ask()).await;
+        assert!(!fused[0].starts_with("Definition"), "{fused:?}");
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let reranker = crate::rerank::Reranker::scripted(Duration::ZERO, move |prompt| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(
+                prompt.contains("file=\"calculus.pdf, page 50\""),
+                "{prompt}"
+            );
+            let answer = id_of(prompt, "Definition").unwrap();
+            let exercises = id_of(prompt, "Exercises").unwrap();
+            Ok(format!(
+                r#"{{"ranking":[{{"id":{answer},"grade":3}},{{"id":{exercises},"grade":1}}]}}"#
+            ))
+        });
+        let reply = crate::rerank::Reply::default();
+        let found = reranked(&pool, &reranker, &reply).await;
+        assert!(found[0].starts_with("Definition"), "{found:?}");
+        assert!(found[1].starts_with("Exercises"), "{found:?}");
+        assert_eq!(found.len(), 3, "the index fills a spare place: {found:?}");
+
+        let again = reranked(&pool, &reranker, &reply).await;
+        assert_eq!(again, found);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let log = reply.take();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(log[0].passages, 3);
+        assert!(log[0].failed.is_none());
+        assert!(
+            log[0]
+                .note("haiku")
+                .starts_with("rerank on haiku: 3 passages in ")
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_passage_the_reranker_rates_takes_a_crowded_files_place() {
+        let pool = project().await;
+        file(&pool, "book", "calculus.pdf").await;
+        file(&pool, "notes", "notes.pdf").await;
+        for n in 1..=9 {
+            passage(&pool, "book", &format!("limit example {n}"), n).await;
+        }
+        passage(&pool, "notes", "limit, mentioned in passing", 1).await;
+        let grading = |notes: u64| {
+            move |prompt: &str| {
+                let mut rows: Vec<String> = (1..=9)
+                    .map(|n| {
+                        let id = id_of(prompt, &format!("example {n}")).unwrap();
+                        format!(r#"{{"id":{id},"grade":3}}"#)
+                    })
+                    .collect();
+                let id = id_of(prompt, "in passing").unwrap();
+                rows.push(format!(r#"{{"id":{id},"grade":{notes}}}"#));
+                Ok(format!(r#"{{"ranking":[{}]}}"#, rows.join(",")))
+            }
+        };
+        for (grade, notes_kept) in [(1, false), (3, true)] {
+            let reranker = crate::rerank::Reranker::scripted(Duration::ZERO, grading(grade));
+            let found = reranked(&pool, &reranker, &crate::rerank::Reply::default()).await;
+            assert_eq!(found.len(), MAX_HITS);
+            assert_eq!(
+                found.iter().any(|text| text.contains("in passing")),
+                notes_kept,
+                "grade {grade}: {found:?}"
+            );
+            let book = found.iter().filter(|t| t.contains("example")).count();
+            assert_eq!(
+                book,
+                if notes_kept {
+                    MAX_PER_FILE + 1
+                } else {
+                    MAX_HITS
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_or_garbled_reranker_leaves_the_fused_order() {
+        let pool = limits().await;
+        let fused = texts_of_hits(&pool, None, &limit_ask()).await;
+        let answer_first = |prompt: &str| {
+            let answer = id_of(prompt, "Definition").unwrap();
+            Ok(format!(r#"{{"ranking":[{{"id":{answer},"grade":3}}]}}"#))
+        };
+
+        let slow = crate::rerank::Reranker::scripted(Duration::from_millis(500), answer_first)
+            .with_timeout(Duration::from_millis(20));
+        let reply = crate::rerank::Reply::default();
+        assert_eq!(reranked(&pool, &slow, &reply).await, fused);
+        let log = reply.take();
+        assert_eq!(log[0].failed.as_deref(), Some("timed out"));
+        assert!(log[0].took < Duration::from_millis(400), "{log:?}");
+
+        let garbled = crate::rerank::Reranker::scripted(Duration::ZERO, |_| {
+            Ok("The definition is the best one.".into())
+        });
+        let reply = crate::rerank::Reply::default();
+        assert_eq!(reranked(&pool, &garbled, &reply).await, fused);
+        assert!(reply.take()[0].failed.as_deref().unwrap().contains("JSON"));
+
+        let failing =
+            crate::rerank::Reranker::scripted(Duration::ZERO, |_| anyhow::bail!("overloaded"));
+        let reply = crate::rerank::Reply::default();
+        assert_eq!(reranked(&pool, &failing, &reply).await, fused);
+        // A failed grading is not kept, so the next search asks again.
+        assert_eq!(reranked(&pool, &failing, &reply).await, fused);
+        assert_eq!(reply.take().len(), 2);
     }
 }

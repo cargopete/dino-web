@@ -8297,7 +8297,7 @@ async fn a_file_that_could_not_be_embedded_is_found_by_keyword() {
     await_embedded(&embedded, 1).await;
     assert_eq!(vectors_of(&pool, &file).await, 0);
     let broken = crate::retrieve::Embeddings::scripted(4, |_| vec![1.0]);
-    let found = crate::projects::search(&pool, Some(&broken), &project, &ask("наем"))
+    let found = crate::projects::search(&pool, Some(&broken).into(), &project, &ask("наем"))
         .await
         .unwrap();
     assert_eq!(found.len(), 1);
@@ -8311,7 +8311,7 @@ async fn project_search_skips_a_file_that_is_not_ready() {
     let (project, file) = project_with_file(&app).await;
     await_embedded(&embedded, 1).await;
     let embeddings = crate::retrieve::Embeddings::scripted(4, |_| vec![1.0, 0.5, 1.0, 0.25]);
-    let found = crate::projects::search(&pool, Some(&embeddings), &project, &ask("наем"))
+    let found = crate::projects::search(&pool, Some(&embeddings).into(), &project, &ask("наем"))
         .await
         .unwrap();
     assert_eq!(found.len(), 1);
@@ -8322,7 +8322,7 @@ async fn project_search_skips_a_file_that_is_not_ready() {
         .unwrap();
     // A query with no keyword hit still meets the file's vector.
     for query in ["наем", "zzz"] {
-        let found = crate::projects::search(&pool, Some(&embeddings), &project, &ask(query))
+        let found = crate::projects::search(&pool, Some(&embeddings).into(), &project, &ask(query))
             .await
             .unwrap();
         assert!(
@@ -8717,7 +8717,7 @@ async fn a_shared_project_lets_each_role_do_only_its_part() {
 }
 
 async fn hits(pool: &sqlx::SqlitePool, project: &str, query: &str) -> Vec<String> {
-    crate::projects::search(pool, None, project, &ask(query))
+    crate::projects::search(pool, None.into(), project, &ask(query))
         .await
         .unwrap()
         .into_iter()
@@ -8975,7 +8975,7 @@ printf '{"title":"Урок 3: Клетката","language":"bg","lines":[{"start
         await_file(&app, &project, &page_id).await["status"],
         "ready"
     );
-    let found = crate::projects::search(&pool, None, &project, &ask("Фотосинтезата"))
+    let found = crate::projects::search(&pool, None.into(), &project, &ask("Фотосинтезата"))
         .await
         .unwrap();
     assert_eq!(found.len(), 1);
@@ -9231,7 +9231,7 @@ async fn a_shared_drive_folder_syncs_and_reads_a_changed_file_again() {
     assert_eq!(now.len(), 1);
     assert_ne!(now, first, "the changed file was read again");
     assert!(
-        crate::projects::search(&pool, None, &project, &ask("версия 1"))
+        crate::projects::search(&pool, None.into(), &project, &ask("версия 1"))
             .await
             .unwrap()
             .iter()
@@ -9243,7 +9243,7 @@ async fn a_shared_drive_folder_syncs_and_reads_a_changed_file_again() {
     assert_eq!(fetched.lock().unwrap()["C"], 1);
     assert_eq!(hits(&pool, &project, "издание").await.len(), 1);
     assert!(
-        crate::projects::search(&pool, None, &project, &ask("издание"))
+        crate::projects::search(&pool, None.into(), &project, &ask("издание"))
             .await
             .unwrap()
             .iter()
@@ -9959,6 +9959,59 @@ async fn searched_project_chat(app: &Router) -> (String, String) {
         .unwrap()
         .to_owned();
     (chat, file)
+}
+
+#[tokio::test]
+async fn a_reranked_project_search_puts_its_time_and_cost_in_the_trace() {
+    let factory = scripted(vec![vec![
+        calling("s1", "search_project", json!({ "query": "депозит" })),
+        calling("s2", "search_project", json!({ "query": "депозит" })),
+        saying("Депозитът е 1000 евро [1]."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let graded = Arc::new(AtomicUsize::new(0));
+    let counted = graded.clone();
+    let reranker = crate::rerank::Reranker::scripted(std::time::Duration::ZERO, move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok(r#"{"ranking":[{"id":"P1","grade":3}]}"#.into())
+    });
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory)
+            .with_files(store)
+            .with_extractor(project_extractor())
+            .with_reranker(Some(reranker)),
+    );
+    let (chat, _) = searched_project_chat(&app).await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какъв е депозитът?" })),
+    )
+    .await;
+    assert!(body.contains("event: done"), "{body}");
+    // The same search twice in one reply is graded once.
+    assert_eq!(graded.load(Ordering::SeqCst), 1);
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let trace: Value = serde_json::from_str(&trace).unwrap();
+    let notes: Vec<&str> = trace["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|note| note.starts_with("rerank"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{trace}");
+    assert!(
+        notes[0].starts_with("rerank on script: ") && notes[0].ends_with(", about $0.0000"),
+        "{notes:?}"
+    );
 }
 
 #[tokio::test]
