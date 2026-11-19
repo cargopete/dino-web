@@ -468,31 +468,50 @@ pub struct Folder {
     name: String,
     synced_at: Option<String>,
     sync_error: Option<String>,
+    #[sqlx(skip)]
     syncing: bool,
 }
 
-const FOLDER_COLUMNS: &str =
-    "folder_id AS id, url, name, synced_at, sync_error, syncing != 0 AS syncing";
+const FOLDER_COLUMNS: &str = "folder_id AS id, url, name, synced_at, sync_error";
 
-pub async fn folders(pool: &sqlx::SqlitePool, project: &str) -> anyhow::Result<Vec<Folder>> {
-    Ok(sqlx::query_as(&format!(
+fn sync_key(project: &str, folder: &str) -> String {
+    format!("{project}/{folder}")
+}
+
+fn syncing(engine: &Engine, project: &str, folder: &str) -> bool {
+    engine
+        .folder_syncs
+        .lock()
+        .expect("folder syncs")
+        .contains(&sync_key(project, folder))
+}
+
+pub async fn folders(engine: &Engine, project: &str) -> anyhow::Result<Vec<Folder>> {
+    let mut found: Vec<Folder> = sqlx::query_as(&format!(
         "SELECT {FOLDER_COLUMNS} FROM project_folders WHERE project_id = ? ORDER BY added_at"
     ))
     .bind(project)
-    .fetch_all(pool)
-    .await?)
+    .fetch_all(&engine.pool)
+    .await?;
+    for folder in &mut found {
+        folder.syncing = syncing(engine, project, &folder.id);
+    }
+    Ok(found)
 }
 
-async fn folder(pool: &sqlx::SqlitePool, project: &str, id: &str) -> ApiResult<Folder> {
+async fn folder(engine: &Engine, project: &str, id: &str) -> ApiResult<Folder> {
     let found: Option<Folder> = sqlx::query_as(&format!(
         "SELECT {FOLDER_COLUMNS} FROM project_folders WHERE project_id = ? AND folder_id = ?"
     ))
     .bind(project)
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&engine.pool)
     .await
     .map_err(anyhow::Error::from)?;
-    found.ok_or_else(|| ApiError::coded(StatusCode::NOT_FOUND, "not_found", "no such folder"))
+    let mut found = found
+        .ok_or_else(|| ApiError::coded(StatusCode::NOT_FOUND, "not_found", "no such folder"))?;
+    found.syncing = syncing(engine, project, id);
+    Ok(found)
 }
 
 /// Lists the folder before keeping it, so a private or mistyped one is
@@ -506,8 +525,8 @@ async fn add_folder(
 ) -> ApiResult<Folder> {
     let listing = list_folder(engine, id).await.map_err(unreachable)?;
     let added = sqlx::query(
-        "INSERT INTO project_folders (project_id, folder_id, url, name, user_id, syncing) \
-         VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT DO NOTHING",
+        "INSERT INTO project_folders (project_id, folder_id, url, name, user_id) \
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
     )
     .bind(project)
     .bind(id)
@@ -524,7 +543,8 @@ async fn add_folder(
             "that folder is already in the project",
         ));
     }
-    let shown = folder(&engine.pool, project, id).await?;
+    claim(engine, project, id);
+    let shown = folder(engine, project, id).await?;
     let (engine, project, id) = (engine.clone(), project.to_owned(), id.to_owned());
     tokio::spawn(async move { sync_claimed(&engine, &project, &id, Some(listing)).await });
     Ok(shown)
@@ -536,14 +556,14 @@ async fn sync_folder(
     Path((id, folder_id)): Path<(String, String)>,
 ) -> ApiResult<(StatusCode, Json<Folder>)> {
     crate::projects::allowed(&engine, &user, &id, Role::Editor).await?;
-    folder(&engine.pool, &id, &folder_id).await?;
-    if claim(&engine.pool, &id, &folder_id).await? {
+    folder(&engine, &id, &folder_id).await?;
+    if claim(&engine, &id, &folder_id) {
         let (engine, id, folder_id) = (engine.clone(), id.clone(), folder_id.clone());
         tokio::spawn(async move { sync_claimed(&engine, &id, &folder_id, None).await });
     }
     Ok((
         StatusCode::ACCEPTED,
-        Json(folder(&engine.pool, &id, &folder_id).await?),
+        Json(folder(&engine, &id, &folder_id).await?),
     ))
 }
 
@@ -600,17 +620,13 @@ async fn disconnect(
 }
 
 /// Marks the folder as syncing unless it already is, so two syncs never
-/// fetch the same files at once.
-async fn claim(pool: &sqlx::SqlitePool, project: &str, folder: &str) -> anyhow::Result<bool> {
-    let taken = sqlx::query(
-        "UPDATE project_folders SET syncing = 1 \
-         WHERE project_id = ? AND folder_id = ? AND syncing = 0",
-    )
-    .bind(project)
-    .bind(folder)
-    .execute(pool)
-    .await?;
-    Ok(taken.rows_affected() > 0)
+/// fetch the same files at once. Held in memory, so a restart leaves none stuck.
+fn claim(engine: &Engine, project: &str, folder: &str) -> bool {
+    engine
+        .folder_syncs
+        .lock()
+        .expect("folder syncs")
+        .insert(sync_key(project, folder))
 }
 
 async fn sync_claimed(engine: &Engine, project: &str, folder: &str, listing: Option<Listing>) {
@@ -630,7 +646,7 @@ async fn sync_claimed(engine: &Engine, project: &str, folder: &str, listing: Opt
     };
     let error = error.map(|e| e.chars().take(500).collect::<String>());
     let _ = sqlx::query(
-        "UPDATE project_folders SET syncing = 0, sync_error = ?, \
+        "UPDATE project_folders SET sync_error = ?, \
          synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE project_id = ? AND folder_id = ?",
     )
     .bind(error)
@@ -638,6 +654,11 @@ async fn sync_claimed(engine: &Engine, project: &str, folder: &str, listing: Opt
     .bind(folder)
     .execute(&engine.pool)
     .await;
+    engine
+        .folder_syncs
+        .lock()
+        .expect("folder syncs")
+        .remove(&sync_key(project, folder));
 }
 
 /// Adds the folder's new files, fetches those whose modified time changed,
@@ -890,10 +911,6 @@ pub fn start(engine: &Engine) {
     }
     let engine = engine.clone();
     tokio::spawn(async move {
-        // A sync cut short by a restart left its folder marked.
-        let _ = sqlx::query("UPDATE project_folders SET syncing = 0")
-            .execute(&engine.pool)
-            .await;
         loop {
             tokio::time::sleep(Duration::from_secs(3600)).await;
             if let Err(error) = sweep(&engine, REFRESH_AFTER_DAYS).await {
@@ -907,8 +924,8 @@ pub fn start(engine: &Engine) {
 pub async fn sweep(engine: &Engine, days: i64) -> anyhow::Result<()> {
     let since = format!("-{days} days");
     let due: Vec<(String, String)> = sqlx::query_as(
-        "SELECT project_id, folder_id FROM project_folders WHERE syncing = 0 \
-         AND (synced_at IS NULL OR synced_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)) \
+        "SELECT project_id, folder_id FROM project_folders \
+         WHERE (synced_at IS NULL OR synced_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)) \
          ORDER BY synced_at LIMIT ?",
     )
     .bind(&since)
@@ -916,7 +933,7 @@ pub async fn sweep(engine: &Engine, days: i64) -> anyhow::Result<()> {
     .fetch_all(&engine.pool)
     .await?;
     for (project, folder) in due {
-        if claim(&engine.pool, &project, &folder).await? {
+        if claim(engine, &project, &folder) {
             sync_claimed(engine, &project, &folder, None).await;
         }
     }

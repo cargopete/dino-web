@@ -68,6 +68,10 @@ pub struct Config {
     pub transit: Option<String>,
     /// Private Google Drive files; off unless all of its settings are given.
     pub google: Option<crate::google::Google>,
+    /// `DANCHO_WEB_VISION`: `anthropic`, `gemini` or `off`.
+    pub vision: Option<String>,
+    pub vision_model: Option<String>,
+    pub vision_limits: crate::vision::Limits,
 }
 
 impl Config {
@@ -204,6 +208,9 @@ impl Config {
             public_url: non_empty("DANCHO_WEB_PUBLIC_URL")
                 .map(|u| u.trim_end_matches('/').to_owned()),
             google,
+            vision: non_empty("DANCHO_WEB_VISION"),
+            vision_model: non_empty("DANCHO_WEB_VISION_MODEL"),
+            vision_limits: vision_limits()?,
         })
     }
 }
@@ -227,6 +234,28 @@ fn embedding_from_env(
         bail!("DANCHO_WEB_EMBED_DIMS={dims} is not a dimension this embedding model can return");
     }
     Ok((embed, model, dims))
+}
+
+fn vision_limits() -> Result<crate::vision::Limits> {
+    let mut limits = crate::vision::Limits::default();
+    if let Some(raw) = non_empty("DANCHO_WEB_VISION_PAGES") {
+        limits.file_pages = raw
+            .parse()
+            .with_context(|| format!("DANCHO_WEB_VISION_PAGES={raw} is not a count"))?;
+    }
+    for (name, field) in [
+        ("DANCHO_WEB_VISION_FILE_USD", &mut limits.file_usd),
+        ("DANCHO_WEB_VISION_DAILY_USD", &mut limits.daily_usd),
+    ] {
+        if let Some(raw) = non_empty(name) {
+            *field = raw
+                .parse()
+                .ok()
+                .filter(|usd: &f64| usd.is_finite() && *usd >= 0.0)
+                .with_context(|| format!("{name}={raw} is not USD"))?;
+        }
+    }
+    Ok(limits)
 }
 
 fn auth_from_env() -> Result<Auth> {
