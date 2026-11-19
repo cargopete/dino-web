@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -199,6 +200,8 @@ struct Draft {
     resume: bool,
     /// A whole file was already read section by section in this reply.
     covered: bool,
+    /// Pages kept with the files made in this chat, which are not read again.
+    kept: Vec<String>,
     recorder: Recorder,
 }
 
@@ -304,6 +307,11 @@ const MAKE_SLIDES: &str = "make_slides";
 const MAKE_SPREADSHEET: &str = "make_spreadsheet";
 const READ_DOCUMENT: &str = "read_document";
 const ADD_TO_DOCUMENT: &str = "add_to_document";
+const EDIT_SLIDES: &str = "edit_slides";
+/// What stands in saved history for a made file's outline, which is kept with
+/// the file instead: copied into a new call, it would build an empty file.
+pub(crate) const OUTLINE_KEPT: &str = "(kept with the file, not repeated here: change a deck with \
+                            edit_slides, or read the file with read_document)";
 /// Files written in one reply, each about two minutes of the model's time: a
 /// long piece grows by a part per call, and past this the person is asked.
 const MAX_FILE_CALLS: usize = 5;
@@ -311,6 +319,18 @@ const MAX_OUTLINE_BYTES: usize = 200_000;
 const MAX_BLOCKS: usize = 300;
 const MAX_SLIDES: usize = 40;
 const MAX_SHEETS: usize = 20;
+/// Of one page read for a file, and of all of them, what is kept with it:
+/// about 3,000 and 10,000 tokens, given back whenever the file is read.
+const MAX_KEPT_PAGE: usize = 12_000;
+const MAX_KEPT: usize = 40_000;
+
+/// A page, or a search's results, read in the reply that made a file.
+#[derive(Serialize, serde::Deserialize)]
+struct KeptPage {
+    url: String,
+    title: String,
+    text: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
@@ -758,10 +778,9 @@ impl Engine {
         self.files.as_ref().map_or("", |store| store.base())
     }
 
-    /// The tools a reply is offered. `offline` leaves out every one that looks
-    /// at the web, for a project set to answer from its files.
     /// The tools a reply is offered. A project set to answer from its files gets
     /// none that look at the web.
+    #[allow(clippy::too_many_lines)]
     fn definitions(&self, project: Option<&crate::projects::Context>) -> Vec<ToolDefinition> {
         let project_search = project.is_some_and(crate::projects::Context::searchable);
         let mut tools = self.tools.definitions();
@@ -790,16 +809,17 @@ impl Engine {
                         },
                         "file": { "type": "string", "description": "Only this file, by its name." },
                         "page": { "type": "integer", "minimum": 1 },
-                        "page_to": { "type": "integer", "minimum": 1, "description": "With page, the last page to search." }
+                        "page_to": { "type": "integer", "minimum": 1, "description": "With page, the last page to search." },
+                        "section": { "type": "string", "description": "Only this chapter or section, by its number or title as project_outline gives it, such as \"4.3\"." }
                     },
                     "required": ["query"]
                 }),
             });
             tools.push(ToolDefinition {
                 name: crate::projects::READ.into(),
-                description: "Read one part of about 12,000 characters of a project file, or the \
-                              part that holds a page. Use it for a passage, a page, or a short \
-                              stretch. For a summary, a study guide, or anything that must cover \
+                description: "Read one part of about 12,000 characters of a project file, the \
+                              part that holds a page, or a chapter or section by its heading. Use \
+                              it for a passage, a page, a section, or a short stretch. For a summary, a study guide, or anything that must cover \
                               the whole file or every chapter, call cover_project_file once \
                               instead: this reply can read only a few parts, and a summary of \
                               those would look complete while missing the rest."
@@ -809,7 +829,22 @@ impl Engine {
                     "properties": {
                         "name": { "type": "string", "description": "The file's name." },
                         "part": { "type": "integer", "minimum": 1 },
-                        "page": { "type": "integer", "minimum": 1 }
+                        "page": { "type": "integer", "minimum": 1 },
+                        "section": { "type": "string", "description": "A heading from project_outline, such as \"3.2 Supply\"." }
+                    },
+                    "required": ["name"]
+                }),
+            });
+            tools.push(ToolDefinition {
+                name: crate::projects::OUTLINE.into(),
+                description: "The chapters and sections of a project file, with the page each \
+                              starts on. Use it to plan a summary or a report, to find where a \
+                              chapter is, or before reading a section by name."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The file's name." }
                     },
                     "required": ["name"]
                 }),
@@ -835,6 +870,7 @@ impl Engine {
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
             tools.push(add_to_document_definition());
+            tools.push(edit_slides_definition());
             tools.push(spreadsheet_definition());
             if self.extractor.is_some() {
                 tools.push(read_document_definition());
@@ -1085,6 +1121,7 @@ impl Engine {
             model: job.model.clone(),
             resume: true,
             covered: false,
+            kept: self.kept_pages(&job.chat.id).await,
             recorder: Recorder::start(&job.model),
         };
         let memory = self.memory(&job.user).await?;
@@ -1295,6 +1332,7 @@ impl Engine {
             model: model.to_owned(),
             resume: false,
             covered: false,
+            kept: self.kept_pages(&ask.chat.id).await,
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -1632,6 +1670,7 @@ impl Engine {
         match session.export_state() {
             Ok(mut state) => {
                 drop_old_photos(&mut state.payload, KEEP_RECENT_PHOTOS);
+                point_to_kept_outlines(&mut state.payload);
                 db::save_state(&self.pool, chat, &serde_json::to_string(&state)?, reply).await?;
             }
             Err(error) => tracing::warn!(chat = %chat, "history not saved: {error}"),
@@ -1926,6 +1965,14 @@ impl Engine {
                 Outcome::Tool(self.search_project(call, project, lang).await)
             } else if call.name == crate::projects::READ {
                 Outcome::Read(self.read_project_file(call, project).await)
+            } else if call.name == crate::projects::OUTLINE {
+                Outcome::Read(match project.filter(|_| !self.ghost) {
+                    Some(project) => {
+                        let name = call.arguments["name"].as_str().unwrap_or_default();
+                        crate::projects::outline_of(&self.pool, project, name).await
+                    }
+                    None => Err("this chat is not in a project".into()),
+                })
             } else if call.name == crate::projects::MEMORY {
                 Outcome::Project(
                     self.project_memory_tool(call, user, project, asked, lang)
@@ -2022,6 +2069,38 @@ impl Engine {
         Some(results)
     }
 
+    /// Keeps this reply's pages with a made file, notes a PDF that could not be
+    /// made, and says what the file holds, which is all the reply may say of it.
+    async fn made_notes(&self, file: &FileRef, draft: &mut Draft) -> String {
+        self.keep_sources(file, draft).await;
+        let made: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT spec, pdf_error FROM made_documents WHERE file_id = ?")
+                .bind(&file.id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+        let Some((spec, pdf_error)) = made else {
+            return String::new();
+        };
+        if let Some(error) = pdf_error {
+            draft
+                .recorder
+                .note(format!("no PDF of {}: {error}", file.name));
+        }
+        // Twice a reply said what a deck was meant to hold, and the file held something else.
+        serde_json::from_str(&spec)
+            .ok()
+            .and_then(|spec| manifest(&file.media_type, &spec))
+            .map(|holds| {
+                format!(
+                    "\n\n[What the file holds: {holds} Say what is in it, and where, only from \
+                     this, not from what you meant to make: it is what the person will open.]"
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// What a made file's result adds: a document's length and whether more may
     /// be added now, and once a reply, the percentages in the file that nothing
     /// read here or said in the chat holds.
@@ -2034,7 +2113,7 @@ impl Engine {
     ) -> String {
         use std::fmt::Write as _;
 
-        let mut notes = String::new();
+        let mut notes = self.made_notes(file, draft).await;
         if matches!(call.name.as_str(), MAKE_DOCUMENT | ADD_TO_DOCUMENT) {
             let words = if call.name == MAKE_DOCUMENT {
                 Some(crate::figures::words(&call.arguments))
@@ -2080,8 +2159,8 @@ impl Engine {
         .fetch_one(&self.pool)
         .await
         .unwrap_or(1);
-        let said: Vec<String> =
-            sqlx::query_scalar("SELECT content FROM messages WHERE chat_id = ?")
+        let said: Vec<(String, String)> =
+            sqlx::query_as("SELECT role, content FROM messages WHERE chat_id = ? ORDER BY seq")
                 .bind(&draft.chat)
                 .fetch_all(&self.pool)
                 .await
@@ -2090,10 +2169,14 @@ impl Engine {
             return notes;
         }
         let unseen = {
-            let mut seen: Vec<&str> = said.iter().map(String::as_str).collect();
-            seen.extend([draft.asked.as_str(), draft.text.as_str()]);
+            let (own, replies): (Vec<_>, Vec<_>) =
+                said.iter().partition(|(role, _)| role == "user");
+            let mut own_words = vec![draft.asked.as_str()];
+            own_words.extend(own.iter().rev().map(|(_, text)| text.as_str()));
+            let mut seen: Vec<&str> = replies.iter().map(|(_, text)| text.as_str()).collect();
+            seen.push(draft.text.as_str());
             seen.extend(draft.recorder.outputs());
-            crate::figures::unseen_percentages(&call.arguments, &seen)
+            crate::figures::unseen_percentages(&call.arguments, &seen, &own_words)
         };
         let unseen = self.not_in_project(draft.project.as_deref(), unseen).await;
         if unseen.is_empty() {
@@ -2209,7 +2292,9 @@ impl Engine {
             call.name.as_str(),
             MAKE_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET
         ) {
-            Outcome::File(self.document_tool(call, user, chat).await)
+            Outcome::File(self.document_tool(call, (user, chat), made).await)
+        } else if call.name == EDIT_SLIDES {
+            Outcome::File(self.edit_slides_tool(call, (user, chat), made).await)
         } else if call.name == ADD_TO_DOCUMENT {
             Outcome::File(self.add_to_document_tool(call, (user, chat), made).await)
         } else if call.name == READ_DOCUMENT {
@@ -2238,6 +2323,7 @@ impl Engine {
                 .map(str::to_owned),
             page: number("page"),
             page_to: number("page_to"),
+            section: call.arguments["section"].as_str().map(str::to_owned),
         };
         if ask.queries.is_empty() {
             return tools::Raw::Failed("say what to look for".into());
@@ -2277,7 +2363,14 @@ impl Engine {
                             // The printed number and the PDF's, so a long answer
                             // cites the pages the passage gives, not ones it recalls.
                             text: match (&f.label, f.page) {
-                                (Some(label), Some(page)) => {
+                                // A passage that opens with the end of the page
+                                // before marks its own page where it starts.
+                                (Some(label), Some(page))
+                                    if !f
+                                        .text
+                                        .lines()
+                                        .any(|l| crate::projects::page_marker(l) == Some(page)) =>
+                                {
                                     format!("[page {page}: p. {label}]\n{}", f.text)
                                 }
                                 _ => f.text,
@@ -2492,6 +2585,7 @@ impl Engine {
             call.arguments["name"].as_str().unwrap_or_default(),
             number("part").and_then(|n| usize::try_from(n).ok()),
             number("page").and_then(|n| i64::try_from(n).ok()),
+            call.arguments["section"].as_str(),
         )
         .await
     }
@@ -2697,6 +2791,8 @@ impl Engine {
         who: (&str, &str),
         made: &[String],
     ) -> Result<(String, String), String> {
+        use std::fmt::Write as _;
+
         let (Some(files), Some(extractor)) = (&self.files, &self.extractor) else {
             return Err("documents are not available".into());
         };
@@ -2720,10 +2816,32 @@ impl Engine {
         } else {
             ""
         };
-        Ok((
-            name.clone(),
-            format!("[{name}, as it now stands.{cut}]\n{text}\n[End of {name}]"),
-        ))
+        let mut read = format!("[{name}, as it now stands.{cut}]\n{text}\n[End of {name}]");
+        let kept = self
+            .made_record(id)
+            .await
+            .map(|(_, sources)| serde_json::from_str::<Vec<KeptPage>>(&sources).unwrap_or_default())
+            .unwrap_or_default();
+        if !kept.is_empty() {
+            read.push_str(
+                "\n\n[The pages read when it was made, kept with it. Work from these rather \
+                 than reading or searching for them again; look up only what they do not hold.]",
+            );
+            for page in kept {
+                let _ = write!(
+                    read,
+                    "\n<page url=\"{}\" title=\"{}\">\n{}\n</page>",
+                    page.url, page.title, page.text
+                );
+            }
+        }
+        if media_type == crate::docs::PPTX {
+            read.push_str(
+                "\n[To change slides, call edit_slides with only the change; slide 1 is the \
+                 title slide.]",
+            );
+        }
+        Ok((name.clone(), read))
     }
 
     /// Draws or edits one picture, stores it, and spends one from the allowance.
@@ -2920,18 +3038,18 @@ impl Engine {
     async fn document_tool(
         &self,
         call: &ToolCall,
-        user: &str,
-        chat: &str,
+        (user, chat): (&str, &str),
+        made: &[String],
     ) -> Result<FileRef, String> {
-        let (Some(docgen), Some(files)) = (&self.docgen, &self.files) else {
+        if self.docgen.is_none() || self.files.is_none() {
             return Err("documents are not available".into());
+        }
+        let media_type = match call.name.as_str() {
+            MAKE_SLIDES => crate::docs::PPTX,
+            MAKE_SPREADSHEET => crate::docs::XLSX,
+            _ => crate::docs::DOCX,
         };
-        let (kind, media_type, list, limit) = match call.name.as_str() {
-            MAKE_SLIDES => ("pptx", crate::docs::PPTX, "slides", MAX_SLIDES),
-            MAKE_SPREADSHEET => ("xlsx", crate::docs::XLSX, "sheets", MAX_SHEETS),
-            _ => ("docx", crate::docs::DOCX, "blocks", MAX_BLOCKS),
-        };
-        let mut spec = call.arguments.clone();
+        let spec = call.arguments.clone();
         if spec.to_string().len() > MAX_OUTLINE_BYTES {
             return Err("the outline is too long; make it shorter".into());
         }
@@ -2939,21 +3057,224 @@ impl Engine {
         if title.is_empty() {
             return Err("a title is needed".into());
         }
-        let image_key = if kind == "pptx" { "image_path" } else { "path" };
-        self.place_pictures(&mut spec[list], (list, limit, image_key), user, chat)
+        // Made again under its title, it keeps the pages the first one was made from.
+        let sources = match self
+            .made_file((user, chat), &title, made, &[media_type])
+            .await
+        {
+            Ok((earlier, _, _)) => self.made_record(&earlier).await.map(|r| r.1),
+            Err(_) => None,
+        };
+        self.build_made(
+            (user, chat),
+            media_type,
+            (spec.clone(), spec),
+            sources.as_deref(),
+        )
+        .await
+    }
+
+    /// The outline a made file was built from, when it was kept, and the pages
+    /// read for it.
+    async fn made_record(&self, file: &str) -> Option<(Option<Value>, String)> {
+        let (spec, sources): (String, String) =
+            sqlx::query_as("SELECT spec, sources FROM made_documents WHERE file_id = ?")
+                .bind(file)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()??;
+        let spec = serde_json::from_str::<Value>(&spec)
+            .ok()
+            .filter(|spec| spec.as_object().is_some_and(|o| !o.is_empty()));
+        Some((spec, sources))
+    }
+
+    /// The pages kept with every file made in `chat`, as [`page_key`]s.
+    async fn kept_pages(&self, chat: &str) -> Vec<String> {
+        let kept: Vec<String> = sqlx::query_scalar(
+            "SELECT d.sources FROM made_documents d JOIN message_images mi ON mi.file_id = d.file_id \
+             JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ?",
+        )
+        .bind(chat)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let mut pages: Vec<String> = kept
+            .iter()
+            .flat_map(|sources| serde_json::from_str::<Vec<KeptPage>>(sources).unwrap_or_default())
+            .filter_map(|page| page_key(&page.url))
+            .collect();
+        pages.sort();
+        pages.dedup();
+        pages
+    }
+
+    /// Keeps with `file` the pages and searches this reply read, ahead of
+    /// those it already had from the file it was made from.
+    async fn keep_sources(&self, file: &FileRef, draft: &Draft) {
+        let mut pages: Vec<KeptPage> = Vec::new();
+        for tool in draft.recorder.tools().iter().filter(|t| t.ok) {
+            let (url, title) = match tool.name.as_str() {
+                tools::FETCH => {
+                    let url = tool.input["url"].as_str().unwrap_or_default().to_owned();
+                    let title = draft
+                        .sources
+                        .iter()
+                        .find(|s| s.url == url)
+                        .map(|s| s.title.clone())
+                        .unwrap_or_default();
+                    (url, title)
+                }
+                tools::SEARCH => (
+                    String::new(),
+                    format!(
+                        "search: {}",
+                        tool.input["query"].as_str().unwrap_or_default()
+                    ),
+                ),
+                _ => continue,
+            };
+            let text = ["\n\n[Left for this reply", "\n\n[No more "]
+                .iter()
+                .filter_map(|note| tool.output.find(note))
+                .min()
+                .map_or(tool.output.as_str(), |end| &tool.output[..end]);
+            pages.push(KeptPage {
+                url,
+                title,
+                text: text.chars().take(MAX_KEPT_PAGE).collect(),
+            });
+        }
+        if pages.is_empty() {
+            return;
+        }
+        let earlier = self
+            .made_record(&file.id)
+            .await
+            .map(|(_, sources)| serde_json::from_str::<Vec<KeptPage>>(&sources).unwrap_or_default())
+            .unwrap_or_default();
+        let mut kept: Vec<KeptPage> = Vec::new();
+        let mut size = 0;
+        for page in pages.into_iter().chain(earlier) {
+            let seen = kept
+                .iter()
+                .any(|k| (&k.url, &k.title) == (&page.url, &page.title));
+            if seen || size + page.text.len() > MAX_KEPT {
+                continue;
+            }
+            size += page.text.len();
+            kept.push(page);
+        }
+        let _ = sqlx::query("UPDATE made_documents SET sources = ? WHERE file_id = ?")
+            .bind(serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into()))
+            .bind(&file.id)
+            .execute(&self.pool)
+            .await;
+    }
+
+    /// Builds a file from `built`, the outline as the model wrote it, with its
+    /// pictures put in by path, stores it with a PDF beside a document or deck,
+    /// and keeps `kept`, the whole file's outline, and `sources` with it.
+    async fn build_made(
+        &self,
+        (user, chat): (&str, &str),
+        media_type: &str,
+        (kept, mut built): (Value, Value),
+        sources: Option<&str>,
+    ) -> Result<FileRef, String> {
+        let (Some(docgen), Some(files)) = (&self.docgen, &self.files) else {
+            return Err("documents are not available".into());
+        };
+        let (kind, list, limit, image_key) = match media_type {
+            crate::docs::PPTX => ("pptx", "slides", MAX_SLIDES, "image_path"),
+            crate::docs::XLSX => ("xlsx", "sheets", MAX_SHEETS, "path"),
+            _ => ("docx", "blocks", MAX_BLOCKS, "path"),
+        };
+        let title = built["title"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        self.place_pictures(&mut built[list], (list, limit, image_key), user, chat)
             .await?;
-        spec["kind"] = json!(kind);
-        let bytes = docgen.build(&spec).await.map_err(|e| e.to_string())?;
+        built["kind"] = json!(kind);
+        built["pdf"] = json!(kind != "xlsx");
+        let made = docgen.build(&built).await.map_err(|e| e.to_string())?;
         let saved = files
-            .save(user, "generated", media_type, &bytes, Some(&title))
+            .save(user, "generated", media_type, &made.bytes, Some(&title))
             .await
             .map_err(|e| e.to_string())?;
+        let (pdf, pdf_error) = match made.pdf {
+            Some(Ok(bytes)) => match files
+                .save(user, "generated", crate::images::PDF, &bytes, Some(&title))
+                .await
+            {
+                Ok(pdf) => (Some(pdf), None),
+                Err(error) => (None, Some(error.to_string())),
+            },
+            Some(Err(error)) => (None, Some(error)),
+            None => (None, None),
+        };
+        sqlx::query(
+            "INSERT INTO made_documents (file_id, spec, sources, pdf_id, pdf_error) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&saved.id)
+        .bind(kept.to_string())
+        .bind(sources.unwrap_or("[]"))
+        .bind(pdf.as_ref().map(|p| p.id.as_str()))
+        .bind(pdf_error)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
         Ok(FileRef {
             name: crate::docs::filename(&title, media_type),
             media_type: media_type.to_owned(),
             id: saved.id,
             url: saved.url,
+            pdf: pdf.map(|p| p.url),
         })
+    }
+
+    /// Changes named slides of a deck made in this chat and builds it again
+    /// from its kept outline, so a line on the title slide is not the whole
+    /// deck written out again.
+    async fn edit_slides_tool(
+        &self,
+        call: &ToolCall,
+        (user, chat): (&str, &str),
+        made: &[String],
+    ) -> Result<FileRef, String> {
+        if self.docgen.is_none() || self.files.is_none() {
+            return Err("documents are not available".into());
+        }
+        if call.arguments.to_string().len() > MAX_OUTLINE_BYTES {
+            return Err("the change is too long; make it in two calls".into());
+        }
+        let wanted = call.arguments["deck"].as_str().unwrap_or_default();
+        let (base, _, _) = self
+            .made_file((user, chat), wanted, made, &[crate::docs::PPTX])
+            .await
+            .map_err(|e| match e.strip_prefix("none has been made") {
+                Some(_) => "no deck has been made in this chat; make one with make_slides".into(),
+                None => e,
+            })?;
+        let (spec, sources) = self.made_record(&base).await.unzip();
+        let Some(spec) = spec.flatten() else {
+            return Err(
+                "this deck was made before decks could be changed in place: read it with \
+                        read_document and make it again in full with make_slides"
+                    .into(),
+            );
+        };
+        let spec = edit_slides(spec, &call.arguments)?;
+        self.build_made(
+            (user, chat),
+            crate::docs::PPTX,
+            (spec.clone(), spec),
+            sources.as_deref(),
+        )
+        .await
     }
 
     /// Checks the entries of an outline's list, and gives each picture named
@@ -2991,7 +3312,7 @@ impl Engine {
         (user, chat): (&str, &str),
         made: &[String],
     ) -> Result<FileRef, String> {
-        let (Some(docgen), Some(files)) = (&self.docgen, &self.files) else {
+        let (Some(_), Some(files)) = (&self.docgen, &self.files) else {
             return Err("documents are not available".into());
         };
         let wanted = call.arguments["title"].as_str().unwrap_or_default();
@@ -3002,30 +3323,29 @@ impl Engine {
                 Some(_) => "no Word document has been made in this chat; make one first".into(),
                 None => e,
             })?;
-        let mut spec = json!({ "blocks": call.arguments["blocks"] });
-        if spec.to_string().len() > MAX_OUTLINE_BYTES {
+        let blocks = call.arguments["blocks"].clone();
+        if blocks.to_string().len() > MAX_OUTLINE_BYTES {
             return Err("the part is too long; add it in two calls".into());
         }
-        self.place_pictures(
-            &mut spec["blocks"],
-            ("blocks", MAX_BLOCKS, "path"),
-            user,
-            chat,
-        )
-        .await?;
-        spec["kind"] = json!("docx");
-        spec["base"] = json!(files.path(&base).to_string_lossy());
-        let bytes = docgen.build(&spec).await.map_err(|e| e.to_string())?;
-        let saved = files
-            .save(user, "generated", &media_type, &bytes, Some(&title))
+        let (earlier, sources) = self.made_record(&base).await.unzip();
+        // The whole outline is kept only when the base's was.
+        let kept = match earlier.flatten() {
+            Some(mut whole) if whole["blocks"].is_array() && blocks.is_array() => {
+                if let (Some(old), Some(new)) = (whole["blocks"].as_array_mut(), blocks.as_array())
+                {
+                    old.extend(new.iter().cloned());
+                }
+                whole
+            }
+            _ => json!({}),
+        };
+        let built = json!({
+            "title": title,
+            "blocks": blocks,
+            "base": files.path(&base).to_string_lossy(),
+        });
+        self.build_made((user, chat), &media_type, (kept, built), sources.as_deref())
             .await
-            .map_err(|e| e.to_string())?;
-        Ok(FileRef {
-            name: crate::docs::filename(&title, &media_type),
-            media_type,
-            id: saved.id,
-            url: saved.url,
-        })
     }
 }
 
@@ -3090,6 +3410,58 @@ fn drop_old_photos(payload: &mut Value, keep: usize) {
         if let Some(parts) = message["content"].as_array_mut() {
             for part in parts.iter_mut().filter(|p| is_photo(p)) {
                 *part = json!({ "type": "text", "text": PHOTO_GONE });
+            }
+        }
+    }
+}
+
+/// Puts [`OUTLINE_KEPT`] in place of a made file's hollowed-out outline in
+/// saved history. To change a deck, a model copied its last `make_slides`
+/// call, elision marker and all, and the reply ran out of time remaking it.
+fn point_to_kept_outlines(payload: &mut Value) {
+    let pointed = |arguments: &Value| {
+        let mut short = json!({ "outline": OUTLINE_KEPT });
+        if let Some(title) = arguments["title"].as_str() {
+            short["title"] = json!(title);
+        }
+        short
+    };
+    let Some(history) = payload.as_array_mut() else {
+        return;
+    };
+    // `get_mut` throughout: indexing a missing key would add it, and a history
+    // with fields its provider does not know will not restore.
+    for message in history {
+        // Qwen and its kin: the arguments are a JSON string.
+        let calls = message.get_mut("tool_calls").and_then(Value::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            let Some(function) = call.get_mut("function") else {
+                continue;
+            };
+            if !function["name"].as_str().is_some_and(writes_file) {
+                continue;
+            }
+            let Some(arguments) = function["arguments"]
+                .as_str()
+                .and_then(|a| serde_json::from_str::<Value>(a).ok())
+            else {
+                continue;
+            };
+            if dancho_model::holds_elided_marker(&arguments)
+                && let Some(slot) = function.get_mut("arguments")
+            {
+                *slot = json!(pointed(&arguments).to_string());
+            }
+        }
+        // Anthropic: a tool_use block's input is an object.
+        let blocks = message.get_mut("content").and_then(Value::as_array_mut);
+        for block in blocks.into_iter().flatten() {
+            if block["type"] == "tool_use"
+                && block["name"].as_str().is_some_and(writes_file)
+                && dancho_model::holds_elided_marker(&block["input"])
+                && let Some(input) = block.get_mut("input")
+            {
+                *input = pointed(input);
             }
         }
     }
@@ -3246,11 +3618,166 @@ fn is_given_link(asked: &str, url: &str) -> bool {
         .any(|given| given == wanted)
 }
 
+fn holds_text(value: &Value, wanted: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(wanted),
+        Value::Array(items) => items.iter().any(|item| holds_text(item, wanted)),
+        Value::Object(fields) => fields.values().any(|item| holds_text(item, wanted)),
+        _ => false,
+    }
+}
+
+/// A page as one address, whatever its scheme, `www.` or fragment.
+fn page_key(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    let host = url.host_str()?.trim_start_matches("www.");
+    let path = url.path().trim_end_matches('/');
+    Some(match url.query() {
+        Some(query) => format!("{host}{path}?{query}"),
+        None => format!("{host}{path}"),
+    })
+}
+
 fn writes_file(tool: &str) -> bool {
     matches!(
         tool,
-        MAKE_DOCUMENT | ADD_TO_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET
+        MAKE_DOCUMENT | ADD_TO_DOCUMENT | MAKE_SLIDES | MAKE_SPREADSHEET | EDIT_SLIDES
     )
+}
+
+/// `spec`, a deck's kept outline, with the changes `edits` asks for. Slides
+/// are numbered as the deck stands, the title slide being 1.
+fn edit_slides(mut spec: Value, edits: &Value) -> Result<Value, String> {
+    let slides = spec["slides"].as_array().cloned().unwrap_or_default();
+    let count = slides.len() + 1;
+    let number = |value: &Value, low: usize| {
+        value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (low..=count).contains(n))
+            .ok_or_else(|| format!("this deck has slides {low} to {count}; {value} is not one"))
+    };
+    let list = |key: &str| edits[key].as_array().cloned().unwrap_or_default();
+    let mut changed: HashMap<usize, Value> = HashMap::new();
+    for change in list("change") {
+        let at = number(&change["slide"], 2)?;
+        let mut slide = slides[at - 2].clone();
+        for (key, value) in change.as_object().into_iter().flatten() {
+            if key != "slide" {
+                slide[key] = value.clone();
+            }
+        }
+        changed.insert(at, slide);
+    }
+    let removed: Vec<usize> = list("remove")
+        .iter()
+        .map(|n| number(n, 2))
+        .collect::<Result<_, _>>()?;
+    let mut inserted: Vec<(usize, Value)> = Vec::new();
+    for slide in list("insert") {
+        let after = number(&slide["after"], 1)?;
+        let mut slide = slide.clone();
+        if let Some(fields) = slide.as_object_mut() {
+            fields.remove("after");
+        }
+        inserted.push((after, slide));
+    }
+    let mut out = Vec::with_capacity(count + inserted.len());
+    for at in 1..=count {
+        if at >= 2 && !removed.contains(&at) {
+            out.push(
+                changed
+                    .remove(&at)
+                    .unwrap_or_else(|| slides[at - 2].clone()),
+            );
+        }
+        out.extend(
+            inserted
+                .iter()
+                .filter(|(after, _)| *after == at)
+                .map(|(_, slide)| slide.clone()),
+        );
+    }
+    if out
+        .iter()
+        .any(|slide| slide["title"].as_str().is_none_or(|t| t.trim().is_empty()))
+    {
+        return Err("every slide needs a title".into());
+    }
+    let mut touched = !list("change").is_empty() || !removed.is_empty() || !inserted.is_empty();
+    for key in ["title", "subtitle"] {
+        if let Some(text) = edits[key].as_str() {
+            if key == "title" && text.trim().is_empty() {
+                return Err("the deck's title cannot be empty".into());
+            }
+            spec[key] = json!(text);
+            touched = true;
+        }
+    }
+    if !touched {
+        return Err("say what to change: title, subtitle, change, insert or remove".into());
+    }
+    spec["slides"] = Value::Array(out);
+    Ok(spec)
+}
+
+/// What a made file holds, from its outline: what the model may say of it.
+fn manifest(media_type: &str, spec: &Value) -> Option<String> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    match media_type {
+        crate::docs::PPTX => {
+            let slides = spec["slides"].as_array()?;
+            let mut first = format!("1 (title slide) \"{}\"", text(&spec["title"]));
+            let subtitle = text(&spec["subtitle"]).replace('\n', " / ");
+            if !subtitle.is_empty() {
+                first = format!("{first}, under it \"{subtitle}\"");
+            }
+            let rest = slides
+                .iter()
+                .enumerate()
+                .map(|(i, slide)| format!("{} \"{}\"", i + 2, text(&slide["title"])));
+            Some(format!(
+                "The deck has {} slides: {}.",
+                slides.len() + 1,
+                std::iter::once(first)
+                    .chain(rest)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ))
+        }
+        crate::docs::XLSX => {
+            let sheets = spec["sheets"].as_array()?;
+            let named: Vec<String> = sheets
+                .iter()
+                .map(|sheet| {
+                    let rows = sheet["rows"].as_array().map_or(0, Vec::len);
+                    format!("\"{}\" ({rows} rows)", text(&sheet["name"]))
+                })
+                .collect();
+            Some(format!(
+                "The workbook has {} sheets: {}.",
+                sheets.len(),
+                named.join(", ")
+            ))
+        }
+        _ => {
+            let blocks = spec["blocks"].as_array()?;
+            let headings: Vec<String> = blocks
+                .iter()
+                .filter(|block| block["type"] == "heading")
+                .map(|block| format!("\"{}\"", text(&block["text"])))
+                .collect();
+            Some(if headings.is_empty() {
+                format!("The document has {} blocks and no headings.", blocks.len())
+            } else {
+                format!(
+                    "The document has {} blocks under these headings: {}.",
+                    blocks.len(),
+                    headings.join("; ")
+                )
+            })
+        }
+    }
 }
 
 fn looks_up(tool: &str) -> bool {
@@ -3264,6 +3791,7 @@ fn looks_up(tool: &str) -> bool {
             | tools::news::NEWS
             | crate::projects::SEARCH
             | crate::projects::READ
+            | crate::projects::OUTLINE
             | crate::projects::COVER
     )
 }
@@ -3301,7 +3829,17 @@ fn refusal(
 ) -> Option<&'static str> {
     // Long arguments are hollowed out in saved history, and a model may copy
     // the placeholder into a new call: a memory note would be overwritten with it.
-    if dancho_model::holds_elided_marker(&call.arguments) {
+    let copied = dancho_model::holds_elided_marker(&call.arguments)
+        || holds_text(&call.arguments, OUTLINE_KEPT);
+    if copied && writes_file(&call.name) {
+        return Some(
+            "an argument holds the placeholder left in your history where a file's outline \
+             was; nothing was made or changed. Your history does not hold the file: change a \
+             deck with edit_slides, which needs only the change, or read the file with \
+             read_document and make it again from what that returns",
+        );
+    }
+    if copied {
         return Some(
             "an argument holds the placeholder left where an earlier call was shortened; \
                      nothing was made or changed. Write every argument out in full, in your own \
@@ -3315,6 +3853,14 @@ fn refusal(
         }
         tools::FETCH => {
             let url = call.arguments["url"].as_str().unwrap_or_default();
+            // Asked to expand a deck, a model read the same three pages again.
+            if page_key(url).is_some_and(|page| draft.kept.contains(&page)) {
+                return Some(
+                    "this page was read when a file in this chat was made, and is kept with \
+                     it: read_document gives it with the file. Use it from there rather than \
+                     reading it again",
+                );
+            }
             if draft.given_fetches < MAX_GIVEN_FETCHES && is_given_link(&draft.asked, url) {
                 draft.given_fetches += 1;
                 *charge = Charge::GivenRead;
@@ -3640,7 +4186,8 @@ fn document_definitions() -> [ToolDefinition; 2] {
             name: MAKE_SLIDES.into(),
             description: "Make a PowerPoint presentation (.pptx) the user can download. A \
                           title slide, then one entry per slide: a short title, 3 to 6 short \
-                          bullets, optional speaker notes and an optional picture."
+                          bullets, optional speaker notes and an optional picture. To change \
+                          a deck made earlier in this chat, use edit_slides, not this."
                 .to_owned()
                 + REMAKE,
             input_schema: json!({
@@ -3666,6 +4213,44 @@ fn document_definitions() -> [ToolDefinition; 2] {
             }),
         },
     ]
+}
+
+fn edit_slides_definition() -> ToolDefinition {
+    let slide = document_definitions()[1].input_schema["properties"]["slides"]["items"].clone();
+    let mut change = slide.clone();
+    change["properties"]["slide"] =
+        json!({ "type": "integer", "minimum": 2, "description": "the slide to change" });
+    change["required"] = json!(["slide"]);
+    let mut insert = slide;
+    insert["properties"]["after"] = json!({
+        "type": "integer", "minimum": 1,
+        "description": "the new slide goes after this one; 1 puts it first after the title slide"
+    });
+    insert["required"] = json!(["after", "title"]);
+    ToolDefinition {
+        name: EDIT_SLIDES.into(),
+        description: "Change a deck made in this chat without writing it out again: only \
+                      what changes is sent, and every other slide stays as it is. Slides are \
+                      numbered as the deck now stands, the title slide being 1, and all the \
+                      numbers in one call refer to the deck before it. `title` and `subtitle` \
+                      are the title slide's: the person's name, faculty number, course or \
+                      date go in the subtitle, one per line, never on a new slide. `change` \
+                      replaces the fields given of a slide and keeps the rest; `insert` adds \
+                      slides; `remove` takes slides out. Without `deck`, the latest deck. The \
+                      result lists the slides the deck now has."
+            .into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "deck": { "type": "string", "description": "the title the deck was made with" },
+                "title": { "type": "string" },
+                "subtitle": { "type": "string" },
+                "change": { "type": "array", "items": change },
+                "insert": { "type": "array", "items": insert },
+                "remove": { "type": "array", "items": { "type": "integer", "minimum": 2 } }
+            }
+        }),
+    }
 }
 
 fn add_to_document_definition() -> ToolDefinition {
@@ -3899,7 +4484,9 @@ fn project_rule(project: &crate::projects::Context) -> String {
                  the answer, and before any web search or page read. Pass the question as query. \
                  When a file may be in another language, also pass queries with the question in \
                  that language, up to three wordings in all. You may limit the search with file, \
-                 or with page and page_to. If nothing fits, search once more with different words. \
+                 with page and page_to, or with section when the question names a chapter or \
+                 section; project_outline lists a file's chapters and sections with their pages, \
+                 and read_project_file reads one by its heading. If nothing fits, search once more with different words. \
                  {fallback} Cite passages by their numbers, as you would web results. To \
                  read one passage, one page, or a short stretch, use read_project_file. To \
                  summarise a whole file, make a study guide for every chapter, or compare \
@@ -3922,8 +4509,9 @@ fn project_rule(project: &crate::projects::Context) -> String {
     if project.has_ready() {
         rule.push_str(
             "\n\nA page marked like [page 55: p. 35] is page 35 as the book prints it, which is \
-             the number people use: give pages by that number and ask for them by it.",
+             the number people use: give pages by that number and ask for them by it.\n\n",
         );
+        rule.push_str(STUDY_RULE);
     }
     if !project.pending.is_empty() {
         let listed: Vec<String> = project
@@ -3944,6 +4532,30 @@ fn project_rule(project: &crate::projects::Context) -> String {
     }
     rule
 }
+
+/// The page draws these blocks as a quiz it grades and as cards to flip and keep.
+const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz block; asked \
+     for flashcards, a ```flashcards block. Each holds one JSON object and nothing else, and \
+     the reply around it is a line or two at most: the page draws the block as a quiz that \
+     grades each choice, or as cards to flip and keep, so never repeat the questions, answers \
+     or cards outside it. Build every question and card from the project's files, from \
+     passages you searched or read in this reply (for a chapter or a page range, search or \
+     read that part first), and give each the number of the passage it came from as source, \
+     when it has one, and its page. Write them in the person's language even when the file \
+     is in another. A quiz is {\"title\": \"...\", \"questions\": [{\"q\": \"...\", \
+     \"options\": [\"...\", \"...\", \"...\", \"...\"], \"answer\": 2, \"explain\": \"...\", \
+     \"source\": 3, \"page\": 41}]}, where answer is the index of the right option, counted \
+     from 0; for a short-answer question leave out options and give answer as the model \
+     answer's text. Ask ten questions unless told otherwise, mostly multiple choice with four \
+     plausible options and the right one in varying places, and test understanding, not \
+     wording. The explanation says in a sentence or two why the answer is right. Flashcards \
+     are {\"title\": \"...\", \"cards\": [{\"front\": \"...\", \"back\": \"...\", \"source\": 3, \
+     \"page\": 41}]}, fifteen unless told otherwise, one fact, term or idea each, with a short \
+     back. Maths in either is LaTeX between $ signs, each backslash doubled for JSON. When \
+     the person sends their quiz results, grade any short answers, explain each mistake with \
+     its page, and name the topics to go over again. A study guide is an ordinary reply in \
+     Markdown: the key ideas, terms with their definitions, a worked example where the file \
+     has one, and a short summary, each point citing its page.";
 
 /// The project's note and how to keep it.
 fn project_memory(project: &crate::projects::Context) -> String {
@@ -4229,9 +4841,12 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      say that in one line instead of making a file. A letter, CV or form to print, send or \
      fill in is made with make_document. If you find a mistake in a document, deck or spreadsheet you just made, make it \
      again with the fix rather than describing the mistake. When new material arrives \
-     for a document made earlier in this chat, offer to add it with add_to_document; for a \
-     deck or a spreadsheet, read it back with read_document and make it again with the \
-     addition. When a document, deck, spreadsheet or picture you \
+     for a document made earlier in this chat, offer to add it with add_to_document; change \
+     a deck with edit_slides, sending only what changes; for a spreadsheet, read it back with \
+     read_document and make it again with the addition. A change asked for on a given slide, \
+     such as the title slide, goes on that slide, not on a new one. Say what a file holds, \
+     how many slides or sheets and what is where, only from the list its tool result gives, \
+     never from what you meant to put in it. When a document, deck, spreadsheet or picture you \
      were asked to make or change was not made in this reply, say so first; never write as \
      though the file holds what is only in this message. A figure from a page read in an \
      earlier reply is read again before it goes into a document, deck or spreadsheet: you no \
@@ -4360,6 +4975,81 @@ pub(crate) mod tests {
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
         assert!(bg.contains("not of a word or name they quote"));
         assert!(en.contains("not a site's front page") && en.contains("is at least two"));
+    }
+
+    #[test]
+    fn a_made_files_hollow_outline_points_to_the_file_in_saved_history() {
+        let hollow = "[dino elided 198 bytes of this earlier argument. The call ran as sent; read the file if you need what it wrote.]";
+        let slides = json!({ "title": "Deck", "slides": [{ "title": "One", "notes": hollow }] });
+        let search = json!({ "query": hollow });
+        let mut qwen = json!([{ "role": "assistant", "content": "", "tool_calls": [
+            { "id": "a", "type": "function", "function": { "name": "make_slides", "arguments": slides.to_string() } },
+            { "id": "b", "type": "function", "function": { "name": "web_search", "arguments": search.to_string() } }
+        ]}, { "role": "user", "content": "expand it" }]);
+        point_to_kept_outlines(&mut qwen);
+        let pointed: Value = serde_json::from_str(
+            qwen[0]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pointed, json!({ "title": "Deck", "outline": OUTLINE_KEPT }));
+        assert_eq!(
+            qwen[0]["tool_calls"][1]["function"]["arguments"],
+            search.to_string(),
+            "only a made file's outline is kept elsewhere"
+        );
+        assert!(qwen[1].get("tool_calls").is_none(), "{qwen}");
+
+        let mut anthropic = json!([{ "role": "assistant", "content": [
+            { "type": "text", "text": "Made." },
+            { "type": "tool_use", "id": "a", "name": "edit_slides", "input": { "deck": "Deck", "insert": [{ "after": 1, "title": "x", "notes": hollow }] } }
+        ]}]);
+        point_to_kept_outlines(&mut anthropic);
+        assert_eq!(
+            anthropic[0]["content"][1]["input"],
+            json!({ "outline": OUTLINE_KEPT })
+        );
+        assert_eq!(anthropic[0]["content"][0]["text"], "Made.");
+    }
+
+    #[test]
+    fn slides_are_changed_by_their_numbers_in_the_deck_as_it_stands() {
+        let deck = json!({ "title": "T", "slides": [
+            { "title": "A", "bullets": ["a"] }, { "title": "B" }, { "title": "C" }
+        ]});
+        let edited = edit_slides(
+            deck.clone(),
+            &json!({
+                "remove": [3],
+                "change": [{ "slide": 4, "title": "C2" }],
+                "insert": [{ "after": 1, "title": "First" }, { "after": 3, "title": "After B" }]
+            }),
+        )
+        .unwrap();
+        let titles: Vec<&str> = edited["slides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, ["First", "A", "After B", "C2"]);
+        assert_eq!(edited["title"], "T");
+        assert!(
+            edit_slides(
+                deck.clone(),
+                &json!({ "change": [{ "slide": 1, "title": "x" }] })
+            )
+            .unwrap_err()
+            .contains("slides 2 to 4")
+        );
+        assert!(edit_slides(deck.clone(), &json!({ "remove": [9] })).is_err());
+        assert!(
+            edit_slides(deck.clone(), &json!({}))
+                .unwrap_err()
+                .contains("say what")
+        );
+        assert!(edit_slides(deck, &json!({ "insert": [{ "after": 2 }] })).is_err());
     }
 
     #[test]

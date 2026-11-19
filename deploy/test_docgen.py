@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Slide layout for deploy/docgen.py: a title that wraps moves the accent bar
+and the body below it rather than running into them."""
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from pptx import Presentation
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+import docgen  # noqa: E402
+
+ONE_LINE = "Inflation"
+# The deck that showed it: two lines at 44 pt, with the bar drawn through the second.
+TWO_LINES = "Финансова геоикономика и монетарен плурализъм"
+LONG_SLIDE = "Механизми за трансмисия на паричната политика при плаващ валутен курс и свободни капиталови потоци"
+
+
+def build(spec):
+    with tempfile.TemporaryDirectory() as work:
+        out = Path(work) / "deck.pptx"
+        subprocess.run(
+            [sys.executable, str(ROOT / "docgen.py"), str(out)],
+            input=json.dumps({"kind": "pptx", **spec}),
+            text=True,
+            check=True,
+        )
+        return Presentation(str(out))
+
+
+def shapes(slide):
+    named = {shape.name: shape for shape in slide.shapes}
+    return named["title"], named["accent"], [s for s in slide.shapes if s.name == "text"]
+
+
+def check(slide, lines):
+    title, bar, rest = shapes(slide)
+    size = title.text_frame.paragraphs[0].runs[0].font.size.pt
+    estimated = docgen.wrapped(title.text_frame.text, size, title.width.inches - 2 * docgen.INSET_X)
+    assert estimated == lines, (title.text_frame.text, estimated)
+    bottom = title.top + title.height
+    assert title.height.inches >= lines * size * docgen.LEADING / 72, title.height.inches
+    assert bar.top >= bottom, (bar.top, bottom)
+    for shape in rest:
+        assert shape.top > bar.top + bar.height, (shape.name, shape.top, bar.top)
+    return size
+
+
+def main():
+    for title in (ONE_LINE, TWO_LINES):
+        deck = build(
+            {
+                "title": title,
+                "subtitle": "Мария Иванова\nФак. № 12345",
+                "slides": [{"title": ONE_LINE, "bullets": ["a"]}, {"title": LONG_SLIDE, "bullets": ["b"]}],
+            }
+        )
+        first, short, long = deck.slides
+        assert check(first, 1 if title == ONE_LINE else 2) == 44
+        assert check(short, 1) == 32
+        check(long, 2)
+        subtitle = shapes(first)[2][0].text_frame
+        assert [p.text for p in subtitle.paragraphs] == ["Мария Иванова", "Фак. № 12345"]
+    # Past two lines at the largest size, the font comes down before the title goes to three.
+    size, _ = docgen.fit_title(TWO_LINES * 2, (44, 40, 36, 32), 11.733)
+    assert size < 44, size
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()

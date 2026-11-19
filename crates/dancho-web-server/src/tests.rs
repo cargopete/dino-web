@@ -2123,7 +2123,8 @@ fn fake_docgen() -> (crate::docs::DocGen, std::path::PathBuf) {
     std::fs::write(
         &script,
         format!(
-            "cat >> {seen}; echo >> {seen}; printf 'PK-fake-office-file' > \"$1\"\n",
+            "cat >> {seen}; echo >> {seen}; printf 'PK-fake-office-file' > \"$1\"; \
+             printf 'PDF-fake' > \"$1.pdf\"\n",
             seen = seen.display()
         ),
     )
@@ -2321,6 +2322,177 @@ async fn documents_and_slides() {
         .unwrap()
         .1;
     assert_eq!(refused["ok"], false);
+}
+
+/// The deck chat of 2026-11-18: a name for the title slide, then "expand it".
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_deck_is_changed_in_place_from_its_kept_outline_and_pages() {
+    let (docgen, seen) = fake_docgen();
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let page = "https://www.bis.org/publ/arpdf/ar2025e3.htm";
+    let factory = scripted(vec![
+        vec![
+            searching("s1"),
+            calling(
+                "m1",
+                "make_slides",
+                json!({ "title": "Геоикономика", "subtitle": "Курсова работа", "slides": [
+                    { "title": "Въведение", "bullets": ["a"] },
+                    { "title": "Пари", "bullets": ["b"] }
+                ]}),
+            ),
+            saying("Ready."),
+        ],
+        vec![
+            calling(
+                "e1",
+                "edit_slides",
+                json!({ "subtitle": "Курсова работа\nМария Иванова, фак. № 12345" }),
+            ),
+            saying("Added to the title slide."),
+        ],
+        vec![
+            calling("r1", "read_document", json!({})),
+            calling("f1", "web_fetch", json!({ "url": page })),
+            calling(
+                "c1",
+                "make_slides",
+                json!({ "title": "Геоикономика", "outline": crate::chat::OUTLINE_KEPT }),
+            ),
+            calling(
+                "e2",
+                "edit_slides",
+                json!({
+                    "change": [{ "slide": 2, "notes": "обяснение" }],
+                    "insert": [{ "after": 3, "title": "Токенизация", "bullets": ["c"] }]
+                }),
+            ),
+            saying("Expanded."),
+        ],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(
+        Engine::new(pool.clone(), tools, factory.clone())
+            .with_files(store)
+            .with_docgen(docgen)
+            .with_extractor(fake_extractor()),
+    );
+    let id = new_chat(&app).await;
+    let ask = |content: &'static str| {
+        let (app, id) = (app.clone(), id.clone());
+        async move {
+            let (_, body) = send(
+                &app,
+                "POST",
+                &format!("/api/chats/{id}/messages"),
+                Some(json!({ "content": content })),
+            )
+            .await;
+            sse_events(&body)
+        }
+    };
+    let results = |from: usize| -> Vec<String> {
+        factory.inputs.lock().unwrap()[from..]
+            .iter()
+            .filter_map(|input| match input {
+                TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let specs = || -> Vec<Value> {
+        std::fs::read_to_string(&seen)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+
+    let events = ask("Make me a deck on geoeconomics").await;
+    let file = &events.iter().find(|(n, _)| n == "file").unwrap().1;
+    assert!(
+        file["pdf"].as_str().unwrap().contains("/api/files/"),
+        "{file}"
+    );
+    let made = results(0);
+    assert!(
+        made[1].contains(
+            "The deck has 3 slides: 1 (title slide) \"Геоикономика\", under it \"Курсова работа\"; \
+             2 \"Въведение\"; 3 \"Пари\"."
+        ),
+        "{}",
+        made[1]
+    );
+    // A page read while making it, kept with the deck as a fetch would keep it.
+    sqlx::query("UPDATE made_documents SET sources = ?")
+        .bind(
+            json!([{ "url": page, "title": "BIS", "text": "Tokenisation unifies ledgers." }])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let before = factory.inputs.lock().unwrap().len();
+    ask("add my name and faculty number to the title slide").await;
+    let edited = specs().pop().unwrap();
+    assert_eq!(
+        edited["subtitle"],
+        "Курсова работа\nМария Иванова, фак. № 12345"
+    );
+    assert_eq!(
+        edited["slides"].as_array().unwrap().len(),
+        2,
+        "no new slide"
+    );
+    assert_eq!(edited["pdf"], true);
+    let said = results(before);
+    assert!(
+        said[0].contains("The deck has 3 slides")
+            && said[0].contains("under it \"Курсова работа / Мария Иванова, фак. № 12345\""),
+        "{}",
+        said[0]
+    );
+
+    let before = factory.inputs.lock().unwrap().len();
+    ask("add explanation and expand").await;
+    let said = results(before);
+    assert!(
+        said[0].contains("pages read when it was made")
+            && said[0].contains("Tokenisation unifies ledgers.")
+            && said[0].contains("edit_slides"),
+        "{}",
+        said[0]
+    );
+    assert!(said[1].contains("kept with it"), "{}", said[1]);
+    assert!(
+        said[2].contains("nothing was made") && said[2].contains("edit_slides"),
+        "{}",
+        said[2]
+    );
+    let expanded = specs().pop().unwrap();
+    let titles: Vec<&str> = expanded["slides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Въведение", "Пари", "Токенизация"]);
+    assert_eq!(expanded["slides"][0]["notes"], "обяснение");
+    assert_eq!(expanded["slides"][0]["bullets"], json!(["a"]));
+    assert!(said[3].contains("The deck has 4 slides"), "{}", said[3]);
+
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    let chat: Value = serde_json::from_str(&body).unwrap();
+    let last = &chat["messages"][5]["files"][0];
+    assert_eq!(last["name"], "Геоикономика.pptx");
+    let (status, _, pdf) = call(&app, "GET", last["pdf"].as_str().unwrap(), None, None).await;
+    assert_eq!((status, pdf.as_str()), (StatusCode::OK, "PDF-fake"));
 }
 
 #[tokio::test]
@@ -3571,6 +3743,21 @@ if grep -q printed "$1"; then
   done
   exit 0
 fi
+if grep -q chapters "$1"; then
+  printf '[file pages=40]\n'
+  i=1
+  while [ $i -le 40 ]; do
+    printf '[page %d]\n' $i
+    if [ $((i % 10)) -eq 1 ]; then printf '# Chapter %d\n' $((i / 10 + 1)); fi
+    if [ $((i % 10)) -eq 4 ]; then printf '## %d.3 Deposits\n' $((i / 10 + 1)); fi
+    if [ $((i % 10)) -eq 5 ]; then printf 'Депозитът в глава %d е %d евро.\n' $((i / 10 + 1)) $(( (i / 10 + 1) * 100 )); fi
+    j=0
+    while [ $j -lt 130 ]; do printf 'Общи условия и разпоредби, ред %d на страница %d.\n' $j $i; j=$((j+1)); done
+    printf '\n'
+    i=$((i+1))
+  done
+  exit 0
+fi
 if grep -q slides "$1"; then
   printf '[file pages=2]\n[slide 1]\nУводен слайд.\n\n[slide 2]\nДепозитът се връща в края на наема.\n'
   exit 0
@@ -3896,11 +4083,13 @@ async fn projects_share_instructions_and_files() {
             _ => None,
         })
         .unwrap();
+    // The passage opens with the end of page 41, so a sentence cut by the
+    // page break is whole, and is cited at page 42, where its own text starts.
     assert!(
         found.starts_with(&format!(
-            "[1] big.pdf, p. 42\n/api/files/{}#page=42\nНаемателят плаща депозит от 1000 евро.",
+            "[1] big.pdf, p. 42\n/api/files/{}#page=42\nОбщи условия и разпоредби, ред ",
             big["id"].as_str().unwrap()
-        )),
+        )) && found.contains("на страница 41.\n[page 42]\nНаемателят плаща депозит от 1000 евро."),
         "{found}"
     );
 
@@ -4048,9 +4237,8 @@ async fn a_project_citation_opens_the_printed_page() {
     // Page 22 is the one the book prints; the PDF has it as page 42.
     let book_url = format!("/api/files/{book}#page=42");
     assert!(
-        results[0].starts_with(&format!(
-            "[1] book.pdf, p. 22\n{book_url}\n[page 42: p. 22]\nНаемателят плаща депозит"
-        )),
+        results[0].starts_with(&format!("[1] book.pdf, p. 22\n{book_url}\nОбщи условия"))
+            && results[0].contains("на страница 41.\n[page 42: p. 22]\nНаемателят плаща депозит"),
         "{}",
         results[0]
     );
@@ -4116,6 +4304,117 @@ async fn a_project_citation_opens_the_printed_page() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_project_file_is_read_by_section_and_outline() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling("o1", "project_outline", json!({ "name": "course.pdf" })),
+            calling(
+                "s1",
+                "search_project",
+                json!({ "query": "депозитът", "section": "3.3" }),
+            ),
+            calling(
+                "r1",
+                "read_project_file",
+                json!({ "name": "course.pdf", "section": "2.3 Deposits" }),
+            ),
+            saying("300 euro [1]."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Курс" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, upload) = upload_named(&app, "course.pdf", b"%PDF-1.7 chapters").await;
+    let file = upload["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(await_file(&app, &id, &file).await["status"], "ready");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какъв е депозитът в 3.3?" })),
+    )
+    .await;
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "project_outline")
+    );
+    let results: Vec<String> = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .collect();
+    let outline = &results[0];
+    assert!(
+        outline.contains("- Chapter 3 (page 21)\n  - 3.3 Deposits (page 24)"),
+        "{outline}"
+    );
+    // Only section 3.3 is searched, though every chapter says the same words.
+    let found = &results[1];
+    assert!(found.contains("Депозитът в глава 3 е 300 евро."), "{found}");
+    assert!(
+        !found.contains("глава 2") && !found.contains("глава 4"),
+        "{found}"
+    );
+    assert!(found.contains("§ Chapter 3 › 3.3 Deposits"), "{found}");
+    let read = &results[2];
+    assert!(
+        read.starts_with("[course.pdf, section 2.3 Deposits.]\n[page 14]\n## 2.3 Deposits"),
+        "{read}"
+    );
+    assert!(read.contains("Депозитът в глава 2 е 200 евро."), "{read}");
+    assert!(!read.contains("# Chapter 3"), "{read}");
 }
 
 async fn post_bytes(
@@ -5330,8 +5629,11 @@ async fn a_refused_file_can_be_sent_again_after_the_time_for_searching() {
     };
     let said = &results[0].output.content;
     assert!(results[0].output.is_error);
+    // Not "in your own words": the file is there to be read or changed in place.
     assert!(
-        said.contains("nothing was made") && said.contains("call again"),
+        said.contains("nothing was made")
+            && said.contains("edit_slides")
+            && said.contains("read_document"),
         "{said}"
     );
     assert!(!said.contains("No more tool calls"), "{said}");
@@ -6799,6 +7101,7 @@ fn ask(query: &str) -> crate::retrieve::Ask {
         file: None,
         page: None,
         page_to: None,
+        section: None,
     }
 }
 
@@ -7920,9 +8223,8 @@ async fn a_follow_up_in_a_project_gets_the_passages_its_last_answer_cited() {
         "{asked}"
     );
     assert!(
-        asked.contains(&format!(
-            "[1] big.pdf, p. 42\n/api/files/{file}#page=42\nНаемателят плаща депозит от 1000 евро."
-        )),
+        asked.contains(&format!("[1] big.pdf, p. 42\n/api/files/{file}#page=42\n"))
+            && asked.contains("[page 42]\nНаемателят плаща депозит от 1000 евро."),
         "{asked}"
     );
     assert!(asked.ends_with("Разкажи повече за точка 1."), "{asked}");
@@ -8762,4 +9064,199 @@ async fn a_project_remembers_across_its_chats_and_finds_what_they_said() {
             .iter()
             .any(|t| t == "update_memory")
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
+    let quiz = "Ето теста.\n\n```quiz\n{\"title\": \"Депозит\", \"questions\": [{\"q\": \"Колко е депозитът?\", \
+                \"options\": [\"500\", \"1000\"], \"answer\": 1, \"source\": 1, \"page\": 42}, \
+                {\"q\": \"Какво е $\\\\frac{1}{2}$ [1]?\", \"answer\": \"Половина\"}]}\n```";
+    let factory = scripted(vec![vec![
+        calling("s1", "search_project", json!({ "query": "депозит" })),
+        saying(quiz),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, body) = send(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Учебник" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, book) = upload_named(&app, "big.pdf", b"%PDF-1.7 big").await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/files"),
+        Some(json!({ "file": book["id"] })),
+    )
+    .await;
+    let file = json(&body)["id"].as_str().unwrap().to_owned();
+    assert_eq!(await_file(&app, &project, &file).await["status"], "ready");
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Изпитай ме за депозита" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("```quiz block"), "{prompt}");
+    assert!(prompt.contains("```flashcards block"), "{prompt}");
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let reply = json(&body)["messages"][1].clone();
+    // The block is the page's to draw: no citation is linked inside it.
+    assert!(
+        reply["content"]
+            .as_str()
+            .unwrap()
+            .ends_with(&quiz[quiz.find("```").unwrap()..]),
+        "{reply}"
+    );
+    assert!(
+        reply["sources"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains("#page="),
+        "{reply}"
+    );
+
+    let cards = format!("/api/projects/{project}/cards");
+    let card = |front: &str| json!({ "front": front, "back": "1000 евро", "page": 42, "source_url": "/api/files/x#page=42" });
+    let (status, body) = send(
+        &app,
+        "POST",
+        &cards,
+        Some(json!({ "deck": "Депозит", "cards": [card("Депозит?"), card("Кога се връща?"), card("  ")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(json(&body), json!({ "added": 2, "kept": 0 }));
+    let (_, body) = send(
+        &app,
+        "POST",
+        &cards,
+        Some(json!({ "cards": [card("Депозит?")] })),
+    )
+    .await;
+    assert_eq!(
+        json(&body),
+        json!({ "added": 0, "kept": 1 }),
+        "the same front is kept once"
+    );
+    let (status, _) = send(&app, "POST", &cards, Some(json!({ "cards": [] }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(&app, "GET", "/api/projects/nope/cards/due", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, body) = send(&app, "GET", &format!("{cards}/due"), None).await;
+    let due = json(&body);
+    assert_eq!(
+        due.as_array().unwrap().len(),
+        2,
+        "new cards are due at once: {due}"
+    );
+    assert_eq!(due[0]["deck"], "Депозит");
+    assert_eq!(due[0]["page"], 42);
+    let first = due[0]["id"].as_str().unwrap();
+    let second = due[1]["id"].as_str().unwrap();
+    let tomorrow = (time::OffsetDateTime::now_utc().date() + time::Duration::days(1)).to_string();
+
+    let review = |card: &str| format!("{cards}/{card}/review");
+    let (status, body) = send(
+        &app,
+        "POST",
+        &review(first),
+        Some(json!({ "grade": "good" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json(&body),
+        json!({ "due_on": tomorrow, "interval_days": 1 })
+    );
+    let (_, body) = send(
+        &app,
+        "POST",
+        &review(second),
+        Some(json!({ "grade": "again" })),
+    )
+    .await;
+    assert_eq!(
+        json(&body)["interval_days"],
+        0,
+        "a forgotten card stays due today"
+    );
+    let (status, _) = send(
+        &app,
+        "POST",
+        &review(first),
+        Some(json!({ "grade": "perfect" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = send(
+        &app,
+        "POST",
+        &review("nope"),
+        Some(json!({ "grade": "good" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, body) = send(&app, "GET", &format!("{cards}/due"), None).await;
+    assert_eq!(json(&body).as_array().unwrap().len(), 1);
+    assert_eq!(json(&body)[0]["id"], second);
+
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/quizzes"),
+        Some(
+            json!({ "title": "Депозит", "score": 1, "total": 2, "missed": ["Колко е депозитът?"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/quizzes"),
+        Some(json!({ "title": "x", "score": 3, "total": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, body) = send(&app, "GET", &format!("/api/projects/{project}/study"), None).await;
+    let study = json(&body);
+    assert_eq!(study["cards"], 2);
+    assert_eq!(study["due"], 1);
+    assert_eq!(study["next_due"], tomorrow.as_str());
+    assert_eq!(study["quizzes"][0]["score"], 1);
+    assert_eq!(study["quizzes"][0]["missed"], json!(["Колко е депозитът?"]));
+
+    let (status, _) = send(&app, "DELETE", &format!("/api/projects/{project}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM study_cards")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the cards go with their project");
 }

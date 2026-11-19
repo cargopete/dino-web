@@ -285,6 +285,7 @@ async fn search_project(
         file: None,
         page: None,
         page_to: None,
+        section: None,
     };
     let found =
         crate::projects::search(&engine.pool, engine.embeddings.as_deref(), &id, &ask).await?;

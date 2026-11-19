@@ -144,6 +144,8 @@ pub struct Ask {
     pub file: Option<String>,
     pub page: Option<i64>,
     pub page_to: Option<i64>,
+    /// Only passages whose section path names this, such as "4.3" or a chapter title.
+    pub section: Option<String>,
 }
 
 /// One passage after fusion and reranking, best first.
@@ -164,6 +166,7 @@ struct Scope {
     file_id: Option<String>,
     page: Option<i64>,
     page_to: Option<i64>,
+    section: Option<String>,
 }
 
 struct Lists {
@@ -492,6 +495,12 @@ async fn scope(pool: &SqlitePool, project: &str, ask: &Ask) -> anyhow::Result<Sc
         file_id,
         page,
         page_to,
+        section: ask
+            .section
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -558,6 +567,10 @@ async fn lexical_ids(pool: &SqlitePool, scope: &Scope, matching: &str) -> anyhow
            AND (? IS NULL OR project_passages.file_id = ?) \
            AND (? IS NULL OR project_passages.page >= ?) \
            AND (? IS NULL OR project_passages.page <= ?) \
+           AND (? IS NULL OR (instr(project_passages.text, '§ ') BETWEEN 1 AND 7 \
+             AND instr(substr(project_passages.text, instr(project_passages.text, '§ '), \
+               instr(substr(project_passages.text, instr(project_passages.text, '§ ')) || char(10), \
+               char(10))), ?) > 0)) \
          ORDER BY rank LIMIT ?",
     )
     .bind(matching)
@@ -568,6 +581,8 @@ async fn lexical_ids(pool: &SqlitePool, scope: &Scope, matching: &str) -> anyhow
     .bind(scope.page)
     .bind(scope.page_to)
     .bind(scope.page_to)
+    .bind(&scope.section)
+    .bind(&scope.section)
     .bind(LEXICAL_LIMIT)
     .fetch_all(pool)
     .await?;
@@ -594,7 +609,10 @@ async fn vectors(
          WHERE v.project_id = ? AND v.model = ? AND pf.status = 'ready' AND pf.enabled = 1 \
            AND (? IS NULL OR v.file_id = ?) \
            AND (? IS NULL OR p.page >= ?) \
-           AND (? IS NULL OR p.page <= ?)",
+           AND (? IS NULL OR p.page <= ?) \
+           AND (? IS NULL OR (instr(p.text, '§ ') BETWEEN 1 AND 7 \
+             AND instr(substr(p.text, instr(p.text, '§ '), \
+               instr(substr(p.text, instr(p.text, '§ ')) || char(10), char(10))), ?) > 0))",
     )
     .bind(&scope.project)
     .bind(embeddings.model())
@@ -1331,12 +1349,14 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         let scope = Scope {
             project: "p".into(),
             file_id: None,
             page: None,
             page_to: None,
+            section: None,
         };
         for query in [
             "Why did the empire fall?",
@@ -1379,6 +1399,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         let found = texts_of_hits(&pool, Some(&embeddings), &paraphrase).await;
         let collapse = found
@@ -1399,6 +1420,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         let found = texts_of_hits(&pool, None, &both).await;
         assert!(
@@ -1411,6 +1433,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         let found = texts_of_hits(&pool, None, &contract).await;
         assert!(
@@ -1427,6 +1450,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         passage(
             &pool,
@@ -1450,6 +1474,7 @@ mod tests {
             file: Some("notes".into()),
             page: None,
             page_to: None,
+            section: None,
         };
         let found = texts_of_hits(&pool, Some(&embeddings), &wrong_file).await;
         assert!(
@@ -1462,6 +1487,7 @@ mod tests {
             file: Some("history.pdf".into()),
             page: Some(9),
             page_to: Some(11),
+            section: None,
         };
         let found = texts_of_hits(&pool, Some(&embeddings), &wrong_page).await;
         assert!(
@@ -1477,6 +1503,7 @@ mod tests {
                 file: Some("no such file".into()),
                 page: None,
                 page_to: None,
+                section: None,
             },
         )
         .await;
@@ -1499,5 +1526,69 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(vectors, 0);
+    }
+
+    /// The real embedder and reranker on a question in one language about a
+    /// passage in the other, and on a paraphrase. Run with `QWEN_API_KEY` set:
+    /// `cargo test live_search -- --ignored`.
+    #[tokio::test]
+    #[ignore = "calls the Qwen embedding and rerank APIs"]
+    async fn live_search_crosses_languages_and_paraphrase() {
+        let key = std::env::var("QWEN_API_KEY").expect("QWEN_API_KEY");
+        let base = std::env::var("DANCHO_WEB_API_BASE")
+            .unwrap_or_else(|_| "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into());
+        let embeddings = Embeddings::qwen(key, &base, DEFAULT_MODEL, DEFAULT_DIMS);
+        let pool = project().await;
+        file(&pool, "en", "history.pdf").await;
+        file(&pool, "bg", "договор.pdf").await;
+        let english = [
+            "The Western Roman Empire collapsed after a long decline, and its disintegration left the former provinces without a central government.",
+            "The empire's trade routes carried grain from Egypt to the capital each year.",
+            "Photosynthesis stores the energy of sunlight in the leaves of the plant.",
+            "The quadratic formula solves any equation of degree two.",
+            "Mitochondria release energy from glucose during cellular respiration.",
+            "The printing press spread books and literacy across Europe after 1450.",
+        ];
+        for (page, text) in (1..).zip(english) {
+            passage(&pool, "en", text, page).await;
+        }
+        let bulgarian = [
+            "Наемателят плаща депозит от 1000 евро, който се връща при напускане на жилището.",
+            "Договорът се сключва за срок от една година и може да бъде продължен.",
+            "Наемът се заплаща до пето число на всеки месец по банков път.",
+            "Наемодателят поема ремонта на покрива и на водопроводната инсталация.",
+        ];
+        for (page, text) in (1..).zip(bulgarian) {
+            passage(&pool, "bg", text, page).await;
+        }
+        index_file(&pool, &embeddings, "p", "en").await.unwrap();
+        index_file(&pool, &embeddings, "p", "bg").await.unwrap();
+        let ask = |query: &str| Ask {
+            queries: vec![query.into()],
+            file: None,
+            page: None,
+            page_to: None,
+            section: None,
+        };
+        for (query, wanted) in [
+            ("Защо се разпадна империята?", "collapsed"),
+            (
+                "Как растенията складират енергия от слънцето?",
+                "Photosynthesis",
+            ),
+            (
+                "How much is the security deposit and is it refunded?",
+                "депозит",
+            ),
+            ("Who fixes a leaking roof?", "покрива"),
+            ("Why did Rome fall apart?", "collapsed"),
+        ] {
+            let found = texts_of_hits(&pool, Some(&embeddings), &ask(query)).await;
+            let place = found.iter().position(|text| text.contains(wanted));
+            assert!(
+                place.is_some_and(|place| place < 3),
+                "{query}: {place:?} in {found:?}"
+            );
+        }
     }
 }

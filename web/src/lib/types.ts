@@ -21,14 +21,15 @@ export type Message = {
   truncated?: boolean;
 };
 
-export type FileRef = { id: string; url: string; name: string; media_type: string };
+// `pdf`: the same document or deck as a PDF, for a phone with no Office.
+export type FileRef = { id: string; url: string; name: string; media_type: string; pdf?: string };
 
 export type Level = "light" | "normal" | "ultra";
 export type Model = { key: string; name: string; level: Level; default: boolean; expensive?: boolean; backup?: { key: string; name: string } };
 
 export type Upload = { id: string; url: string; media_type: string };
 
-export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string };
+export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string; deck?: string };
 
 export type Rating = 1 | -1;
 
@@ -197,4 +198,27 @@ export type PlanUsage = {
   users: { today: UserUsage[]; month: UserUsage[] };
   quota_exhausted: { at: string; error: string } | null;
   console_url: string;
+};
+
+export type Grade = "again" | "hard" | "good" | "easy";
+
+export type NewCard = { front: string; back: string; source_title?: string; source_url?: string; page?: number };
+
+export type StudyCard = {
+  id: string;
+  deck: string;
+  front: string;
+  back: string;
+  source_title: string | null;
+  source_url: string | null;
+  page: number | null;
+  reps: number;
+  due_on: string;
+};
+
+export type StudyOverview = {
+  cards: number;
+  due: number;
+  next_due: string | null;
+  quizzes: { title: string; score: number; total: number; missed: string[]; taken_at: string }[];
 };

@@ -40,3 +40,14 @@ the API on the ThinkPad, deploys the web to Vercel, and checks that
 `/api/health` reports the new version. The sidebar footer shows the release
 and commit, and both halves when they differ; each reply's trace records the
 release that wrote it.
+
+The API host needs, besides the Python packages in `deploy/requirements.txt`,
+LibreOffice to give every made deck and document a PDF beside it:
+
+```sh
+sudo apt-get install -y libreoffice-impress libreoffice-writer fonts-liberation fonts-dejavu
+```
+
+`fonts-liberation` matches Arial's widths, which the slide layout is measured
+in, and has Cyrillic. Without LibreOffice the original file is still offered
+and the trace notes why there is no PDF.

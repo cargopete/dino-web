@@ -4,9 +4,9 @@ import { useEffect, useRef } from "react";
 import type { Turn } from "@/lib/thread";
 import { TurnView } from "./TurnView";
 
-type Props = { turns: Turn[]; names: Record<string, string>; busy: boolean; ghost: boolean; restore?: (text: string) => string; onSend: (text: string) => void; onContinue?: () => void; onSplit?: (replyId: string) => void; onBranch?: (replyId: string) => void; project?: string };
+type Props = { turns: Turn[]; names: Record<string, string>; busy: boolean; ghost: boolean; project?: string | null; restore?: (text: string) => string; onSend: (text: string) => void; onContinue?: () => void; onSplit?: (replyId: string) => void; onBranch?: (replyId: string) => void };
 
-export function Thread({ turns, names, busy, ghost, restore, onSend, onContinue, onSplit, onBranch, project }: Props) {
+export function Thread({ turns, names, busy, ghost, project, restore, onSend, onContinue, onSplit, onBranch }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
 
@@ -26,7 +26,7 @@ export function Thread({ turns, names, busy, ghost, restore, onSend, onContinue,
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-8 sm:px-6" aria-live="polite" aria-busy={turns.some((t) => t.streaming)}>
         {turns.map((t, i) => (
-          <TurnView key={t.key} turn={t} names={names} latest={i === turns.length - 1} ghost={ghost} restore={restore} onSend={busy ? undefined : onSend} onContinue={busy ? undefined : onContinue} onSplit={busy ? undefined : onSplit} onBranch={busy || ghost ? undefined : onBranch} project={project} />
+          <TurnView key={t.key} turn={t} names={names} latest={i === turns.length - 1} ghost={ghost} project={project} restore={restore} onSend={busy ? undefined : onSend} onContinue={busy ? undefined : onContinue} onSplit={busy ? undefined : onSplit} onBranch={busy || ghost ? undefined : onBranch} />
         ))}
       </div>
     </div>

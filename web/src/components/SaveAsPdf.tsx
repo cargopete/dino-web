@@ -90,6 +90,7 @@ blockquote { margin: 8pt 0; padding-left: 10pt; border-left: 2pt solid #ccc; col
 .katex-html, nav.contents { display: none; }
 .katex-display { margin: 8pt 0; text-align: center; } .katex-display math { display: block math; }
 .diagram { margin: 10pt 0; break-inside: avoid; } .diagram svg { max-width: 100%; height: auto; }
+.study-live { display: none; } .study-print[hidden] { display: block; }
 figure { margin: 10pt 0; } figure img { max-width: 100%; max-height: 120mm; }
 h2.sources { font-size: 11pt; margin-top: 20pt; border-top: 1px solid #ddd; padding-top: 10pt; }
 h2.sources + ol { font-size: 9pt; color: #444; } h2.sources + ol span { color: #888; word-break: break-all; }
