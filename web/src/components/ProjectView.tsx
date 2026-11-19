@@ -12,7 +12,7 @@ import { FilePreview } from "./FilePreview";
 import { ProjectSearch } from "./ProjectSearch";
 import { ProjectSettings } from "./ProjectSettings";
 import { StudyPanel } from "./StudyPanel";
-import { IconChevron, IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
+import { IconChevron, IconClose, IconDownload, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 12000;
 const ACCEPT = [DOCUMENT_ACCEPT, ...PHOTO_TYPES, RECORDING_ACCEPT].join(",");
@@ -723,6 +723,16 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                           <button type="button" onClick={() => void retry(f.id)} className="label shrink-0 text-accent hover:underline">
                             {t.fileRetry}
                           </button>
+                        )}
+                        {f.status === "ready" && (
+                          <a
+                            href={`${f.url}${f.url.includes("?") ? "&" : "?"}download=1`}
+                            aria-label={`${t.download}: ${f.name}`}
+                            title={t.download}
+                            className={`${icon} size-7 hover:text-ink`}
+                          >
+                            <IconDownload width={14} height={14} />
+                          </a>
                         )}
                         <button
                           type="button"
