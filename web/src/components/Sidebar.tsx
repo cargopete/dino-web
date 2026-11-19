@@ -79,7 +79,7 @@ export function Sidebar({
   const search = useChatSearch();
   const release = useRelease();
   const field = useRef<HTMLInputElement>(null);
-  // A project's chats are listed on its own page, unless the projects did not load.
+  // A project's chats are listed under it while it is open, unless the projects did not load.
   const loose = pinnedFirst(projectsFailed ? chats : chats.filter((c) => !c.project_id));
   const [over, setOver] = useState<string | null>(null);
   const hover = (target: string) => (on: boolean) => setOver((o) => (on ? target : o === target ? null : o));
@@ -210,6 +210,23 @@ export function Sidebar({
                     >
                       {p.name}
                     </button>
+                    {p.id === activeProject && chats.some((c) => c.project_id === p.id) && (
+                      <ul className="mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-line pl-1.5">
+                        {pinnedFirst(chats.filter((c) => c.project_id === p.id)).map((c) => (
+                          <ChatItem
+                            key={c.id}
+                            chat={c}
+                            active={c.id === activeId}
+                            onSelect={() => onSelect(c.id)}
+                            onRename={(t) => onRename(c.id, t)}
+                            onDelete={() => onDelete(c.id)}
+                            projects={projects}
+                            onMove={(project) => onMove(c.id, project)}
+                            onPin={(pinned) => onPin(c.id, pinned)}
+                          />
+                        ))}
+                      </ul>
+                    )}
                   </li>
                 ))}
               </ul>
