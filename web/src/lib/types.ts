@@ -82,8 +82,13 @@ export type ProjectFile = {
 export type FilePreview = { name: string; part: number; parts: number; text: string };
 // "whole": the files go to the model in full; "search": it searches them;
 // "mixed": the short ones go in full and the long ones are searched.
+export type MemoryMode = "default" | "project_only";
 export type Project = ProjectSummary & ProjectSettings & {
   instructions: string;
+  // A note the model keeps for the project, which the person can edit.
+  memory: string;
+  // "project_only": its chats leave out the person's own note and the family's.
+  memory_mode: MemoryMode;
   files: ProjectFile[];
   mode: "whole" | "search" | "mixed";
   limits: { files: number; chars: number };

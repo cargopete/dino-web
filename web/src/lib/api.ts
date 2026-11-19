@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FilePreview, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FilePreview, FileRef, Me, MemoryMode, Model, PlanUsage, Project, ProjectFile, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -106,7 +106,10 @@ export const api = {
     list: () => call<ProjectSummary[]>("/projects"),
     create: (name: string) => call<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) }),
     get: (id: string) => call<Project>(`/projects/${id}`),
-    update: (id: string, patch: { name?: string; instructions?: string } & Partial<Omit<ProjectSettings, "default_model"> & { default_model: string }>) =>
+    update: (
+      id: string,
+      patch: { name?: string; instructions?: string; memory?: string; memory_mode?: MemoryMode } & Partial<Omit<ProjectSettings, "default_model"> & { default_model: string }>,
+    ) =>
       call<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
     remove: (id: string, keepChats = false) =>
       call<void>(`/projects/${id}${keepChats ? "?keep_chats=true" : ""}`, { method: "DELETE" }),
