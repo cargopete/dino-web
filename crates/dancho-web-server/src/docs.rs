@@ -41,6 +41,18 @@ pub struct DocGen {
     args: Vec<String>,
 }
 
+/// What the model is told when the server, not the outline, is at fault. The detail is logged.
+pub const HOST_FAULT: &str = "the file could not be made because of a fault on the server, not in \
+     the outline. Tell the person briefly that making the file failed on our side and to try again \
+     in a few minutes. Do not quote this message or any error text.";
+
+/// Whether the generator died of the host (a full disk, a permission) rather than the spec.
+fn host_fault(last: &str) -> bool {
+    ["OSError", "PermissionError", "MemoryError"]
+        .iter()
+        .any(|kind| last.starts_with(kind))
+}
+
 impl DocGen {
     pub fn parse(command: &str) -> Option<Self> {
         let mut parts = command.split_whitespace().map(str::to_owned);
@@ -76,6 +88,10 @@ impl DocGen {
         let result = async {
             if !output.status.success() {
                 let last = said.lines().last().unwrap_or("no message");
+                if host_fault(last) {
+                    tracing::error!("the document generator failed on the host: {said}");
+                    bail!(HOST_FAULT);
+                }
                 bail!("the document could not be built: {last}");
             }
             if tokio::fs::metadata(&out).await?.len() > MAX_BYTES {

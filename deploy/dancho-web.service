@@ -5,6 +5,9 @@ After=network-online.target
 [Service]
 EnvironmentFile=/home/pepe/dancho-web/ops/secrets.env
 WorkingDirectory=/home/pepe/dancho-web
+# /tmp on the ThinkPad is a 32G tmpfs shared with other users' jobs; it filled on 2026-11-19.
+Environment=TMPDIR=/home/pepe/dancho-web/data/tmp
+ExecStartPre=/bin/sh -c "rm -rf /home/pepe/dancho-web/data/tmp && mkdir -p /home/pepe/dancho-web/data/tmp"
 # A user unit cannot order itself after tailscaled, so wait for the tailnet address to exist.
 ExecStartPre=/bin/sh -c 'a=$${DANCHO_WEB_ADDR%%:*}; until ip -4 -o addr show | grep -qF " $$a/"; do sleep 1; done'
 TimeoutStartSec=120
