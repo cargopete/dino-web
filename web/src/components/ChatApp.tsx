@@ -22,6 +22,7 @@ import { WhatsNew } from "./WhatsNew";
 import { ProjectView } from "./ProjectView";
 import { markdownOf } from "./SaveAsWord";
 import { Sidebar } from "./Sidebar";
+import { SourceViewer, SourceViewerContext, type Viewed, viewed } from "./SourceViewer";
 import { Thread } from "./Thread";
 
 type Props = { me: Me; onUsage: () => void; onSignOut: () => void; onDeleteAccount: () => void };
@@ -62,6 +63,17 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   // A sensitive chat masks what is typed before it leaves the tab; a spoken message could not be.
   const callOffered = useCallOffered(c.mode !== "sensitive");
   const openDoc = doc && doc.chat === c.activeId ? doc.doc : null;
+  const [source, setSource] = useState<{ chat: string | null; source: Viewed } | null>(null);
+  const openSource = source && source.chat === c.activeId ? source.source : null;
+  const chat = c.activeId;
+  // A citation of a project file opens beside the chat; any other link opens as a link.
+  const viewSource = (s: Parameters<typeof viewed>[0]) => {
+    const found = viewed(s);
+    if (!found) return false;
+    setDoc(null);
+    setSource({ chat, source: found });
+    return true;
+  };
   const openReply = async (turn: Turn) => {
     const chat = c.activeId;
     if (!chat) return;
@@ -131,6 +143,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   };
 
   return (
+    <SourceViewerContext value={viewSource}>
     <div className="flex h-dvh overflow-hidden">
       <Sidebar
         chats={c.chats}
@@ -265,6 +278,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         />
       </main>
       {openDoc && <DocumentPanel key={openDoc.id} doc={openDoc} project={found?.project_id ?? null} revision={docRevision} onClose={() => setDoc(null)} />}
+      {openSource && !openDoc && <SourceViewer key={openSource.url} source={openSource} onClose={() => setSource(null)} />}
       {call && (
         <CallView
           ctx={call}
@@ -274,5 +288,6 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         />
       )}
     </div>
+    </SourceViewerContext>
   );
 }
