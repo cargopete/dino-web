@@ -3,9 +3,10 @@
 import { useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { Model, Project } from "@/lib/types";
+import type { MemoryMode, Model, Project } from "@/lib/types";
 
 const DESCRIPTION_LIMIT = 300;
+const MEMORY_LIMIT = 4000;
 
 type Props = {
   project: Project;
@@ -20,6 +21,8 @@ export function ProjectSettings({ project, models, onSaved }: Props) {
   const [web, setWeb] = useState(project.web_search);
   const [strict, setStrict] = useState(project.strict_grounding);
   const [starters, setStarters] = useState(project.starters.join("\n"));
+  const [memory, setMemory] = useState(project.memory);
+  const [memoryMode, setMemoryMode] = useState<MemoryMode>(project.memory_mode);
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -28,7 +31,9 @@ export function ProjectSettings({ project, models, onSaved }: Props) {
     model !== (project.default_model ?? "") ||
     web !== project.web_search ||
     strict !== project.strict_grounding ||
-    starters !== project.starters.join("\n");
+    starters !== project.starters.join("\n") ||
+    memory !== project.memory ||
+    memoryMode !== project.memory_mode;
 
   const save = async () => {
     setSaving(true);
@@ -40,10 +45,13 @@ export function ProjectSettings({ project, models, onSaved }: Props) {
         web_search: web,
         strict_grounding: strict,
         starters: starters.split("\n"),
+        memory,
+        memory_mode: memoryMode,
       });
       onSaved(next);
       setStarters(next.starters.join("\n"));
       setDescription(next.description);
+      setMemory(next.memory);
       setNote(t.saved);
     } catch (e) {
       setNote(e instanceof ApiError && e.code === "too_long" ? (e as Error).message : t.notSaved);
@@ -107,6 +115,24 @@ export function ProjectSettings({ project, models, onSaved }: Props) {
             onChange={(e) => setStarters(e.target.value)}
             className={`${field} resize-y leading-relaxed`}
           />
+        </label>
+        <label className="block text-sm text-muted">
+          {t.projectMemory}
+          <textarea
+            value={memory}
+            rows={3}
+            maxLength={MEMORY_LIMIT}
+            placeholder={t.projectMemoryEmpty}
+            onChange={(e) => setMemory(e.target.value)}
+            className={`${field} resize-y leading-relaxed`}
+          />
+        </label>
+        <label className="block text-sm text-muted">
+          {t.projectMemoryMode}
+          <select value={memoryMode} onChange={(e) => setMemoryMode(e.target.value as MemoryMode)} className={field}>
+            <option value="default">{t.projectMemoryDefault}</option>
+            <option value="project_only">{t.projectMemoryOnly}</option>
+          </select>
         </label>
         <div className="flex flex-wrap items-center justify-end gap-2">
           {note && (

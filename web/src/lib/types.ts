@@ -73,8 +73,13 @@ export type ProjectFile = {
 };
 // "whole": the files go to the model in full; "search": it searches them;
 // "mixed": the short ones go in full and the long ones are searched.
+export type MemoryMode = "default" | "project_only";
 export type Project = ProjectSummary & ProjectSettings & {
   instructions: string;
+  // A note the model keeps for the project, which the person can edit.
+  memory: string;
+  // "project_only": its chats leave out the person's own note and the family's.
+  memory_mode: MemoryMode;
   files: ProjectFile[];
   mode: "whole" | "search" | "mixed";
   limits: { files: number; chars: number };
@@ -180,4 +185,27 @@ export type PlanUsage = {
   users: { today: UserUsage[]; month: UserUsage[] };
   quota_exhausted: { at: string; error: string } | null;
   console_url: string;
+};
+
+export type Grade = "again" | "hard" | "good" | "easy";
+
+export type NewCard = { front: string; back: string; source_title?: string; source_url?: string; page?: number };
+
+export type StudyCard = {
+  id: string;
+  deck: string;
+  front: string;
+  back: string;
+  source_title: string | null;
+  source_url: string | null;
+  page: number | null;
+  reps: number;
+  due_on: string;
+};
+
+export type StudyOverview = {
+  cards: number;
+  due: number;
+  next_due: string | null;
+  quizzes: { title: string; score: number; total: number; missed: string[]; taken_at: string }[];
 };

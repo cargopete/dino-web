@@ -202,6 +202,8 @@ async fn merge_accounts(
     move_rows("feedback", &mut tx).await?;
     // Before the old row goes, or its projects take their chats with them.
     move_rows("projects", &mut tx).await?;
+    move_rows("study_cards", &mut tx).await?;
+    move_rows("study_quizzes", &mut tx).await?;
     sqlx::query(
         "INSERT INTO usage (user_id, day, messages, images) \
          SELECT ?, day, messages, images FROM usage WHERE user_id = ? \

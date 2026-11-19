@@ -18,7 +18,7 @@ export function plugins(contents: { label: string; prefix: string }): Pick<Optio
     remarkPlugins: [remarkGfm, [remarkMath, { singleDollarTextMath: false }]],
     rehypePlugins: [
       [rehypeKatex, { throwOnError: false, strict: "ignore" }],
-      [rehypeHighlight, { detect: false, plainText: ["mermaid"] }],
+      [rehypeHighlight, { detect: false, plainText: ["mermaid", "quiz", "flashcards"] }],
       [rehypeContents, contents],
     ],
   };

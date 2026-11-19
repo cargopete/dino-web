@@ -151,6 +151,7 @@ body {
 .md h2 { font-size: 1.2rem; }
 .md h3, .md h4 { font-size: 1.05rem; }
 .md > :first-child { margin-top: 0; }
+.md-inline { font-size: inherit; line-height: inherit; }
 .md a { color: var(--accent); text-decoration: underline; text-decoration-color: var(--border-hi); text-underline-offset: 3px; }
 .md a:hover { text-decoration-color: var(--accent); }
 .md ul, .md ol { padding-left: 1.4em; }

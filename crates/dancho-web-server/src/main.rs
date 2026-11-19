@@ -23,6 +23,7 @@ mod reply_text;
 mod report;
 mod retrieve;
 mod search;
+mod study;
 mod tools;
 mod trace;
 mod voice;
