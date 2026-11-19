@@ -56,14 +56,19 @@ export type ProjectFile = {
   ocr_pages: number;
   error: string | null;
   error_code: string | null;
+  // Ready files only: given to the model in full rather than searched.
+  in_context?: boolean;
 };
-// "whole": the files go to the model in full; "search": it searches them.
+// "whole": the files go to the model in full; "search": it searches them;
+// "mixed": the short ones go in full and the long ones are searched.
 export type Project = ProjectSummary & {
   instructions: string;
   files: ProjectFile[];
-  mode: "whole" | "search";
+  mode: "whole" | "search" | "mixed";
   limits: { files: number; chars: number };
   used: { files: number; chars: number };
+  in_context: { files: number; chars: number };
+  searched: { files: number; chars: number };
 };
 
 // `answering` is true while a reply is being written, perhaps from another tab.

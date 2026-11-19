@@ -29,6 +29,7 @@ function fileSummary(file: ProjectFile, t: Strings): string {
   if (file.ocr_pages > 0) bits.push(t.fileOcr(file.ocr_pages));
   if (file.empty_pages > 0) bits.push(t.fileEmpty(file.empty_pages));
   if (file.status === "ready") bits.push(t.fileChars(file.chars));
+  if (file.status === "ready" && file.in_context !== undefined) bits.push(file.in_context ? t.fileInContext : t.fileSearched);
   return bits.join(" · ");
 }
 
@@ -297,7 +298,11 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           </div>
           <p className="mt-1 text-sm text-muted">
             {t.projectFilesLead} {t.projectUsage(project.used.files, project.limits.files, project.used.chars, project.limits.chars)}
-            {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole" ? t.projectWhole : t.projectSearch}</>}
+            {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole"
+                  ? t.projectWhole
+                  : project.mode === "search"
+                    ? t.projectSearch
+                    : t.projectMixed(project.in_context.files, project.in_context.chars, project.searched.files, project.searched.chars)}</>}
             {project.files.some((f) => inflight(f.status)) && <> {t.projectWhileReading}</>}
           </p>
           <div

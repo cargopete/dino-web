@@ -27,8 +27,10 @@ pub const READ: &str = "read_project_file";
 pub const COVER: &str = "cover_project_file";
 /// What one read of a file returns: enough to write from, short of the whole book.
 pub const PART_CHARS: usize = 12_000;
-/// Up to this much text in all, the files go into the system prompt whole.
-pub const WHOLE_CHARS: i64 = 80_000;
+/// What files may take of the system prompt when a model's window is unknown.
+const WHOLE_CHARS: i64 = 80_000;
+/// A ceiling on that for any model: every character is billed on every message.
+const MAX_WHOLE_CHARS: i64 = 200_000;
 /// Enough files for a course.
 pub const MAX_FILES: i64 = 200;
 /// About five textbooks. A 900-page book is under 2M characters.
@@ -65,6 +67,9 @@ struct Project {
     mode: &'static str,
     limits: Limits,
     used: Used,
+    /// Ready text given whole in every chat, and ready text searched instead.
+    in_context: Used,
+    searched: Used,
 }
 
 #[derive(Serialize)]
@@ -95,6 +100,9 @@ struct ProjectFile {
     ocr_pages: i64,
     error: Option<String>,
     error_code: Option<String>,
+    /// For a ready file: it is given whole in every chat, not searched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_context: Option<bool>,
 }
 
 fn limits() -> Limits {
@@ -191,47 +199,96 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
     .bind(id)
     .fetch_all(&engine.pool)
     .await?;
-    let ready: i64 = rows
+    let ready: Vec<i64> = rows
         .iter()
         .filter(|row| row.status == "ready")
         .map(|row| row.chars)
-        .sum();
+        .collect();
+    let mut plan = in_context(&ready, whole_budget(&engine.default_model)).into_iter();
+    let mut given = Used { files: 0, chars: 0 };
+    let mut searched = Used { files: 0, chars: 0 };
     let usage = Used {
         files: i64::try_from(rows.len()).unwrap_or(i64::MAX),
-        chars: ready,
+        chars: ready.iter().sum(),
     };
     let files = rows
         .into_iter()
-        .map(|row| ProjectFile {
-            url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
-            id: row.file_id,
-            name: row.name,
-            media_type: row.media_type,
-            chars: row.chars,
-            status: row.status,
-            progress: row.progress,
-            pages: row.pages,
-            read_pages: row.read_pages,
-            empty_pages: row.empty_pages,
-            ocr_pages: row.ocr_pages,
-            error: row.error,
-            error_code: row.error_code,
+        .map(|row| {
+            let whole = (row.status == "ready").then(|| plan.next().unwrap_or(false));
+            if let Some(whole) = whole {
+                let count = if whole { &mut given } else { &mut searched };
+                count.files += 1;
+                count.chars += row.chars;
+            }
+            project_file(engine, row, whole)
         })
         .collect();
+    let mode = match (given.files, searched.files) {
+        (_, 0) => "whole",
+        (0, _) => "search",
+        _ => "mixed",
+    };
     Ok(Some(Project {
         id: id.to_owned(),
         name,
         updated_at,
         instructions,
         files,
-        mode: if ready > WHOLE_CHARS {
-            "search"
-        } else {
-            "whole"
-        },
+        mode,
         limits: limits(),
         used: usage,
+        in_context: given,
+        searched,
     }))
+}
+
+fn project_file(engine: &Engine, row: FileRow, in_context: Option<bool>) -> ProjectFile {
+    ProjectFile {
+        url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
+        id: row.file_id,
+        name: row.name,
+        media_type: row.media_type,
+        chars: row.chars,
+        status: row.status,
+        progress: row.progress,
+        pages: row.pages,
+        read_pages: row.read_pages,
+        empty_pages: row.empty_pages,
+        ocr_pages: row.ocr_pages,
+        error: row.error,
+        error_code: row.error_code,
+        in_context,
+    }
+}
+
+/// How many characters of files `model` is given whole: a quarter of its
+/// window at about three characters a token, within the two limits above.
+pub fn whole_budget(model: &str) -> i64 {
+    crate::models::profile(model)
+        .and_then(|profile| profile.context_window_tokens)
+        .map_or(WHOLE_CHARS, |tokens| {
+            (i64::from(tokens) * 3 / 4).clamp(WHOLE_CHARS, MAX_WHOLE_CHARS)
+        })
+}
+
+/// Which ready files, by length in the order they were added, are given
+/// whole. All of them when they fit; otherwise each short one that still
+/// fits, so a book added later never pushes out a contract added before it.
+pub fn in_context(lengths: &[i64], budget: i64) -> Vec<bool> {
+    if lengths.iter().sum::<i64>() <= budget {
+        return vec![true; lengths.len()];
+    }
+    let mut left = budget;
+    lengths
+        .iter()
+        .map(|&chars| {
+            let whole = chars <= budget / 3 && chars <= left;
+            if whole {
+                left -= chars;
+            }
+            whole
+        })
+        .collect()
 }
 
 #[derive(FromRow)]
@@ -489,21 +546,28 @@ async fn file_in(
     .fetch_optional(&mut *conn)
     .await
     .map_err(anyhow::Error::from)?;
-    Ok(row.map(|row| ProjectFile {
-        url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
-        id: row.file_id,
-        name: row.name,
-        media_type: row.media_type,
-        chars: row.chars,
-        status: row.status,
-        progress: row.progress,
-        pages: row.pages,
-        read_pages: row.read_pages,
-        empty_pages: row.empty_pages,
-        ocr_pages: row.ocr_pages,
-        error: row.error,
-        error_code: row.error_code,
-    }))
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let whole = if row.status == "ready" {
+        let ready: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT file_id, length(text) FROM project_files \
+             WHERE project_id = ? AND status = 'ready' ORDER BY added_at, name",
+        )
+        .bind(project)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(anyhow::Error::from)?;
+        let lengths: Vec<i64> = ready.iter().map(|(_, chars)| *chars).collect();
+        let plan = in_context(&lengths, whole_budget(&engine.default_model));
+        ready
+            .iter()
+            .position(|(id, _)| *id == row.file_id)
+            .and_then(|i| plan.get(i).copied())
+    } else {
+        None
+    };
+    Ok(Some(project_file(engine, row, whole)))
 }
 
 async fn touch(conn: &mut sqlx::SqliteConnection, project: &str) -> anyhow::Result<()> {
@@ -546,10 +610,10 @@ async fn remove_file(
 pub struct Context {
     pub name: String,
     pub instructions: String,
-    /// Each ready file's name and length in characters.
-    pub files: Vec<(String, i64)>,
-    /// Each ready file's name and text, when they are small enough to give whole.
-    pub whole: Option<Vec<(String, String)>>,
+    /// Ready files given whole, as name and text.
+    pub whole: Vec<(String, String)>,
+    /// Ready files too long to give whole, as name and length in characters.
+    pub searched: Vec<(String, i64)>,
     /// Files still being read, or that failed, as `(name, status, error)`.
     pub pending: Vec<(String, String, Option<String>)>,
     /// Ready files that were partly OCR'd or had pages with nothing to read.
@@ -558,11 +622,21 @@ pub struct Context {
 
 impl Context {
     pub fn searchable(&self) -> bool {
-        self.whole.is_none() && !self.files.is_empty()
+        !self.searched.is_empty()
+    }
+
+    pub fn has_ready(&self) -> bool {
+        !self.whole.is_empty() || !self.searched.is_empty()
     }
 }
 
-pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<Context>> {
+/// What a chat in the project on `model` is told, its files split by
+/// [`in_context`] at that model's budget.
+pub async fn context(
+    pool: &SqlitePool,
+    project: &str,
+    model: &str,
+) -> anyhow::Result<Option<Context>> {
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT name, instructions FROM projects WHERE id = ?")
             .bind(project)
@@ -571,8 +645,8 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
     let Some((name, instructions)) = row else {
         return Ok(None);
     };
-    let files: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT name, length(text) FROM project_files \
+    let files: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT file_id, name, length(text) FROM project_files \
          WHERE project_id = ? AND status = 'ready' ORDER BY added_at, name",
     )
     .bind(project)
@@ -597,28 +671,105 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
     .bind(project)
     .fetch_all(pool)
     .await?;
-    let total: i64 = files.iter().map(|f| f.1).sum();
-    let whole = if total > WHOLE_CHARS {
-        None
-    } else {
-        Some(
-            sqlx::query_as(
-                "SELECT name, text FROM project_files \
-                 WHERE project_id = ? AND status = 'ready' ORDER BY added_at, name",
-            )
-            .bind(project)
-            .fetch_all(pool)
-            .await?,
+    let lengths: Vec<i64> = files.iter().map(|f| f.2).collect();
+    let plan = in_context(&lengths, whole_budget(model));
+    let mut whole = Vec::new();
+    let mut searched = Vec::new();
+    for ((file, name, chars), given) in files.into_iter().zip(plan) {
+        if !given {
+            searched.push((name, chars));
+            continue;
+        }
+        let text: String = sqlx::query_scalar(
+            "SELECT text FROM project_files WHERE project_id = ? AND file_id = ?",
         )
-    };
+        .bind(project)
+        .bind(&file)
+        .fetch_one(pool)
+        .await?;
+        whole.push((name, text));
+    }
     Ok(Some(Context {
         name,
         instructions,
-        files,
         whole,
+        searched,
         pending,
         gaps,
     }))
+}
+
+/// About two pages of passages, enough to carry a follow-up on what was cited.
+const CITED_CHARS: usize = 8_000;
+
+/// The text behind each of `urls` that links a passage or a page of a ready
+/// file in this project, in order, up to [`CITED_CHARS`] in all. A page link
+/// brings every passage on that page.
+pub async fn cited(
+    pool: &SqlitePool,
+    project: &str,
+    files_base: &str,
+    urls: &[&str],
+) -> anyhow::Result<Vec<(usize, String)>> {
+    let prefix = format!("{files_base}/api/files/");
+    let mut out = Vec::new();
+    let mut total = 0;
+    for (i, url) in urls.iter().enumerate() {
+        let Some((file, anchor)) = url.strip_prefix(&prefix).and_then(|u| u.split_once('#')) else {
+            continue;
+        };
+        let texts: Vec<String> = if let Some(n) = anchor.strip_prefix("passage=") {
+            sqlx::query_scalar(
+                "SELECT p.text FROM project_passages p JOIN project_files pf \
+                   ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
+                 WHERE p.rowid = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready'",
+            )
+            .bind(n.parse::<i64>().unwrap_or(-1))
+            .bind(project)
+            .bind(file)
+            .fetch_all(pool)
+            .await?
+        } else if let Some(n) = anchor.strip_prefix("page=") {
+            sqlx::query_scalar(
+                "SELECT p.text FROM project_passages p JOIN project_files pf \
+                   ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
+                 WHERE p.page = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready' \
+                 ORDER BY p.rowid",
+            )
+            .bind(n.parse::<i64>().unwrap_or(-1))
+            .bind(project)
+            .bind(file)
+            .fetch_all(pool)
+            .await?
+        } else {
+            continue;
+        };
+        let text = texts
+            .into_iter()
+            .map(|text| strip_ocr(text).1)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.is_empty() {
+            continue;
+        }
+        let text = head(&text, CITED_CHARS.saturating_sub(total));
+        total += text.chars().count();
+        if text.is_empty() {
+            break;
+        }
+        out.push((i, text));
+    }
+    Ok(out)
+}
+
+/// Every ready file's text: what a figure said to come from the project must be in.
+pub async fn texts(pool: &SqlitePool, project: &str) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT text FROM project_files WHERE project_id = ? AND status = 'ready'",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// One part of a file, by number or by the page it holds, as `(label, text)`.
@@ -965,6 +1116,19 @@ mod tests {
         assert!(cut.iter().all(|p| p.chars().count() <= PART_CHARS));
         assert_eq!(cut.join("\n"), text);
         assert_eq!(parts(&"я".repeat(PART_CHARS * 2 + 5)).len(), 3);
+    }
+
+    #[test]
+    fn a_book_added_later_does_not_push_out_a_contract() {
+        assert_eq!(in_context(&[30_000, 40_000], 80_000), [true, true]);
+        assert_eq!(
+            in_context(&[30_000, 1_500_000, 20_000, 50_000], 120_000),
+            [true, false, true, false]
+        );
+        assert_eq!(in_context(&[90_000, 90_000], 120_000), [false, false]);
+        assert_eq!(whole_budget("no such model"), 80_000);
+        assert_eq!(whole_budget(crate::models::CLAUDE), 200_000);
+        assert!(whole_budget(crate::models::DEFAULT) > 80_000);
     }
 
     #[test]
