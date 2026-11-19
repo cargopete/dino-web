@@ -64,6 +64,9 @@ export function StudyPanel({ project }: { project: string }) {
               {t.studyReview}
             </button>
           )}
+          <a href={api.projects.ankiUrl(project)} download title={t.ankiHint} className="label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent">
+            {t.ankiExport}
+          </a>
         </div>
       )}
       {queue && !card && <p className="mt-2 text-sm text-muted">{t.studyFinished}</p>}

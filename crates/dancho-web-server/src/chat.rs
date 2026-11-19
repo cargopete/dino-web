@@ -1449,6 +1449,8 @@ impl Engine {
         });
         if ask.call {
             prompt.push_str(CALL_RULE);
+        } else if ask.chat.socratic {
+            prompt.push_str(SOCRATIC_RULE);
         }
         if !self.ghost && !project.as_ref().is_some_and(|p| p.project_only) {
             let family = db::family_note(&self.accounts).await?;
@@ -1806,6 +1808,7 @@ impl Engine {
                     None => std::future::pending().await,
                 }
             };
+            draft.recorder.mark("model_asked");
             // Stop closes `tx`; a model thinking in silence must still hear it.
             let mut stream = tokio::select! {
                 next = session.next(input) => match next {
@@ -1852,24 +1855,28 @@ impl Engine {
                             delta.insert_str(0, gap);
                         }
                         draft.text.push_str(&delta);
+                        draft.recorder.mark("first_text");
                         tx.send(Event::Text { text: delta }).await
                     }
                     ModelEvent::ReasoningDelta { text } => {
                         draft.recorder.reasoning(&text);
+                        draft.recorder.mark("first_reasoning");
                         tx.send(Event::Reasoning { text }).await
                     }
                     ModelEvent::Usage { usage } => {
                         draft.recorder.usage(&usage);
                         Ok(())
                     }
-                    // A long document is a minute or two of arguments, with
-                    // nothing else to show for it until the call is whole.
-                    ModelEvent::ToolCallStarted { id, name } if writes_file(&name) => {
+                    // Shown as soon as it starts: a long document is a minute or
+                    // two of arguments, and a call speaks its filler on this.
+                    ModelEvent::ToolCallStarted { id, name } => {
+                        draft.recorder.mark("tool_started");
                         announced.push(id.clone());
                         let input = json!({});
                         tx.send(Event::Tool { id, name, input }).await
                     }
                     ModelEvent::ToolCallCompleted { call } => {
+                        draft.recorder.mark("tool_called");
                         calls.push(call);
                         Ok(())
                     }
@@ -1908,6 +1915,7 @@ impl Engine {
                 }
             }
             if calls.is_empty() {
+                draft.recorder.mark("answered");
                 if draft.text.trim().is_empty() {
                     draft.text = std::mem::take(&mut narration);
                 }
@@ -4765,8 +4773,9 @@ const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz
      when it has one, and its page. Write them in the person's language even when the file \
      is in another. A quiz is {\"title\": \"...\", \"questions\": [{\"q\": \"...\", \
      \"options\": [\"...\", \"...\", \"...\", \"...\"], \"answer\": 2, \"explain\": \"...\", \
-     \"source\": 3, \"page\": 41}]}, where answer is the index of the right option, counted \
-     from 0; for a short-answer question leave out options and give answer as the model \
+     \"source\": 3, \"page\": 41, \"topic\": \"...\"}]}, where answer is the index of the right \
+     option, counted from 0, and topic names in two to five words the idea the question \
+     tests, the same words for questions on the same idea; for a short-answer question leave out options and give answer as the model \
      answer's text. Ask ten questions unless told otherwise, mostly multiple choice with four \
      plausible options and the right one in varying places, and test understanding, not \
      wording. The explanation says in a sentence or two why the answer is right. Flashcards \
@@ -4777,6 +4786,20 @@ const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz
      its page, and name the topics to go over again. A study guide is an ordinary reply in \
      Markdown: the key ideas, terms with their definitions, a worked example where the file \
      has one, and a short summary, each point citing its page.";
+
+const SOCRATIC_RULE: &str = "\n\nThis chat is in Socratic mode: the person is learning, \
+     and you tutor them rather than answer for them. Do not give the answer, the solution or \
+     the finished working, even when asked outright; say once, kindly, that this chat is for \
+     working it out together, and that they can switch Socratic off for a straight answer. \
+     Find what they already know, then ask one guiding question at a time, short and \
+     answerable, that moves them a step towards the answer, and wait for their reply. When \
+     they answer, say plainly whether it is right; if it is not, ask a smaller question or \
+     point to the idea they are missing, without correcting it for them. Ground each \
+     question in the project's files where there are any: search or read the passage first, \
+     and point them to its page so they can read it themselves, citing it as usual. When \
+     they reach the answer, confirm it, sum up the idea in a sentence or two, and offer a \
+     harder question on the same idea. Quizzes and flashcards, when asked for, are made as \
+     usual.";
 
 /// The project's note and how to keep it.
 fn project_memory(project: &crate::projects::Context) -> String {

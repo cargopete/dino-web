@@ -42,6 +42,7 @@ export const api = {
   getChat: (id: string) => call<Chat>(`/chats/${id}`),
   renameChat: (id: string, title: string) =>
     call<ChatSummary>(`/chats/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
+  setSocratic: (id: string, on: boolean) => call<void>(`/chats/${id}/socratic`, { method: "PUT", body: JSON.stringify({ on }) }),
   deleteChat: (id: string) => call<void>(`/chats/${id}`, { method: "DELETE" }),
   splitChat: (id: string, reply: string) =>
     call<ChatSummary>(`/chats/${id}/split`, { method: "POST", body: JSON.stringify({ reply }) }),
@@ -88,7 +89,7 @@ export const api = {
   // A call names its language; dictation leaves it to be guessed.
   transcribe: (audio: Blob, lang?: Lang) =>
     call<{ text: string }>(`/transcribe${lang ? `?lang=${lang}` : ""}`, { method: "POST", body: audio, headers: { "content-type": audio.type || "audio/webm" } }),
-  callTiming: (messageId: string, timing: { transcribed: number; first_text?: number; first_sound?: number; revived?: number; unheard?: number; pieces?: number; ignored?: number }) =>
+  callTiming: (messageId: string, timing: { transcribed: number; accepted?: number; first_text?: number; first_sound?: number; filler?: "tool" | "wait"; revived?: number; unheard?: number; pieces?: number; ignored?: number }) =>
     call<void>(`/messages/${messageId}/call-timing`, { method: "POST", body: JSON.stringify(timing) }),
   misheard: (questionId: string) => call<void>(`/messages/${questionId}/misheard`, { method: "POST" }),
   upload: (jpeg: Blob, ghost = false) =>
@@ -145,10 +146,11 @@ export const api = {
     study: (id: string) => call<StudyOverview>(`/projects/${id}/study`),
     addCards: (id: string, deck: string, cards: NewCard[]) =>
       call<{ added: number; kept: number }>(`/projects/${id}/cards`, { method: "POST", body: JSON.stringify({ deck, cards }) }),
+    ankiUrl: (id: string) => `${BASE}/api/projects/${id}/cards/anki`,
     dueCards: (id: string) => call<StudyCard[]>(`/projects/${id}/cards/due`),
     reviewCard: (id: string, card: string, grade: Grade) =>
       call<{ due_on: string; interval_days: number }>(`/projects/${id}/cards/${card}/review`, { method: "POST", body: JSON.stringify({ grade }) }),
-    addQuiz: (id: string, result: { title: string; score: number; total: number; missed: string[] }) =>
+    addQuiz: (id: string, result: { title: string; score: number; total: number; missed: string[]; weak: string[]; strong: string[]; lang: Lang }) =>
       call<void>(`/projects/${id}/quizzes`, { method: "POST", body: JSON.stringify(result) }),
   },
   documents: {
@@ -191,6 +193,7 @@ export type Outgoing = {
   texts?: { name: string; text: string }[];
   call?: boolean;
   research?: boolean;
+  socratic?: boolean;
 };
 
 // The reply being written in a chat, from its start. Ends at once when none is,
@@ -228,7 +231,7 @@ export async function* continueReply(id: string, lang: Lang, signal: AbortSignal
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files, sensitive, texts, call, research }: Outgoing,
+  { content, model, images, files, sensitive, texts, call, research, socratic }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
@@ -245,6 +248,7 @@ export async function* sendMessage(
       texts: texts?.length ? texts : undefined,
       call: call || undefined,
       research: research || undefined,
+      socratic,
     }),
     credentials: "include",
     signal,
