@@ -7,7 +7,108 @@ same questions go to Dancho in production and, as a baseline, to Claude through
 the Anthropic API. ChatGPT and Grok Projects have no API for projects, so they
 are run by hand with the protocol below.
 
-## Corpus
+There are two question sets. `questions.json` (v1, 40 questions) saturated:
+Dancho and Claude both answered all of it. `questions-v2.json` (60 questions)
+is the one to run now; the v1 description further down still applies to the
+harness, except where this section says otherwise.
+
+## Version 2
+
+### Corpus
+
+Three documents, listed in `corpus.json`:
+
+- **OpenStax Calculus Volume 1**, as in v1.
+- **OpenStax Calculus Volume 2, chapters 5 and 6** (Sequences and Series, Power
+  Series): PDF pages 381 to 542 of the web edition, cut by `fetch_corpus.py`
+  into a 162-page file, not committed (CC BY-NC-SA 4.0). Its mathematics is
+  drawn as vector graphics, so the text layer has the prose but almost no
+  formulas or table values: a system that reads only the text cannot see them.
+  Gold pages are pages of the cut file; the printed number is that plus 372.
+- **Производна**, the Bulgarian Wikipedia article, as in v1.
+
+All of Volume 2 would not fit in the Claude baseline's context next to
+Volume 1, which is why it is two chapters.
+
+### Questions
+
+| category | n | what it tests |
+|---|---|---|
+| multihop | 7 | a chain of results across distant chapters of Volume 1 |
+| near_miss | 8 | the book says something close to the question's premise but different (open vs closed intervals, an inconclusive test, the same theorem number in two books, a worked example whose statement and solution disagree) |
+| numeric | 8 | the book's exact values from worked examples |
+| drawn | 10 | a table value or formula that exists only as graphics in Volume 2 |
+| bg_paraphrase | 8 | Bulgarian questions that paraphrase English content without its words |
+| cross_doc | 8 | answers that need two documents |
+| long | 3 | a study guide, a comparison table and a quiz with an answer key, each scored item by item against a rubric |
+| unanswerable | 8 | topics next to covered ones (Raabe's test, Stirling's formula, Darboux's theorem...) that no document contains |
+
+`verify.py --questions questions-v2.json` checks every evidence snippet on its
+gold page, that each `drawn` value is missing from its page's text layer while
+its anchor text is there (each was also read off the rendered page), and that
+every unanswerable's terms occur in none of the documents. A strong model can
+compute some drawn values (a partial sum, a Maclaurin series) without reading
+the page; the judge's `refused` flag records an answer that says it could not
+find them in the documents, and those count as false refusals.
+
+### Measures added in v2
+
+- **Retrieval recall@k, without the model.** `retrieval.py` sends each
+  question's `queries` (short searches, one per hop, written as a person or the
+  model would type them; Bulgarian for the Bulgarian questions) to the project's
+  search endpoint, which runs the same retrieval as the model's search tool and
+  returns its top 8. It spends no messages. `recall±1` also counts a passage
+  that starts on the page before the gold page, because a passage is labelled
+  with its first page.
+- **Source recall, with the model.** `run_dancho.py` now records every passage
+  the reply was given (its document and PDF page) and every search the model
+  ran, so the score shows whether the gold page was among what the model read.
+- **Citation precision** per document: a cited page counts when it is within
+  one page of a gold page of the same document.
+- **Cost per answer.** Claude's from its token counts at list price. Dancho's
+  replies do not expose their cost (only research replies carry one, and
+  traces are admin-only), so its column says "not exposed".
+- **Truncation**: replies cut off at the output limit.
+
+### Running v2
+
+```sh
+.venv/bin/python scripts/projects-eval/fetch_corpus.py
+.venv/bin/python scripts/projects-eval/verify.py --questions questions-v2.json
+
+# once: adds the documents a project lacks (the QA account's "Projects benchmark",
+# 01a1f255-ef74-7706-8dc3-f8592dce4309, holds all three since 2026-11-19)
+.venv/bin/python scripts/projects-eval/setup_project.py --credentials qa-account.txt \
+    --questions questions-v2.json --project <id>
+
+.venv/bin/python scripts/projects-eval/retrieval.py --project <id> --credentials qa-account.txt \
+    --questions questions-v2.json --out scripts/projects-eval/results/v2-<date>-retrieval.jsonl
+
+# in batches: stops by itself when the day's messages run out; rerun the same
+# command on the next day (the allowance resets at 00:00 UTC) and it resumes
+.venv/bin/python scripts/projects-eval/run_dancho.py --project <id> --credentials qa-account.txt \
+    --questions questions-v2.json --out scripts/projects-eval/results/v2-<date>-dancho.jsonl [--max N] [--keep N]
+
+.venv/bin/python scripts/projects-eval/run_claude.py --questions questions-v2.json \
+    --out scripts/projects-eval/results/v2-<date>-claude.jsonl
+.venv/bin/python scripts/projects-eval/score.py scripts/projects-eval/results/v2-<date>-{dancho,claude}.jsonl \
+    --questions questions-v2.json --retrieval scripts/projects-eval/results/v2-<date>-retrieval.jsonl \
+    --report scripts/projects-eval/results/v2-RESULTS.md
+```
+
+Keep the date of the first batch in the file name for the whole run, so the
+later batches append to it. A full Dancho run is 60 messages, more than one
+day's 50; `--keep` leaves some of the day for other testing. The Claude
+baseline cost $15.23 for all 60 on 2026-11-19 (the corpus is about 692,000
+tokens, written once to the one-hour cache).
+
+ChatGPT and Grok follow the protocol below with `questions-v2.json`, all three
+files uploaded (`.corpus/calculus-volume-2-ch5-6.pdf` too), and
+`results/manual-template-v2.jsonl`; record citations with `"doc": "calc1"`,
+`"calc2"` or `"bg"`, and `"kind": "printed"` when the page is the printed
+number.
+
+## Corpus (v1)
 
 `corpus.json` lists it, with a hash per file:
 
@@ -18,7 +119,7 @@ are run by hand with the protocol below.
   CC BY-SA 4.0, oldid 12884312). Committed in `corpus/`, because Wikipedia
   renders the PDF from the latest revision and cannot pin one.
 
-## Questions
+## Questions (v1)
 
 `questions.json` holds 40 questions with gold answers and gold pages:
 
@@ -37,7 +138,7 @@ are run by hand with the protocol below.
 and that every term an unanswerable is about occurs nowhere in its document.
 Run it after editing the set.
 
-## Running
+## Running (v1)
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install anthropic pymupdf
