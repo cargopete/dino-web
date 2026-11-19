@@ -3536,7 +3536,9 @@ async fn admin_usage_adds_up_spend_per_user() {
 /// Like `fake_extractor`, and a PDF whose body says "big" is sixty pages long,
 /// with one sentence about a deposit on page 42. "scan" is a mixed scan:
 /// one OCR'd page and one page with nothing to read. "slow" pauses between
-/// pages. "bad" cannot be read. "retry" fails once, then reads.
+/// pages. "bad" cannot be read. "retry" fails once, then reads. "printed" is
+/// "big" with the book's own page numbers, twenty behind the PDF's. "slides"
+/// is a deck of two slides.
 fn project_extractor() -> crate::docs::Extractor {
     let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -3554,6 +3556,23 @@ fn project_extractor() -> crate::docs::Extractor {
     printf '\n'
     i=$((i+1))
   done
+  exit 0
+fi
+if grep -q printed "$1"; then
+  printf '[file pages=60]\n'
+  i=1
+  while [ $i -le 60 ]; do
+    if [ $i -gt 20 ]; then printf '[page %d: p. %d]\n' $i $((i-20)); else printf '[page %d]\n' $i; fi
+    if [ $i -eq 42 ]; then printf 'Наемателят плаща депозит от 1000 евро.\n'; fi
+    j=0
+    while [ $j -lt 40 ]; do printf 'Общи условия и разпоредби, ред %d на страница %d.\n' $j $i; j=$((j+1)); done
+    printf '\n'
+    i=$((i+1))
+  done
+  exit 0
+fi
+if grep -q slides "$1"; then
+  printf '[file pages=2]\n[slide 1]\nУводен слайд.\n\n[slide 2]\nДепозитът се връща в края на наема.\n'
   exit 0
 fi
 if grep -q slow "$1"; then
@@ -3906,6 +3925,184 @@ async fn projects_share_instructions_and_files() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body), json!([]));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_project_citation_opens_the_printed_page() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "s1",
+                "search_project",
+                json!({ "query": "депозит", "file": "book.pdf", "page": 22 }),
+            ),
+            calling(
+                "s2",
+                "search_project",
+                json!({ "query": "депозитът се връща", "file": "deck.csv" }),
+            ),
+            calling(
+                "r1",
+                "read_project_file",
+                json!({ "name": "book.pdf", "page": 22 }),
+            ),
+            saying("It is returned at the end [2]. It is 1000 euro [1]."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let mut ids = Vec::new();
+    for (name, bytes) in [
+        ("book.pdf", &b"%PDF-1.7 printed"[..]),
+        ("deck.csv", &b"slides,deck\n1,2\n"[..]),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/uploads")
+            .header("content-type", "application/octet-stream")
+            .header("x-filename", name)
+            .body(Body::from(bytes))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let upload: Value = serde_json::from_slice(&body).unwrap();
+        let file = upload["id"].as_str().unwrap().to_owned();
+        let (status, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/projects/{id}/files"),
+            None,
+            Some(json!({ "file": file })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(await_file(&app, &id, &file).await["status"], "ready");
+        ids.push(file);
+    }
+    let (book, deck) = (&ids[0], &ids[1]);
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какво пише на с. 22 за депозита?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let results: Vec<String> = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .collect();
+    // Page 22 is the one the book prints; the PDF has it as page 42.
+    let book_url = format!("/api/files/{book}#page=42");
+    assert!(
+        results[0].starts_with(&format!(
+            "[1] book.pdf, p. 22\n{book_url}\n[page 42: p. 22]\nНаемателят плаща депозит"
+        )),
+        "{}",
+        results[0]
+    );
+    let deck_url = format!("/api/projects/{id}/files/{deck}/text?page=2");
+    assert!(
+        results[1].starts_with(&format!("[2] deck.csv, p. 2\n{deck_url}\n")),
+        "{}",
+        results[1]
+    );
+    assert!(
+        results[2].contains("[page 42: p. 22]\nНаемателят плаща депозит"),
+        "{}",
+        results[2]
+    );
+
+    // Numbered as the reader meets them, with the sources in that order.
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(
+        done["content"],
+        format!("It is returned at the end [1]({deck_url}). It is 1000 euro [2]({book_url}).")
+    );
+    let urls: Vec<&str> = done["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(urls, [deck_url.as_str(), book_url.as_str()]);
+
+    // The PDF opens in the browser; the deck's slide is shown as its text.
+    let (status, headers, _) = call(&app, "GET", &format!("/api/files/{book}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let disposition = headers["content-disposition"].to_str().unwrap();
+    assert!(
+        disposition.starts_with("inline; filename="),
+        "{disposition}"
+    );
+    let (_, headers, _) = call(
+        &app,
+        "GET",
+        &format!("/api/files/{book}?download=1"),
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+    let (status, headers, body) = call(&app, "GET", &deck_url, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert!(body.contains("Депозитът се връща"), "{body}");
+    assert!(!body.contains("Уводен"), "{body}");
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{id}/files/{deck}/text?page=9"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 async fn post_bytes(
@@ -6787,7 +6984,7 @@ async fn a_shared_project_lets_each_role_do_only_its_part() {
     ];
     let reads = [
         ("GET", base.clone()),
-        ("GET", format!("{file}/text")),
+        ("GET", format!("{file}/preview")),
         ("GET", format!("/api/files/{contract}")),
     ];
     let attempt = async |cookie: &str, method: &str, uri: &str, body: &Value| {
@@ -7074,7 +7271,7 @@ async fn project_files_are_described_switched_off_replaced_restored_and_dropped(
         [("Наемен договор.pdf".to_owned(), "Подписан 2026.".to_owned())]
     );
 
-    let (status, _, body) = call(&app, "GET", &format!("{file_uri}/text"), None, None).await;
+    let (status, _, body) = call(&app, "GET", &format!("{file_uri}/preview"), None, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["parts"], 1);
     assert!(
