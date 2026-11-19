@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useI18n } from "@/lib/i18n";
 import type { ChatSummary, Me, ProjectSummary, SnippetPart } from "@/lib/types";
 import { useChatSearch, type ChatSearch } from "@/lib/useChatSearch";
-import { ChatItem } from "./ChatItem";
+import { CHAT_DRAG, ChatItem, pinnedFirst } from "./ChatItem";
 import { IconClose, IconPlus, IconRefresh, IconSearch } from "./Icons";
 import { InstallButton } from "./InstallButton";
 import { useEffect, useRef, useState } from "react";
@@ -30,7 +30,29 @@ type Props = {
   activeProject: string | null;
   onNewProject: () => void;
   onOpenProject: (id: string) => void;
+  onMove: (id: string, project: string | null) => void;
+  onPin: (id: string, pinned: boolean) => void;
 };
+
+// Where a dragged chat can be dropped: a project, or the list of chats in none.
+function dropTarget(onDrop: (chat: string) => void, setOver: (over: boolean) => void) {
+  return {
+    onDragOver: (e: React.DragEvent) => {
+      if (!e.dataTransfer.types.includes(CHAT_DRAG)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      setOver(true);
+    },
+    onDragLeave: () => setOver(false),
+    onDrop: (e: React.DragEvent) => {
+      setOver(false);
+      const chat = e.dataTransfer.getData(CHAT_DRAG);
+      if (!chat) return;
+      e.preventDefault();
+      onDrop(chat);
+    },
+  };
+}
 
 export function Sidebar({
   chats,
@@ -50,13 +72,17 @@ export function Sidebar({
   activeProject,
   onNewProject,
   onOpenProject,
+  onMove,
+  onPin,
 }: Props) {
   const { t } = useI18n();
   const search = useChatSearch();
   const release = useRelease();
   const field = useRef<HTMLInputElement>(null);
   // A project's chats are listed under it while it is open, unless the projects did not load.
-  const loose = projectsFailed ? chats : chats.filter((c) => !c.project_id);
+  const loose = pinnedFirst(projectsFailed ? chats : chats.filter((c) => !c.project_id));
+  const [over, setOver] = useState<string | null>(null);
+  const hover = (target: string) => (on: boolean) => setOver((o) => (on ? target : o === target ? null : o));
   return (
     <>
       <div
@@ -172,27 +198,34 @@ export function Sidebar({
                     <button
                       type="button"
                       onClick={() => onOpenProject(p.id)}
+                      {...dropTarget((chat) => onMove(chat, p.id), hover(p.id))}
                       aria-current={p.id === activeProject ? "page" : undefined}
                       className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-sm transition-colors duration-150 ${
-                        p.id === activeProject ? "border-line bg-elev text-ink" : "border-transparent text-muted hover:bg-elev hover:text-ink"
+                        over === p.id
+                          ? "border-accent bg-inset text-ink"
+                          : p.id === activeProject
+                            ? "border-line bg-elev text-ink"
+                            : "border-transparent text-muted hover:bg-elev hover:text-ink"
                       }`}
                     >
                       {p.name}
+                      {p.shared_by && <span className="label ml-1.5 normal-case tracking-normal text-faint">{t.sharedProject(p.shared_by)}</span>}
                     </button>
                     {p.id === activeProject && chats.some((c) => c.project_id === p.id) && (
                       <ul className="mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-line pl-1.5">
-                        {chats
-                          .filter((c) => c.project_id === p.id)
-                          .map((c) => (
-                            <ChatItem
-                              key={c.id}
-                              chat={c}
-                              active={c.id === activeId}
-                              onSelect={() => onSelect(c.id)}
-                              onRename={(t) => onRename(c.id, t)}
-                              onDelete={() => onDelete(c.id)}
-                            />
-                          ))}
+                        {pinnedFirst(chats.filter((c) => c.project_id === p.id)).map((c) => (
+                          <ChatItem
+                            key={c.id}
+                            chat={c}
+                            active={c.id === activeId}
+                            onSelect={() => onSelect(c.id)}
+                            onRename={(t) => onRename(c.id, t)}
+                            onDelete={() => onDelete(c.id)}
+                            projects={projects}
+                            onMove={(project) => onMove(c.id, project)}
+                            onPin={(pinned) => onPin(c.id, pinned)}
+                          />
+                        ))}
                       </ul>
                     )}
                   </li>
@@ -200,23 +233,28 @@ export function Sidebar({
               </ul>
             )
           )}
-          <p className="kicker px-2 pt-2 pb-2">{t.chats}</p>
-          {loose.length === 0 ? (
-            <p className="px-2.5 text-sm text-muted">{t.nothingYet}</p>
-          ) : (
-            <ul className="flex flex-col gap-0.5">
-              {loose.map((c) => (
-                <ChatItem
-                  key={c.id}
-                  chat={c}
-                  active={c.id === activeId}
-                  onSelect={() => onSelect(c.id)}
-                  onRename={(t) => onRename(c.id, t)}
-                  onDelete={() => onDelete(c.id)}
-                />
-              ))}
-            </ul>
-          )}
+          <div {...dropTarget((chat) => onMove(chat, null), hover(""))} className={`rounded-[8px] ${over === "" ? "bg-inset ring-1 ring-accent" : ""}`}>
+            <p className="kicker px-2 pt-2 pb-2">{t.chats}</p>
+            {loose.length === 0 ? (
+              <p className="px-2.5 pb-2 text-sm text-muted">{t.nothingYet}</p>
+            ) : (
+              <ul className="flex flex-col gap-0.5">
+                {loose.map((c) => (
+                  <ChatItem
+                    key={c.id}
+                    chat={c}
+                    active={c.id === activeId}
+                    onSelect={() => onSelect(c.id)}
+                    onRename={(t) => onRename(c.id, t)}
+                    onDelete={() => onDelete(c.id)}
+                    projects={projectsFailed ? undefined : projects}
+                    onMove={projectsFailed ? undefined : (project) => onMove(c.id, project)}
+                    onPin={(pinned) => onPin(c.id, pinned)}
+                  />
+                ))}
+              </ul>
+            )}
+          </div>
         </nav>
         <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} onMemory={onMemory} release={release} />
       </aside>
@@ -267,7 +305,7 @@ function Found({ search: { hits, pending, failed }, activeId, projects, onSelect
   );
 }
 
-function Marked({ parts }: { parts: SnippetPart[] }) {
+export function Marked({ parts }: { parts: SnippetPart[] }) {
   return parts.map((p, i) =>
     p.hit ? (
       <mark key={i} className="rounded-[2px] bg-wash-blue text-accent-ink">

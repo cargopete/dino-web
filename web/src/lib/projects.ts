@@ -4,7 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import type { ProjectSummary } from "./types";
 
-const summary = ({ id, name, updated_at }: ProjectSummary): ProjectSummary => ({ id, name, updated_at });
+const summary = (p: ProjectSummary & { owner?: { name: string } }): ProjectSummary => ({
+  id: p.id,
+  name: p.name,
+  updated_at: p.updated_at,
+  role: p.role,
+  shared_by: p.role && p.role !== "owner" ? (p.owner?.name ?? p.shared_by) : null,
+});
 
 export function useProjects() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);

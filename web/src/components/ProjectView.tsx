@@ -5,9 +5,10 @@ import { ApiError, api } from "@/lib/api";
 import { DOCUMENT_ACCEPT, kindOf, MAX_PROJECT_FILE_BYTES } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
-import type { ChatSummary, Project, ProjectFile, ProjectSummary } from "@/lib/types";
-import { ChatItem } from "./ChatItem";
+import type { ChatSummary, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
+import { ChatItem, pinnedFirst } from "./ChatItem";
 import { FilePreview } from "./FilePreview";
+import { ProjectSearch } from "./ProjectSearch";
 import { IconChevron, IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 4000;
@@ -47,12 +48,16 @@ type Props = {
   onOpenChat: (id: string) => void;
   onRenameChat: (id: string, title: string) => void;
   onDeleteChat: (id: string) => void;
+  projects: ProjectSummary[];
+  onMoveChat: (id: string, project: string | null) => void;
+  onPinChat: (id: string, pinned: boolean) => void;
   onChanged: (project: ProjectSummary) => void;
-  onDeleted: () => void;
+  // `kept` when its chats were moved out instead of deleted with it.
+  onDeleted: (kept: boolean) => void;
 };
 
-export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameChat, onDeleteChat, onChanged, onDeleted }: Props) {
-  const { t } = useI18n();
+export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, onDeleted }: Props) {
+  const { t, chatTitle } = useI18n();
   const [project, setProject] = useState<Project | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -67,6 +72,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<Sort>("added");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
+  const [order, setOrder] = useState<"recent" | "title">("recent");
   const picker = useRef<HTMLInputElement>(null);
   const replacer = useRef<HTMLInputElement>(null);
   const replacing = useRef<string | null>(null);
@@ -255,15 +262,33 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       return next;
     });
 
-  const remove = async () => {
-    if (!window.confirm(t.confirmDeleteProject(project.name))) return;
+  const remove = async (keepChats: boolean) => {
+    setDeleting(false);
     try {
-      await api.projects.remove(id);
-      onDeleted();
+      await api.projects.remove(id, keepChats);
+      onDeleted(keepChats);
     } catch (e) {
       setProblem((e as Error).message);
     }
   };
+  const askRemove = () => {
+    if (chats.length) setDeleting(true);
+    else if (window.confirm(t.confirmDeleteProject(project.name))) void remove(false);
+  };
+  const owner = project.role === "owner";
+  const editor = owner || project.role === "editor";
+  const leave = async () => {
+    if (!window.confirm(t.confirmLeaveProject(project.name))) return;
+    try {
+      await api.projects.removeMember(id, "me");
+      onDeleted(true);
+    } catch (e) {
+      setProblem((e as Error).message);
+    }
+  };
+  const listed = pinnedFirst(
+    order === "title" ? [...chats].sort((a, b) => chatTitle(a.title).localeCompare(chatTitle(b.title), undefined, { sensitivity: "base" })) : chats,
+  );
 
   const button =
     "rounded-[6px] border border-line-hi px-3 py-1.5 text-sm text-ink transition hover:border-accent hover:text-accent disabled:border-line disabled:text-faint disabled:hover:border-line";
@@ -293,12 +318,42 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
               <h1 className="min-w-0 flex-1 text-[clamp(1.4rem,4vw,1.9rem)] leading-[1.2] font-semibold tracking-[-0.03em] break-words">
                 {project.name}
               </h1>
-              <button type="button" onClick={() => setEditingName(true)} aria-label={`${t.rename}: ${project.name}`} title={t.rename} className={`${icon} hover:text-ink`}>
-                <IconPencil width={16} height={16} />
+              {owner && (
+                <>
+                  <button type="button" onClick={() => setEditingName(true)} aria-label={`${t.rename}: ${project.name}`} title={t.rename} className={`${icon} hover:text-ink`}>
+                    <IconPencil width={16} height={16} />
+                  </button>
+                  <button type="button" onClick={askRemove} aria-label={t.deleteProject} title={t.deleteProject} className={`${icon} hover:text-rust`}>
+                    <IconTrash width={16} height={16} />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {!owner && (
+            <p className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-muted">
+              <span>
+                {t.projectSharedBy(project.owner.name)} {!editor && t.projectViewerLead}
+              </span>
+              <button type="button" onClick={() => void leave()} className="label text-muted underline decoration-line-hi underline-offset-4 hover:text-rust">
+                {t.leaveProject}
               </button>
-              <button type="button" onClick={() => void remove()} aria-label={t.deleteProject} title={t.deleteProject} className={`${icon} hover:text-rust`}>
-                <IconTrash width={16} height={16} />
-              </button>
+            </p>
+          )}
+          {deleting && (
+            <div role="alertdialog" aria-label={t.deleteProject} className="mt-3 rounded-[10px] border border-line-hi bg-elev px-3.5 py-3 text-sm">
+              <p className="text-ink">{t.deleteProjectChats(project.name, chats.length)}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" autoFocus onClick={() => void remove(true)} className={button}>
+                  {t.keepChats}
+                </button>
+                <button type="button" onClick={() => void remove(false)} className={`${button} hover:border-rust hover:text-rust`}>
+                  {t.deleteChatsToo}
+                </button>
+                <button type="button" onClick={() => setDeleting(false)} className="label px-2 text-muted hover:text-ink">
+                  {t.cancel}
+                </button>
+              </div>
             </div>
           )}
           {problem && (
@@ -312,6 +367,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           )}
         </div>
 
+        <ProjectSearch project={id} onOpenChat={onOpenChat} />
+
         <section aria-labelledby="project-instructions">
           <h2 id="project-instructions" className="kicker">
             {t.projectInstructions}
@@ -323,6 +380,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
             rows={4}
             aria-labelledby="project-instructions"
             placeholder={t.projectInstructionsEmpty}
+            readOnly={!editor}
             onChange={(e) => {
               setDraft(e.target.value);
               setNote(null);
@@ -336,21 +394,27 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                 {note}
               </span>
             )}
-            <button type="button" onClick={() => void save()} disabled={saving || draft === null} className={button}>
-              {t.save}
-            </button>
+            {editor && (
+              <button type="button" onClick={() => void save()} disabled={saving || draft === null} className={button}>
+                {t.save}
+              </button>
+            )}
           </div>
         </section>
+
+        <Sharing project={project} owner={owner} onChanged={update} onProblem={setProblem} />
 
         <section aria-labelledby="project-files">
           <div className="flex items-center justify-between gap-3">
             <h2 id="project-files" className="kicker">
               {t.projectFiles}
             </h2>
-            <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
-              <IconPlus width={14} height={14} />
-              {t.addFiles}
-            </button>
+            {editor && (
+              <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
+                <IconPlus width={14} height={14} />
+                {t.addFiles}
+              </button>
+            )}
             <input
               ref={picker}
               type="file"
@@ -418,7 +482,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
             onDrop={(e) => {
               e.preventDefault();
               setOver(false);
-              void add(Array.from(e.dataTransfer.files));
+              if (editor) void add(Array.from(e.dataTransfer.files));
             }}
             className={`mt-3 rounded-[8px] ${over ? "bg-inset ring-1 ring-accent" : ""}`}
           >
@@ -443,7 +507,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                   return (
                     <li key={f.id} className={`rounded-[8px] border border-line bg-elev px-3 py-1.5 text-sm ${f.enabled ? "" : "opacity-70"}`}>
                       <div className="flex min-w-0 items-center gap-2.5">
-                        {many ? (
+                        {many && editor ? (
                           <input
                             type="checkbox"
                             checked={selected.has(f.id)}
@@ -467,7 +531,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                             {label}
                           </span>
                         )}
-                        {failed && (
+                        {failed && editor && (
                           <button type="button" onClick={() => void retry(f.id)} className="label shrink-0 text-accent hover:underline">
                             {t.fileRetry}
                           </button>
@@ -482,13 +546,16 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                         >
                           <IconChevron width={14} height={14} className={`transition-transform ${open === f.id ? "rotate-90" : ""}`} />
                         </button>
-                        <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
-                          <IconClose width={14} height={14} />
-                        </button>
+                        {editor && (
+                          <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
+                            <IconClose width={14} height={14} />
+                          </button>
+                        )}
                       </div>
                       {open === f.id && (
                         <FileDetails
                           file={f}
+                          editor={editor}
                           onNote={(description) => void changeFile(() => api.projects.changeFile(id, f.id, { description }))}
                           onSwitch={() => void changeFile(() => api.projects.changeFile(id, f.id, { enabled: !f.enabled }))}
                           onPreview={() => setPreviewing(f.id)}
@@ -551,12 +618,30 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
         </section>
 
         <section aria-labelledby="project-chats">
-          <h2 id="project-chats" className="kicker">
-            {t.projectChats}
-          </h2>
+          <div className="flex items-center justify-between gap-3">
+            <h2 id="project-chats" className="kicker">
+              {t.projectChats}
+            </h2>
+            {chats.length > 1 && (
+              <div role="radiogroup" aria-label={t.sortChats} className="flex rounded-[6px] border border-line-hi p-0.5">
+                {(["recent", "title"] as const).map((o) => (
+                  <button
+                    key={o}
+                    type="button"
+                    role="radio"
+                    aria-checked={order === o}
+                    onClick={() => setOrder(o)}
+                    className={`rounded-[4px] px-2 py-0.5 text-xs transition-colors ${order === o ? "bg-inset text-ink" : "text-muted hover:text-ink"}`}
+                  >
+                    {o === "recent" ? t.sortRecent : t.sortTitle}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           {chats.length ? (
             <ul className="mt-2 -mx-2.5 flex flex-col gap-0.5">
-              {chats.map((c) => (
+              {listed.map((c) => (
                 <ChatItem
                   key={c.id}
                   chat={c}
@@ -564,6 +649,9 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
                   onSelect={() => onOpenChat(c.id)}
                   onRename={(title) => onRenameChat(c.id, title)}
                   onDelete={() => onDeleteChat(c.id)}
+                  projects={projects}
+                  onMove={(project) => onMoveChat(c.id, project)}
+                  onPin={(pinned) => onPinChat(c.id, pinned)}
                 />
               ))}
             </ul>
@@ -579,6 +667,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
 
 type DetailsProps = {
   file: ProjectFile;
+  // A viewer sees the note and the text, and changes nothing.
+  editor: boolean;
   onNote: (description: string) => void;
   onSwitch: () => void;
   onPreview: () => void;
@@ -586,37 +676,45 @@ type DetailsProps = {
   onRestore: (version: string) => void;
 };
 
-function FileDetails({ file, onNote, onSwitch, onPreview, onReplace, onRestore }: DetailsProps) {
+function FileDetails({ file, editor, onNote, onSwitch, onPreview, onReplace, onRestore }: DetailsProps) {
   const { t } = useI18n();
   const link = "label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent disabled:text-faint disabled:no-underline";
   return (
     <div className="mt-2 flex flex-col gap-2.5 border-t border-line pt-2.5 pb-1">
-      <label className="flex flex-col gap-1">
-        <span className="label text-faint">{t.fileNote}</span>
-        <textarea
-          defaultValue={file.description}
-          maxLength={300}
-          rows={2}
-          placeholder={t.fileNotePlaceholder}
-          onBlur={(e) => {
-            if (e.currentTarget.value.trim() !== file.description) onNote(e.currentTarget.value);
-          }}
-          className="w-full resize-y rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
-        />
-      </label>
+      {editor ? (
+        <label className="flex flex-col gap-1">
+          <span className="label text-faint">{t.fileNote}</span>
+          <textarea
+            defaultValue={file.description}
+            maxLength={300}
+            rows={2}
+            placeholder={t.fileNotePlaceholder}
+            onBlur={(e) => {
+              if (e.currentTarget.value.trim() !== file.description) onNote(e.currentTarget.value);
+            }}
+            className="w-full resize-y rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+          />
+        </label>
+      ) : (
+        file.description && <p className="text-sm text-muted">{file.description}</p>
+      )}
       {!file.enabled && <p className="text-xs text-muted">{t.fileOffLead}</p>}
       <div className="flex flex-wrap gap-x-4 gap-y-1.5">
         <button type="button" onClick={onPreview} disabled={file.status !== "ready"} className={link}>
           {t.filePreview}
         </button>
-        <button type="button" onClick={onSwitch} className={link}>
-          {file.enabled ? t.fileSwitchOff : t.fileSwitchOn}
-        </button>
-        <button type="button" onClick={onReplace} className={link}>
-          {t.fileReplace}
-        </button>
+        {editor && (
+          <>
+            <button type="button" onClick={onSwitch} className={link}>
+              {file.enabled ? t.fileSwitchOff : t.fileSwitchOn}
+            </button>
+            <button type="button" onClick={onReplace} className={link}>
+              {t.fileReplace}
+            </button>
+          </>
+        )}
       </div>
-      {file.versions.length > 0 && (
+      {editor && file.versions.length > 0 && (
         <div>
           <p className="label text-faint">{t.fileVersions}</p>
           <ul className="mt-1 flex flex-col gap-1">
@@ -634,5 +732,111 @@ function FileDetails({ file, onNote, onSwitch, onPreview, onReplace, onRestore }
         </div>
       )}
     </div>
+  );
+}
+
+type SharingProps = {
+  project: Project;
+  owner: boolean;
+  onChanged: (project: Project) => void;
+  onProblem: (problem: string) => void;
+};
+
+// Who else is in the project. Only the owner adds, changes or removes them.
+function Sharing({ project, owner, onChanged, onProblem }: SharingProps) {
+  const { t } = useI18n();
+  const [username, setUsername] = useState("");
+  const [role, setRole] = useState<ProjectRole>("editor");
+  const [busy, setBusy] = useState(false);
+  const reason = (e: unknown) => (e instanceof ApiError && e.code && t.shareErrors[e.code]) || (e as Error).message;
+  const run = async (work: () => Promise<Project | void>) => {
+    setBusy(true);
+    try {
+      const next = await work();
+      onChanged(next ?? (await api.projects.get(project.id)));
+      return true;
+    } catch (e) {
+      onProblem(reason(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const share = async () => {
+    const name = username.trim();
+    if (!name) return;
+    if (await run(() => api.projects.addMember(project.id, name, role))) setUsername("");
+  };
+  if (!owner && project.members.length === 0) return null;
+  const roleName = (r: ProjectRole) => (r === "owner" ? t.roleOwner : r === "editor" ? t.roleEditor : t.roleViewer);
+  const field = "rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent";
+
+  return (
+    <section aria-labelledby="project-sharing">
+      <h2 id="project-sharing" className="kicker">
+        {t.projectSharing}
+      </h2>
+      {owner && <p className="mt-1 text-sm text-muted">{t.projectSharingLead}</p>}
+      <ul className="mt-3 flex flex-col gap-1.5 text-sm">
+        {!owner && (
+          <li className="flex items-center gap-3">
+            <span className="min-w-0 flex-1 truncate text-ink">{project.owner.name}</span>
+            <span className="label text-faint">{t.roleOwner}</span>
+          </li>
+        )}
+        {project.members.map((m) => (
+          <li key={m.id} className="flex items-center gap-3">
+            <span className="min-w-0 flex-1 truncate text-ink">{m.name}</span>
+            {owner ? (
+              <>
+                <select
+                  value={m.role}
+                  disabled={busy}
+                  onChange={(e) => void run(() => api.projects.changeMember(project.id, m.id, e.target.value as ProjectRole))}
+                  aria-label={`${m.name}: ${roleName(m.role)}`}
+                  className={field}
+                >
+                  <option value="editor">{t.roleEditor}</option>
+                  <option value="viewer">{t.roleViewer}</option>
+                </select>
+                <button type="button" disabled={busy} onClick={() => void run(() => api.projects.removeMember(project.id, m.id))} className="label text-muted hover:text-rust">
+                  {t.unshare}
+                </button>
+              </>
+            ) : (
+              <span className="label text-faint">{roleName(m.role)}</span>
+            )}
+          </li>
+        ))}
+        {owner && project.members.length === 0 && <li className="text-faint">{t.projectNotShared}</li>}
+      </ul>
+      {owner && (
+        <form
+          className="mt-3 flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void share();
+          }}
+        >
+          <input
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder={t.shareUsername}
+            aria-label={t.shareUsername}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            className={`min-w-0 flex-1 ${field}`}
+          />
+          <select value={role} onChange={(e) => setRole(e.target.value as ProjectRole)} aria-label={t.projectSharing} className={field}>
+            <option value="editor">{t.roleEditor}</option>
+            <option value="viewer">{t.roleViewer}</option>
+          </select>
+          <button type="submit" disabled={busy || !username.trim()} className="rounded-[6px] border border-line-hi px-3 py-1.5 text-sm text-ink transition hover:border-accent hover:text-accent disabled:border-line disabled:text-faint">
+            {t.share}
+          </button>
+        </form>
+      )}
+    </section>
   );
 }

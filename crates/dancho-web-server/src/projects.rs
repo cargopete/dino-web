@@ -98,7 +98,7 @@ struct Summary {
     updated_at: String,
     role: String,
     /// The owner's name, on a project shared with this person.
-    owner: Option<String>,
+    shared_by: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -252,7 +252,7 @@ async fn list(
     let projects = sqlx::query_as(
         "SELECT p.id, p.name, p.updated_at, \
          CASE WHEN p.user_id = ? THEN 'owner' ELSE m.role END AS role, \
-         CASE WHEN p.user_id = ? THEN NULL ELSE coalesce(u.username, u.name) END AS owner \
+         CASE WHEN p.user_id = ? THEN NULL ELSE coalesce(u.username, u.name) END AS shared_by \
          FROM projects p JOIN users u ON u.id = p.user_id \
          LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ? \
          WHERE p.user_id = ? OR m.user_id IS NOT NULL ORDER BY p.updated_at DESC",
@@ -471,31 +471,44 @@ async fn update(
     ))
 }
 
+#[derive(Deserialize)]
+struct Removal {
+    #[serde(default)]
+    keep_chats: bool,
+}
+
 async fn remove(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
+    Query(removal): Query<Removal>,
 ) -> ApiResult<StatusCode> {
     allowed(&engine, &user, &id, Role::Owner).await?;
     let held = held_files(&engine.pool, &id, None).await?;
     let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
+    let members: Vec<String> =
+        sqlx::query_scalar("SELECT user_id FROM project_members WHERE project_id = ?")
+            .bind(&id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(anyhow::Error::from)?;
     // Members' chats are theirs; they leave the project rather than go with it.
-    sqlx::query("UPDATE chats SET project_id = NULL WHERE project_id = ? AND user_id != ?")
-        .bind(&id)
-        .bind(&user)
-        .execute(&mut *tx)
-        .await
-        .map_err(anyhow::Error::from)?;
+    for member in &members {
+        crate::filing::release(&mut tx, member, &id).await?;
+    }
+    if removal.keep_chats {
+        crate::filing::release(&mut tx, &user, &id).await?;
+    }
     let done = sqlx::query("DELETE FROM projects WHERE id = ? AND user_id = ?")
         .bind(&id)
         .bind(&user)
         .execute(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?;
-    tx.commit().await.map_err(anyhow::Error::from)?;
     if done.rows_affected() == 0 {
         return Err(not_found());
     }
+    tx.commit().await.map_err(anyhow::Error::from)?;
     collect(&engine, &held).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -606,6 +619,8 @@ async fn remove_member(
     CurrentUser(user): CurrentUser,
     Path((id, member)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
+    // A member leaving need not know their own id.
+    let member = if member == "me" { user.clone() } else { member };
     let needed = if member == user {
         Role::Viewer
     } else {
@@ -622,12 +637,7 @@ async fn remove_member(
     if done.rows_affected() == 0 {
         return Err(no_member());
     }
-    sqlx::query("UPDATE chats SET project_id = NULL WHERE project_id = ? AND user_id = ?")
-        .bind(&id)
-        .bind(&member)
-        .execute(&mut *tx)
-        .await
-        .map_err(anyhow::Error::from)?;
+    crate::filing::release(&mut tx, &member, &id).await?;
     tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
 }

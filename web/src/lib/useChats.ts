@@ -8,7 +8,7 @@ import { applyEvent, foldIn, fromMessage, settle, withInterruption, type Turn } 
 import type { ChatSummary, FileRef, ImageRef, StreamEvent } from "./types";
 
 type Thread = { turns: Turn[]; error?: string };
-export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split"; detail: string };
+export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split" | "move" | "pin" | "branch"; detail: string };
 // `local` are files a sensitive chat reads in the browser instead of uploading.
 // A call hears the reply as it streams; `restart` means it is being followed again from the start.
 export type Listener = { event: (ev: StreamEvent) => void; restart: () => void };
@@ -561,11 +561,58 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     [activeId, select],
   );
 
-  // The project and its chats are gone on the server already.
+  // The chat's next question is answered with the new project's instructions and files.
+  const move = useCallback(
+    async (id: string, project: string | null) => {
+      const prev = chats.find((c) => c.id === id);
+      if (!prev || (prev.project_id ?? null) === project) return;
+      touch(id, { project_id: project });
+      try {
+        await api.moveChat(id, project);
+      } catch (e) {
+        touch(id, { project_id: prev.project_id });
+        setListError({ kind: "move", detail: (e as Error).message });
+      }
+    },
+    [chats, touch],
+  );
+
+  const pin = useCallback(
+    async (id: string, pinned: boolean) => {
+      touch(id, { pinned });
+      try {
+        await api.pinChat(id, pinned);
+      } catch (e) {
+        touch(id, { pinned: !pinned });
+        setListError({ kind: "pin", detail: (e as Error).message });
+      }
+    },
+    [touch],
+  );
+
+  // A copy of the chat up to a reply, to go on from there another way.
+  const branch = useCallback(
+    async (chatId: string, replyId: string) => {
+      try {
+        const copy = await api.branchChat(chatId, replyId);
+        setChats((cs) => [copy, ...cs]);
+        select(copy.id);
+      } catch (e) {
+        setListError({ kind: "branch", detail: (e as Error).message });
+      }
+    },
+    [select],
+  );
+
+  // The project is gone on the server already, and its chats with it unless kept.
   const dropProject = useCallback(
-    (project: string) => {
-      for (const c of chats) if (c.project_id === project) abortAll(controllers.current, c.id);
-      setChats((cs) => cs.filter((c) => c.project_id !== project));
+    (project: string, kept = false) => {
+      if (kept) {
+        setChats((cs) => cs.map((c) => (c.project_id === project ? { ...c, project_id: null } : c)));
+      } else {
+        for (const c of chats) if (c.project_id === project) abortAll(controllers.current, c.id);
+        setChats((cs) => cs.filter((c) => c.project_id !== project));
+      }
       select(null);
     },
     [chats, select],
@@ -593,6 +640,9 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     rename,
     remove,
     split,
+    move,
+    pin,
+    branch,
     dismissError: () => setListError(null),
   };
 }

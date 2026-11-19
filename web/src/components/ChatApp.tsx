@@ -106,6 +106,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         activeProject={activeProject}
         onNewProject={() => void newProject()}
         onOpenProject={close(openProject)}
+        onMove={(id, project) => void c.move(id, project)}
+        onPin={(id, pinned) => void c.pin(id, pinned)}
       />
       <WhatsNew />
       {memoryOpen && <MemoryPanel memory={memory} onChange={setMemory} onClose={() => setMemoryOpen(false)} />}
@@ -174,7 +176,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} project={found?.project_id ?? undefined} />
+          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} project={found?.project_id ?? undefined} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : c.projectNext ? (
@@ -187,10 +189,13 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             onOpenChat={(id) => c.select(id)}
             onRenameChat={c.rename}
             onDeleteChat={c.remove}
+            projects={projects.projects}
+            onMoveChat={(id, project) => void c.move(id, project)}
+            onPinChat={(id, pinned) => void c.pin(id, pinned)}
             onChanged={projects.changed}
-            onDeleted={() => {
+            onDeleted={(kept) => {
               projects.removed(c.projectNext!);
-              c.dropProject(c.projectNext!);
+              c.dropProject(c.projectNext!, kept);
             }}
           />
         ) : (
