@@ -4909,7 +4909,7 @@ async fn a_photo_of_a_handout_is_a_project_file() {
         "{prompt}"
     );
     assert!(
-        prompt.contains("[figure] is a figure's caption"),
+        prompt.contains("A line marked [figure] is a caption"),
         "{prompt}"
     );
 }
@@ -10229,6 +10229,264 @@ async fn a_reply_opens_as_a_document_edited_by_hand_and_by_selection() {
         StatusCode::NOT_FOUND,
         "the document goes with its chat"
     );
+}
+
+/// Marks page 2 for a vision model, and draws the pages it is asked for.
+fn looking_extractor() -> crate::docs::Extractor {
+    let script = std::env::temp_dir().join(format!("dancho-look-{}.sh", db::new_id()));
+    std::fs::write(
+        &script,
+        r#"if [ "$3" = render ]; then
+  for n in $(echo "$5" | tr ',' ' '); do printf 'PNG %s' "$n" > "$4/$n.png"; echo "$4/$n.png"; done
+  exit 0
+fi
+printf '[file pages=2]\n[page 1: p. 7]\nThe rent is paid monthly.\n\n[page 2: p. 8]\n[look: figure, maths]\n[figure] Figure 2.1 Rent by month\nThe deposit is shown below.\n'
+"#,
+    )
+    .unwrap();
+    crate::docs::Extractor::parse(&format!("sh {}", script.display())).unwrap()
+}
+
+/// An Anthropic-shaped vision model that keeps what it was asked: JSON for a
+/// page read at ingest, prose for a page looked at in a reply.
+async fn fake_vision() -> (crate::vision::Vision, Arc<Mutex<Vec<Value>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let app = Router::new().route(
+        "/v1/messages",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let seen = seen.clone();
+            async move {
+                let structured = body["output_config"]["format"].is_object();
+                seen.lock().unwrap().push(body);
+                let text = if structured {
+                    json!({
+                        "figures": [{ "label": "Figure 2.1", "description": "A bar chart: rent rises from 500 in May to 520 in June." }],
+                        "equations": [{ "label": "(2.1)", "latex": "\\frac{d}{2}" }]
+                    })
+                    .to_string()
+                } else {
+                    "The chart's bars read 500 for May and 520 for June.".to_owned()
+                };
+                axum::Json(json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 3000, "output_tokens": 1000 }
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let vision = crate::vision::Vision::new(
+        crate::vision::Provider::Anthropic,
+        &format!("http://{addr}"),
+        "test-key".into(),
+        crate::vision::ANTHROPIC_MODEL.into(),
+    );
+    (vision, asked)
+}
+
+fn looking_app(
+    pool: sqlx::SqlitePool,
+    factory: Arc<Factory>,
+    vision: Option<crate::vision::Vision>,
+) -> Router {
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory)
+        .with_files(store)
+        .with_extractor(looking_extractor());
+    api::router(match vision {
+        Some(vision) => engine.with_vision(vision),
+        None => engine,
+    })
+}
+
+async fn page_text(app: &Router, project: &str, file: &str, page: i64) -> String {
+    let (status, _, text) = call(
+        app,
+        "GET",
+        &format!("/api/projects/{project}/files/{file}/text?page={page}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    text
+}
+
+async fn project_chat(app: &Router, project: &str) -> String {
+    let (_, _, body) = call(
+        app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn marked_pages_get_their_figures_described_and_maths_written_once() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (vision, asked) = fake_vision().await;
+    let app = looking_app(pool.clone(), scripted(vec![]), Some(vision));
+    let (project, file) = project_with_file(&app).await;
+    assert_eq!(
+        asked.lock().unwrap().len(),
+        1,
+        "only the marked page is looked at"
+    );
+    let body = asked.lock().unwrap()[0].clone();
+    assert_eq!(body["model"], crate::vision::ANTHROPIC_MODEL);
+    assert_eq!(
+        body["messages"][0]["content"][0]["source"]["data"], "UE5HIDI=",
+        "page 2 is the one drawn"
+    );
+    // Both short pages are one passage, which starts on page 1.
+    let text = page_text(&app, &project, &file, 1).await;
+    let added = "The deposit is shown below.\n\
+        [figure description: Figure 2.1] A bar chart: rent rises from 500 in May to 520 in June.\n\
+        [maths, as LaTeX]\n(2.1) $\\frac{d}{2}$";
+    assert!(text.contains(added), "{text}");
+    assert_eq!(text.matches("[figure description").count(), 1, "{text}");
+    let spent: f64 = sqlx::query_scalar("SELECT usd FROM vision_spend")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!((spent - 0.0008).abs() < 1e-9, "{spent}");
+
+    // Read again, the page is not paid for twice.
+    sqlx::query("DELETE FROM project_passages WHERE file_id = ?")
+        .bind(&file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE project_files SET status = 'queued' WHERE file_id = ?")
+        .bind(&file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    crate::ingest::poke();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let ready = await_file(&app, &project, &file).await;
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    let again = page_text(&app, &project, &file, 1).await;
+    assert!(
+        again.contains("[figure description: Figure 2.1]"),
+        "{again}"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_looked_at_past_the_days_cap() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (vision, asked) = fake_vision().await;
+    let vision = vision.with_limits(crate::vision::Limits {
+        daily_usd: 0.5,
+        ..crate::vision::Limits::default()
+    });
+    sqlx::query("INSERT INTO vision_spend (day, usd, pages) VALUES (date('now'), 0.5, 500)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = looking_app(pool, scripted(vec![]), Some(vision));
+    let (project, file) = project_with_file(&app).await;
+    assert!(asked.lock().unwrap().is_empty());
+    let text = page_text(&app, &project, &file, 1).await;
+    assert!(text.contains("[figure] Figure 2.1"), "{text}");
+    assert!(!text.contains("[figure description"), "{text}");
+}
+
+#[tokio::test]
+async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (vision, asked) = fake_vision().await;
+    let factory = scripted(vec![vec![
+        calling(
+            "v1",
+            "view_project_page",
+            json!({ "name": "contract.pdf", "page": 8, "question": "What does the chart show?" }),
+        ),
+        saying("May is 500 and June 520 [1]."),
+    ]]);
+    let app = looking_app(pool, factory.clone(), Some(vision));
+    let (project, file) = project_with_file(&app).await;
+    let chat = project_chat(&app, &project).await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Explain the chart on page 8" })),
+    )
+    .await;
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "view_project_page")
+    );
+    let looked = asked.lock().unwrap().last().cloned().unwrap();
+    let prompt = looked["messages"][0]["content"][1]["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("What does the chart show?"), "{prompt}");
+    assert!(prompt.contains("The deposit is shown below."), "{prompt}");
+    assert_eq!(
+        looked["messages"][0]["content"][0]["source"]["data"],
+        "UE5HIDI="
+    );
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("no tool results: {inputs:?}");
+    };
+    let output = &results[0].output.content;
+    assert!(!results[0].output.is_error, "{output}");
+    assert!(output.contains("[page 2: p. 8]"), "{output}");
+    assert!(output.contains("520 for June"), "{output}");
+    let events = sse_events(&body);
+    let sources = &events.iter().find(|(n, _)| n == "sources").unwrap().1["sources"];
+    assert_eq!(sources[0]["title"], "contract.pdf, p. 8", "{sources}");
+    assert_eq!(sources[0]["url"], format!("/api/files/{file}#page=2"));
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("call view_project_page"), "{prompt}");
+}
+
+#[tokio::test]
+async fn without_a_vision_model_pages_are_not_offered_to_look_at() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let factory = scripted(vec![vec![saying("Only the caption.")]]);
+    let app = looking_app(pool, factory.clone(), None);
+    let (project, _) = project_with_file(&app).await;
+    let chat = project_chat(&app, &project).await;
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Explain the chart on page 8" })),
+    )
+    .await;
+    assert!(
+        !factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "view_project_page")
+    );
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("cannot see the figure itself"), "{prompt}");
 }
 
 #[tokio::test]

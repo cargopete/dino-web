@@ -90,6 +90,8 @@ const MAX_GIVEN_FETCHES: usize = 4;
 const MAX_FARES: usize = 2;
 /// Enough to set a few towns side by side.
 const MAX_FORECASTS: usize = 4;
+/// Pages a reply may look at: each is a vision model's call.
+const MAX_PAGE_VIEWS: usize = 4;
 /// After this long, a reply searches and reads no more and answers with what it
 /// has. Kimi otherwise kept researching for up to three and a half minutes.
 const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
@@ -189,6 +191,8 @@ pub struct Engine {
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
     /// Embeds project passages. Absent, project search is keyword-only.
     pub embeddings: Option<Arc<crate::retrieve::Embeddings>>,
+    /// Describes figures and reads drawn maths in project files.
+    pub vision: Option<Arc<crate::vision::Vision>>,
     /// Fetches a link added as a project source.
     pub source_fetch: crate::sources::Fetch,
     pub transcripts: Option<Arc<crate::sources::Transcripts>>,
@@ -235,6 +239,7 @@ struct Draft {
     headlines: usize,
     project_searches: usize,
     project_reads: usize,
+    page_views: usize,
     /// Page reads that failed and were not counted.
     returned: usize,
     /// When searching and reading stop for this reply.
@@ -670,6 +675,7 @@ impl Engine {
             alerter: None,
             moonshot: None,
             embeddings: None,
+            vision: None,
             source_fetch: crate::sources::web(),
             transcripts: None,
             splitter: Arc::new(crate::recording::Splitter::system()),
@@ -788,6 +794,12 @@ impl Engine {
         self
     }
 
+    #[must_use]
+    pub fn with_vision(mut self, vision: crate::vision::Vision) -> Self {
+        self.vision = Some(Arc::new(vision));
+        self
+    }
+
     /// Without this, ghost chats cannot be made.
     #[must_use]
     pub fn with_ghosts(mut self, pool: SqlitePool, files: Option<Store>) -> Self {
@@ -851,6 +863,10 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    pub fn can_view_pages(&self) -> bool {
+        self.vision.is_some() && self.extractor.is_some() && self.files.is_some() && !self.ghost
     }
 
     /// Prefix for image links in responses: the API's public origin, or empty.
@@ -944,6 +960,26 @@ impl Engine {
                         "task": { "type": "string", "description": "What the notes should keep, in the person's words." }
                     },
                     "required": ["name"]
+                }),
+            });
+        }
+        if project.is_some_and(|p| p.viewable) {
+            tools.push(ToolDefinition {
+                name: crate::projects::VIEW.into(),
+                description: "Look at one page of a project PDF, slide of a deck, or photo, as \
+                              an image, for what its text cannot carry: a figure, chart, diagram, \
+                              map, the layout of a table or formula. Use it when asked what a \
+                              figure or a page shows and the page's [figure] lines do not answer \
+                              it. The answer is a passage, numbered for citation."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The file's name." },
+                        "page": { "type": "integer", "minimum": 1, "description": "The page as the book prints it, or the slide's number." },
+                        "question": { "type": "string", "description": "What to look for on the page, in the person's words." }
+                    },
+                    "required": ["name", "page", "question"]
                 }),
             });
         }
@@ -1197,6 +1233,7 @@ impl Engine {
             headlines: 0,
             project_searches: 0,
             project_reads: 0,
+            page_views: 0,
             returned: 0,
             deadline: Instant::now() + self.research_budget,
             timed_out: false,
@@ -1219,7 +1256,11 @@ impl Engine {
         let project = match &job.chat.project_id {
             Some(id) if !self.ghost => crate::projects::context(&self.pool, id, &job.model).await?,
             _ => None,
-        };
+        }
+        .map(|mut project| {
+            project.viewable = self.can_view_pages();
+            project
+        });
         let mut prompt = system_prompt(
             job.lang,
             &job.model,
@@ -1418,6 +1459,7 @@ impl Engine {
             headlines: 0,
             project_searches: 0,
             project_reads: 0,
+            page_views: 0,
             returned: 0,
             deadline: Instant::now()
                 + if ask.research {
@@ -1449,7 +1491,11 @@ impl Engine {
         let project = match &ask.chat.project_id {
             Some(id) if !self.ghost => crate::projects::context(&self.pool, id, model).await?,
             _ => None,
-        };
+        }
+        .map(|mut project| {
+            project.viewable = self.can_view_pages();
+            project
+        });
         let mut prompt = system_prompt(
             ask.lang,
             model,
@@ -2084,6 +2130,8 @@ impl Engine {
                 Outcome::Tool(self.search_project(call, project, lang).await)
             } else if call.name == crate::projects::READ {
                 Outcome::Read(self.read_project_file(call, project).await)
+            } else if call.name == crate::projects::VIEW {
+                Outcome::Tool(self.view_project_page(call, project, lang).await)
             } else if call.name == crate::projects::OUTLINE {
                 Outcome::Read(match project.filter(|_| !self.ghost) {
                     Some(project) => {
@@ -2684,6 +2732,87 @@ impl Engine {
             ),
             Err(error) => tools::Raw::Failed(format!("the search failed: {error}")),
         }
+    }
+
+    /// One page of a project file shown to the vision model, for the question
+    /// in hand. Its answer is a passage, cited like a search's.
+    async fn view_project_page(
+        &self,
+        call: &ToolCall,
+        project: Option<&str>,
+        lang: Lang,
+    ) -> tools::Raw {
+        let Some(project) = project.filter(|_| !self.ghost) else {
+            return tools::Raw::Failed("this chat is not in a project".into());
+        };
+        let (Some(vision), Some(extractor), Some(files)) =
+            (&self.vision, &self.extractor, &self.files)
+        else {
+            return tools::Raw::Failed("pages cannot be looked at here".into());
+        };
+        let Some(asked) = call.arguments["page"].as_i64().filter(|n| *n > 0) else {
+            return tools::Raw::Failed("say which page".into());
+        };
+        let question = call.arguments["question"]
+            .as_str()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .unwrap_or("What does this page show?");
+        let name = call.arguments["name"].as_str().unwrap_or_default();
+        let page = match crate::projects::page_to_view(&self.pool, project, name, asked).await {
+            Ok(page) => page,
+            Err(message) => return tools::Raw::Failed(message),
+        };
+        if !crate::ingest::may_look(&self.pool, vision.limits).await {
+            return tools::Raw::Failed(
+                "no more pages can be looked at today; answer from the page's text".into(),
+            );
+        }
+        let path = files.path(&page.file_id);
+        let png = match extractor
+            .render(&path, &page.media_type, &[page.number])
+            .await
+        {
+            Ok(mut drawn) if !drawn.is_empty() => drawn.swap_remove(0).1,
+            Ok(_) => return tools::Raw::Failed(format!("{} has no page {asked}", page.name)),
+            Err(error) => {
+                return tools::Raw::Failed(format!("the page could not be drawn: {error}"));
+            }
+        };
+        let seen = match vision.answer(&png, question, &page.text).await {
+            Ok(seen) => seen,
+            Err(error) => {
+                return tools::Raw::Failed(format!("the page could not be looked at: {error}"));
+            }
+        };
+        crate::ingest::count_spend(&self.pool, seen.usd).await;
+        let shown = page
+            .label
+            .clone()
+            .unwrap_or_else(|| page.number.to_string());
+        let marker = match &page.label {
+            Some(label) => format!("[page {}: p. {label}]", page.number),
+            None => format!("[page {}]", page.number),
+        };
+        let url = self.passage_link(
+            project,
+            (&page.file_id, &page.media_type, None),
+            Some(page.number),
+            0,
+        );
+        tools::Raw::Passages(vec![tools::Passage {
+            source: Source {
+                title: lang.page(&page.name, Some(&shown)),
+                url,
+                snippet: seen.text.chars().take(200).collect(),
+                ..Source::default()
+            },
+            text: format!(
+                "{marker}\nWhat the page shows, as looked at:\n{}",
+                seen.text
+            ),
+            score: 1.0,
+        }])
     }
 
     /// Notes on every section of one file. The job is owned so the await does
@@ -4101,6 +4230,7 @@ fn looks_up(tool: &str) -> bool {
             | crate::projects::READ
             | crate::projects::OUTLINE
             | crate::projects::COVER
+            | crate::projects::VIEW
     )
 }
 
@@ -4203,6 +4333,12 @@ fn refusal(
             return (draft.project_reads > draft.limits.project_reads).then_some(
                 "no more parts can be read in this reply. For the rest of the file call \
                  cover_project_file, which reads every section; do not present these parts as the whole",
+            );
+        }
+        crate::projects::VIEW => {
+            draft.page_views += 1;
+            return (draft.page_views > MAX_PAGE_VIEWS).then_some(
+                "no more pages can be looked at in this reply; answer with what you have",
             );
         }
         crate::projects::COVER => {
@@ -4921,6 +5057,11 @@ fn project_rule(project: &crate::projects::Context) -> String {
     }
     if project.has_ready() {
         rule.push_str(PAGES_RULE);
+        rule.push_str(if project.viewable {
+            VIEW_RULE
+        } else {
+            CAPTION_RULE
+        });
         rule.push_str(STUDY_RULE);
     }
     if !project.pending.is_empty() {
@@ -4946,12 +5087,25 @@ fn project_rule(project: &crate::projects::Context) -> String {
 /// The page draws these blocks as a quiz it grades and as cards to flip and keep.
 const PAGES_RULE: &str = "\n\nA page marked like [page 55: p. 35] is page 35 as the book \
     prints it, which is the number people use: give pages by that number and ask for them by it. \
-    A line marked [figure] is a figure's caption; you have the caption and any words printed on \
-    the figure, not the picture, so when asked what a figure, chart or diagram shows, say what the \
-    caption and the text around it say and that you cannot see the figure itself, and never \
-    describe more than that. A recording or video transcript marks the time \
-    every minute or so, like [12:34]: when citing it, give the time of the passage, as in \
-    (at 12:34), so the person can find the place.\n\n";
+    Lines under [maths, as LaTeX] are the page's formulas, read from its image because its text \
+    loses their layout; quote them in LaTeX between $ signs. A recording or video transcript \
+    marks the time every minute or so, like [12:34]: when citing it, give the time of the \
+    passage, as in (at 12:34), so the person can find the place. ";
+
+const VIEW_RULE: &str = "A line marked [figure description] (with the figure's label, as in \
+    [figure description: Figure 1.23]) was written by looking at the page's image when the file \
+    was added; a line marked [figure] is a caption, and is all the text holds of a figure that has \
+    no description. When asked what a figure, chart, diagram or page \
+    shows and those lines do not answer it, call view_project_page with the page and the question, \
+    then answer from what it saw and cite it. Never describe a figure from its caption alone as if \
+    you had seen it.\n\n";
+
+const CAPTION_RULE: &str = "A line marked [figure description] (with the figure's label, as in \
+    [figure description: Figure 1.23]) was written by looking at the page's image when the file \
+    was added, so you may answer from it. A line marked [figure] is a caption; where a figure has \
+    no description, the caption and any words printed on it are all you have: say what the caption \
+    and the text around it say and that you cannot see the figure itself, and never describe more \
+    than that.\n\n";
 
 const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz block; asked \
      for flashcards, a ```flashcards block. Each holds one JSON object and nothing else, and \
@@ -5595,6 +5749,7 @@ pub(crate) mod tests {
             strict: false,
             memory: String::new(),
             project_only: false,
+            viewable: false,
         };
         assert!(project_rule(&empty).contains("no files yet"));
     }

@@ -30,6 +30,7 @@ mod sources;
 mod study;
 mod tools;
 mod trace;
+mod vision;
 mod voice;
 
 #[cfg(test)]
@@ -293,6 +294,29 @@ fn assemble(
         ));
     let engine = with_alerts(engine, config);
     let engine = with_painter(engine, config);
+    let engine = match vision::Vision::choose(
+        config.vision.as_deref(),
+        config.anthropic_api_key.clone(),
+        config.gemini_api_key.clone(),
+        config.vision_model.clone(),
+        config.vision_limits,
+    ) {
+        Ok(Some(vision)) => {
+            tracing::info!(
+                model = vision.model(),
+                "project pages are looked at by a vision model"
+            );
+            engine.with_vision(vision)
+        }
+        Ok(None) => {
+            tracing::warn!("no vision model: project figures and drawn maths stay unread");
+            engine
+        }
+        Err(error) => {
+            tracing::error!("vision is off: {error:#}");
+            engine
+        }
+    };
     let engine = with_voice(engine, config);
     let engine = if let Some(extractor) = config.extract.as_deref().and_then(docs::Extractor::parse)
     {

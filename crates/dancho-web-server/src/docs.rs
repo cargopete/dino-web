@@ -28,6 +28,8 @@ pub const DOC: &str = "application/msword";
 pub const PPT: &str = "application/vnd.ms-powerpoint";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
+/// A deck is turned into a PDF first, which takes `LibreOffice` a while.
+const RENDER_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The command that runs the generator, split on whitespace, as configured.
 pub struct DocGen {
@@ -164,6 +166,65 @@ impl Extractor {
         Ok((text.chars().take(limit).collect(), cut))
     }
 
+    /// The given pages (or slides) as PNGs (a photo as a JPEG), for a vision model. Pages the file
+    /// does not have are left out.
+    pub async fn render(
+        &self,
+        path: &std::path::Path,
+        media_type: &str,
+        pages: &[i64],
+    ) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {
+        let dir = std::env::temp_dir().join(format!("dancho-look-{}", crate::db::new_id()));
+        tokio::fs::create_dir_all(&dir).await?;
+        let listed = pages
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let result = async {
+            let child = tokio::process::Command::new(&self.program)
+                .args(&self.args)
+                .arg(path)
+                .arg(media_type)
+                .arg("render")
+                .arg(&dir)
+                .arg(&listed)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .context("the page renderer could not be started")?;
+            let output = tokio::time::timeout(RENDER_TIMEOUT, child.wait_with_output())
+                .await
+                .context("drawing the pages took too long")??;
+            if !output.status.success() {
+                let said = String::from_utf8_lossy(&output.stderr);
+                bail!(
+                    "{}",
+                    said.lines()
+                        .last()
+                        .unwrap_or("the pages could not be drawn")
+                );
+            }
+            let mut drawn = Vec::new();
+            for &page in pages {
+                for extension in ["png", "jpg"] {
+                    if let Ok(image) =
+                        tokio::fs::read(dir.join(format!("{page}.{extension}"))).await
+                    {
+                        drawn.push((page, image));
+                        break;
+                    }
+                }
+            }
+            Ok(drawn)
+        }
+        .await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        result
+    }
+
     /// Reads the file page by page. `on_page` sees each page as it is printed;
     /// returning `false` stops the read. There is no limit on the whole file:
     /// `idle` is how long one page may go without producing a line.
@@ -255,6 +316,35 @@ pub struct PageUpdate {
     pub done: i64,
     pub kind: &'static str,
     pub block: String,
+    /// The page's (or slide's) number in the file, when the reader marked one.
+    pub number: Option<i64>,
+    pub look: Look,
+}
+
+/// What a vision model could add to a page's text, as the reader marks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Look {
+    pub figure: bool,
+    pub maths: bool,
+}
+
+impl Look {
+    pub fn any(self) -> bool {
+        self.figure || self.maths
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let inner = line.trim().strip_prefix("[look:")?.strip_suffix(']')?;
+        let mut look = Self::default();
+        for word in inner.split(',').map(str::trim) {
+            match word {
+                "figure" => look.figure = true,
+                "maths" => look.maths = true,
+                _ => {}
+            }
+        }
+        Some(look)
+    }
 }
 
 #[derive(Default)]
@@ -269,6 +359,8 @@ struct PageParser {
 struct OpenPage {
     kind: &'static str,
     marker: String,
+    number: i64,
+    look: Look,
     body: String,
 }
 
@@ -278,17 +370,23 @@ impl PageParser {
             self.total = Some(total);
             return Some(self.note());
         }
-        if let Some((kind, marker)) = page_marker(line) {
+        if let Some((kind, number, marker)) = page_marker(line) {
             self.marked = true;
             let update = self.take_open();
             self.open = Some(OpenPage {
                 kind,
                 marker,
+                number,
+                look: Look::default(),
                 body: String::new(),
             });
             return update;
         }
         if let Some(open) = &mut self.open {
+            if let Some(look) = Look::parse(line) {
+                open.look = look;
+                return None;
+            }
             if !open.body.is_empty() {
                 open.body.push('\n');
             }
@@ -319,6 +417,8 @@ impl PageParser {
             done: 1,
             kind: "text",
             block: format!("{lead}\n"),
+            number: None,
+            look: Look::default(),
         })
     }
 
@@ -336,6 +436,8 @@ impl PageParser {
             done: self.done,
             kind: open.kind,
             block,
+            number: Some(open.number),
+            look: open.look,
         })
     }
 
@@ -345,6 +447,8 @@ impl PageParser {
             done: self.done,
             kind: "text",
             block: String::new(),
+            number: None,
+            look: Look::default(),
         }
     }
 }
@@ -354,8 +458,8 @@ fn file_pages(line: &str) -> Option<i64> {
     inner.strip_prefix("file pages=")?.trim().parse().ok()
 }
 
-/// The marker line and whether the page was OCR'd, empty, or ordinary text.
-fn page_marker(line: &str) -> Option<(&'static str, String)> {
+/// Whether the page was OCR'd, empty, or ordinary text, its number, and the marker line.
+fn page_marker(line: &str) -> Option<(&'static str, i64, String)> {
     let trimmed = line.trim();
     let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?;
     let rest = inner
@@ -366,14 +470,14 @@ fn page_marker(line: &str) -> Option<(&'static str, String)> {
         Some((number, note)) => (number.trim(), note.trim()),
         None => (rest.trim(), ""),
     };
-    let _number = number.parse::<i64>().ok()?;
+    let number = number.parse::<i64>().ok()?;
     // A printed page number may follow, as in `ocr, p. 35`.
     let kind = match note.split(',').next().map(str::trim) {
         Some("ocr") => "ocr",
         Some("no text") => "empty",
         _ => "text",
     };
-    Some((kind, trimmed.to_owned()))
+    Some((kind, number, trimmed.to_owned()))
 }
 
 /// What a download is called: the title, made safe for a filename.
@@ -443,13 +547,23 @@ mod tests {
         assert_eq!(head.total, Some(3));
         assert!(head.block.is_empty());
         assert!(parser.push_line("[page 1]").is_none());
+        assert!(parser.push_line("[look: figure, maths]").is_none());
         assert!(parser.push_line("First.").is_none());
         let second = parser.push_line("[page 2: ocr]").unwrap();
         assert_eq!(second.kind, "text");
         assert_eq!(second.block, "[page 1]\nFirst.\n");
+        assert_eq!(second.number, Some(1));
+        assert_eq!(
+            second.look,
+            Look {
+                figure: true,
+                maths: true
+            }
+        );
         assert!(parser.push_line("Сканирано.").is_none());
         let third = parser.push_line("[page 3: no text]").unwrap();
         assert_eq!(third.kind, "ocr");
+        assert!(!third.look.any());
         assert_eq!(third.block, "[page 2: ocr]\nСканирано.\n");
         let last = parser.finish().unwrap();
         assert_eq!(last.kind, "empty");
