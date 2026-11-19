@@ -6,6 +6,7 @@ import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { SaveAsPdf } from "./SaveAsPdf";
 import { SaveAsMarkdown, SaveAsWord } from "./SaveAsWord";
+import { SaveToProject } from "./SaveToProject";
 import { Pictures, Sources } from "./Sources";
 import { StudyContext } from "./Study";
 import { Thinking } from "./Thinking";
@@ -17,7 +18,7 @@ type Props = {
   latest?: boolean;
   // A ghost chat's replies are not kept, so there is nothing to rate.
   ghost?: boolean;
-  // The chat's project, where a reply's flashcards and quiz results are kept.
+  // The chat's project, where a reply's flashcards and quiz results are kept, and a reply can be saved.
   project?: string | null;
   // A sensitive chat's stand-ins put back into what is shown.
   restore?: (text: string) => string;
@@ -146,6 +147,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
                   {t.branch}
                 </button>
               )}
+              {project && !ghost && <SaveToProject project={project} messageId={turn.messageId} />}
             </div>
           )}
         </div>

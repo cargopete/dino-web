@@ -184,6 +184,12 @@ async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
     if !tokio::fs::try_exists(&path).await? {
         anyhow::bail!("the file is no longer stored");
     }
+    // A saved answer is already text.
+    if job.media_type == projects::MARKDOWN {
+        let raw = tokio::fs::read(&path).await?;
+        let text = projects::tidy(&String::from_utf8_lossy(&raw));
+        return commit(engine, job, &text, None, 0, 0).await;
+    }
     let mut raw = String::new();
     let mut total: Option<i64> = None;
     let mut done = 0_i64;

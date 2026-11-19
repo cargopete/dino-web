@@ -7230,6 +7230,242 @@ async fn project_search_skips_a_file_that_is_not_ready() {
     }
 }
 
+async fn hits(pool: &sqlx::SqlitePool, project: &str, query: &str) -> Vec<String> {
+    crate::projects::search(pool, None, project, &ask(query))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|found| found.file_id)
+        .collect()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn project_files_are_described_switched_off_replaced_restored_and_dropped() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir.clone(), pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(
+            pool.clone(),
+            Tools::new(None),
+            scripted(vec![vec![saying("ok")]]),
+        )
+        .with_files(store)
+        .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (project, contract) = project_with_file(&app).await;
+    let add_uri = format!("/api/projects/{project}/files");
+    let file_uri = format!("{add_uri}/{contract}");
+    assert_eq!(hits(&pool, &project, "Договор").await, [contract.as_str()]);
+
+    // The same bytes, or the same name, again is a duplicate unless asked for.
+    let (_, again) = upload_named(&app, "copy.pdf", b"%PDF-1.7 contract").await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &add_uri,
+        None,
+        Some(json!({ "file": again["id"] })),
+    )
+    .await;
+    assert_eq!(
+        (status, json(&body)["code"].as_str()),
+        (StatusCode::CONFLICT, Some("duplicate")),
+        "{body}"
+    );
+    let (_, named) = upload_named(&app, "Contract.PDF", b"%PDF-1.7 other").await;
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &add_uri,
+        None,
+        Some(json!({ "file": named["id"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _, body) = call(
+        &app,
+        "PATCH",
+        &file_uri,
+        None,
+        Some(json!({ "name": "Наемен договор.pdf", "description": "  Подписан   2026. " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["name"], "Наемен договор.pdf");
+    assert_eq!(json(&body)["description"], "Подписан 2026.");
+    let context = crate::projects::context(&pool, &project, "kimi")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        context.notes,
+        [("Наемен договор.pdf".to_owned(), "Подписан 2026.".to_owned())]
+    );
+
+    let (status, _, body) = call(&app, "GET", &format!("{file_uri}/preview"), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["parts"], 1);
+    assert!(
+        json(&body)["text"].as_str().unwrap().contains("Наем: 500"),
+        "{body}"
+    );
+
+    // Off, a file is kept but neither given to the model nor searched.
+    let (status, _, body) = call(
+        &app,
+        "PATCH",
+        &file_uri,
+        None,
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["enabled"], false);
+    assert!(hits(&pool, &project, "Договор").await.is_empty());
+    let context = crate::projects::context(&pool, &project, "kimi")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(context.whole.is_empty() && context.searched.is_empty() && context.notes.is_empty());
+    assert!(
+        crate::projects::file_text(&pool, &project, "Наемен договор.pdf")
+            .await
+            .is_err()
+    );
+    let (_, _, body) = call(&app, "GET", &format!("/api/projects/{project}"), None, None).await;
+    assert_eq!(json(&body)["used"]["chars"], 0);
+    call(
+        &app,
+        "PATCH",
+        &file_uri,
+        None,
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+
+    // A replacement keeps the name and drops the old passages; the old upload
+    // is a version to go back to.
+    let (_, scan) = upload_named(&app, "scan.pdf", b"%PDF-1.4 scan").await;
+    let scan = scan["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(&app, "PUT", &file_uri, None, Some(json!({ "file": scan }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json(&body)["name"], "Наемен договор.pdf");
+    assert_eq!(json(&body)["versions"][0]["id"], contract);
+    assert!(hits(&pool, &project, "Договор").await.is_empty());
+    assert_eq!(await_file(&app, &project, &scan).await["status"], "ready");
+    assert_eq!(hits(&pool, &project, "Сканиран").await, [scan.as_str()]);
+    assert!(hits(&pool, &project, "Договор").await.is_empty());
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("{add_uri}/{scan}/restore"),
+        None,
+        Some(json!({ "version": contract })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json(&body)["versions"][0]["id"], scan);
+    assert_eq!(json(&body)["description"], "Подписан 2026.");
+    assert_eq!(
+        await_file(&app, &project, &contract).await["status"],
+        "ready"
+    );
+    assert_eq!(hits(&pool, &project, "Договор").await, [contract.as_str()]);
+    assert!(hits(&pool, &project, "Сканиран").await.is_empty());
+
+    // Removing the file deletes its upload and its versions' too.
+    let (status, _, _) = call(&app, "DELETE", &file_uri, None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for gone in [&contract, &scan] {
+        let row: Option<i64> = sqlx::query_scalar("SELECT 1 FROM files WHERE id = ?")
+            .bind(gone)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(row.is_none(), "{gone} kept its row");
+        assert!(!dir.join(gone).exists(), "{gone} stayed on disk");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_saved_to_the_project_is_searchable() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(
+            pool.clone(),
+            Tools::new(None),
+            scripted(vec![vec![saying(
+                "Митохондрията е енергийната централа на клетката.",
+            )]]),
+        )
+        .with_files(store)
+        .with_extractor(project_extractor()),
+    );
+    let (project, _) = project_with_file(&app).await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Какво е митохондрия?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let reply = events.iter().find(|(n, _)| n == "done").unwrap().1["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/answers"),
+        None,
+        Some(json!({ "message": reply })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let saved = serde_json::from_str::<Value>(&body).unwrap()[0].clone();
+    assert_eq!(saved["media_type"], "text/markdown");
+    assert_eq!(
+        saved["name"].as_str().unwrap().rsplit('.').next(),
+        Some("md")
+    );
+    let id = saved["id"].as_str().unwrap();
+    assert_eq!(await_file(&app, &project, id).await["status"], "ready");
+    assert_eq!(
+        hits(&pool, &project, "митохондрията").await,
+        [id.to_owned()]
+    );
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/answers"),
+        None,
+        Some(json!({ "message": "no-such-reply" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
 fn cut_off(text: &str) -> Vec<ModelEvent> {
     vec![
         ModelEvent::TextDelta { text: text.into() },
