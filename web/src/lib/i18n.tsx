@@ -392,6 +392,10 @@ const en = {
   projectFilesLead: "PDF, Word, PowerPoint, Excel and CSV files, which every chat in this project can read.",
   projectNoFiles: "No files yet.",
   addFiles: "Add files",
+  pasteText: "Paste text",
+  noteTitle: "Title",
+  noteText: "Notes, an email, an article…",
+  addNote: "Add to project",
   projectWhole: "Short enough to be read in full in every chat.",
   projectSearch: "Too long to read in full, so dancho searches them for each question.",
   projectMixed: (inFiles: number, inChars: number, searched: number, searchedChars: number) =>
@@ -875,6 +879,10 @@ const bg: Strings = {
   projectFilesLead: "PDF, Word, PowerPoint, Excel и CSV файлове, които всеки чат в този проект може да чете.",
   projectNoFiles: "Все още няма файлове.",
   addFiles: "Добави файлове",
+  pasteText: "Постави текст",
+  noteTitle: "Заглавие",
+  noteText: "Бележки, имейл, статия…",
+  addNote: "Добави в проекта",
   projectWhole: "Достатъчно кратки, за да се четат изцяло във всеки чат.",
   projectSearch: "Твърде дълги, за да се четат изцяло, затова dancho търси в тях при всеки въпрос.",
   projectMixed: (inFiles: number, inChars: number, searched: number, searchedChars: number) =>
