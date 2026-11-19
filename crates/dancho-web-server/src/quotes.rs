@@ -9,6 +9,10 @@ const MAX_QUOTE_CHARS: usize = 320;
 /// A claim with fewer words than this takes in the sentence before it.
 const CLAIM_WORDS: usize = 6;
 const CLAIM_SENTENCES: usize = 4;
+/// A word or two more in common with the claim is as often its topic as its
+/// evidence, so a citation keeps the page it links unless another page of the
+/// passage holds this many more of the claim's words.
+const MOVE_MARGIN: usize = 2;
 
 /// Where a whole-file citation points within its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,11 +283,28 @@ pub fn scored(passage: &str, claim: &str) -> Option<(usize, String)> {
     Some((score, cut(&text)))
 }
 
-/// Numbers with a point inside, as equations, theorems and sections are numbered.
-fn numbers(text: &str) -> Vec<&str> {
+/// Numbers with a point inside, as equations, theorems and sections are
+/// numbered, and decimals. A Bulgarian reply writes 0,25 or `0{,}25` where the
+/// book has 0.25.
+fn numbers(text: &str) -> Vec<String> {
+    let text = text.replace("{,}", ".");
+    let chars: Vec<char> = text.chars().collect();
+    let text: String = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let digit = |at: Option<usize>| at.and_then(|at| chars.get(at)).is_some_and(char::is_ascii_digit);
+            if c == ',' && digit(i.checked_sub(1)) && digit(Some(i + 1)) {
+                '.'
+            } else {
+                c
+            }
+        })
+        .collect();
     text.split(|c: char| !c.is_ascii_digit() && c != '.')
         .map(|n| n.trim_matches('.'))
         .filter(|n| n.split('.').count() > 1 && n.split('.').all(|part| !part.is_empty()))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -305,6 +326,42 @@ pub fn page_of(passage: &str, start: Option<i64>, quote: &str) -> Option<i64> {
         .rev()
         .find_map(crate::projects::page_marker)
         .or(start)
+}
+
+/// [`best`] for a citation of page `linked` of a passage that also holds text
+/// of other pages, as the repeat of the page before or a run onto the next:
+/// the quote and the page it stands on. The quote is from the linked page
+/// unless another page bears out the claim by [`MOVE_MARGIN`] more.
+pub fn placed(passage: &str, linked: i64, claim: &str) -> Option<(String, i64)> {
+    let mut pages: Vec<(i64, String)> = Vec::new();
+    let mut at = linked;
+    for line in passage.lines() {
+        at = crate::projects::page_marker(line).unwrap_or(at);
+        match pages.iter_mut().find(|(n, _)| *n == at) {
+            Some((_, text)) => {
+                text.push('\n');
+                text.push_str(line);
+            }
+            None => pages.push((at, line.to_owned())),
+        }
+    }
+    let mut own = None;
+    let mut other: Option<(usize, String, i64)> = None;
+    for (page, text) in &pages {
+        let Some((score, quote)) = scored(text, claim) else {
+            continue;
+        };
+        if *page == linked {
+            own = Some((score, quote, *page));
+        } else if other.as_ref().is_none_or(|(have, ..)| score > *have) {
+            other = Some((score, quote, *page));
+        }
+    }
+    let (_, quote, page) = match (own, other) {
+        (Some(own), Some(other)) if other.0 < own.0 + MOVE_MARGIN => own,
+        (own, other) => other.or(own)?,
+    };
+    Some((quote, page))
 }
 
 fn cut(text: &str) -> String {
@@ -412,6 +469,46 @@ mod tests {
             Some(332),
             "two sentences on two lines"
         );
+        assert_eq!(placed(passage, 333, claim), Some((quote, 332)));
+    }
+
+    #[test]
+    fn a_citation_keeps_its_page_unless_another_bears_it_out_clearly_better() {
+        // The page-56 passage opens with the repeat of the end of page 55.
+        let passage = "§ 5.4 Comparison Tests\n[page 55]\nThe figure shows the partial sums of the \
+                       harmonic series grow without a bound.\n[page 56]\nThe table lists the \
+                       partial sums of the harmonic series.\nThe proof follows.";
+        let own = "The table lists the partial sums of the harmonic series.".to_owned();
+        let claim = "The partial sums of the harmonic series grow";
+        assert_eq!(
+            best(passage, claim).as_deref(),
+            Some("The figure shows the partial sums of the harmonic series grow without a bound.")
+        );
+        assert_eq!(placed(passage, 56, claim), Some((own.clone(), 56)), "a word more");
+        assert_eq!(
+            placed(passage, 56, "The partial sums of the harmonic series"),
+            Some((own, 56)),
+            "as many"
+        );
+        let clearly = "The figure shows the partial sums of the harmonic series grow without bound";
+        assert_eq!(placed(passage, 56, clearly).map(|(_, page)| page), Some(55));
+
+        // A passage of page 11 that runs onto page 12.
+        let passage = "[page 11]\nA continuous function of a convergent sequence converges.\n\
+                       [page 12]\nLimits of continuous functions of convergent sequences.";
+        let claim = "A continuous function can be moved inside the limit of a convergent sequence";
+        let ahead = best(passage, claim).unwrap();
+        assert_eq!(page_of(passage, Some(11), &ahead), Some(12));
+        assert_eq!(placed(passage, 11, claim).map(|(_, page)| page), Some(11));
+    }
+
+    #[test]
+    fn a_decimal_comma_names_the_same_number_as_a_point() {
+        let passage = "[page 370]\nThe relative error is 0.25/8 = 0.03125, or 3.1%.\n\
+                       [page 371]\nThe relative error of the volume is about 0.06.";
+        let claim = "относителна грешка $\\frac{0{,}25}{8}=0{,}03125$, около 3,1% relative error";
+        assert_eq!(placed(passage, 371, claim).map(|(_, page)| page), Some(370));
+        assert_eq!(numbers("0{,}25 и 3,1%, f(1, 2)"), ["0.25", "3.1"]);
     }
 
     #[test]

@@ -3147,8 +3147,8 @@ impl Engine {
 
     /// Each cited passage's snippet made the words of it that bear out what
     /// the reply says where it cites it. A page citation whose words stand on
-    /// another page of the passage, as one that runs over a page break, is
-    /// moved to that page, in `text` as well.
+    /// another page of the passage, as one that runs over a page break, and
+    /// not on its own, is moved to that page, in `text` as well.
     async fn quote_sources(
         &self,
         project: &str,
@@ -3169,10 +3169,17 @@ impl Engine {
             else {
                 continue;
             };
-            let Some(quote) = crate::quotes::best(&passage, &claim) else {
+            let linked = crate::projects::cited_page(self.files_base(), project, &source.url)
+                .map(|(_, page)| page);
+            let Some((quote, page)) = (match linked {
+                Some(linked) => crate::quotes::placed(&passage, linked, &claim)
+                    .map(|(quote, page)| (quote, Some(page))),
+                None => crate::quotes::best(&passage, &claim).map(|quote| (quote, None)),
+            }) else {
                 continue;
             };
-            if let Some((url, title)) = self.repoint(project, source, &passage, &quote, lang).await
+            if let Some(page) = page.filter(|page| Some(*page) != linked)
+                && let Some((url, title)) = self.repoint(project, source, page, lang).await
             {
                 *text = text.replace(&format!("]({})", source.url), &format!("]({url})"));
                 source.url = url;
@@ -3182,21 +3189,15 @@ impl Engine {
         }
     }
 
-    /// The link and title of `source` at the page of `passage` that holds
-    /// `quote`, when that is not the page it links.
+    /// The link and title of page citation `source` moved to `page`.
     async fn repoint(
         &self,
         project: &str,
         source: &Source,
-        passage: &str,
-        quote: &str,
+        page: i64,
         lang: Lang,
     ) -> Option<(String, String)> {
         let (file, linked) = crate::projects::cited_page(self.files_base(), project, &source.url)?;
-        let page = crate::quotes::page_of(passage, Some(linked), quote)?;
-        if page == linked {
-            return None;
-        }
         let url = format!(
             "{}page={page}",
             source.url.strip_suffix(&format!("page={linked}"))?

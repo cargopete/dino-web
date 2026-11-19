@@ -4578,6 +4578,16 @@ if grep -q runover "$1"; then
   while [ $j -lt 24 ]; do printf 'The proof that follows, line %d.\n' $j; j=$((j+1)); done
   exit 0
 fi
+if grep -q nextdoor "$1"; then
+  printf '[file pages=2]\n[page 1: p. 55]\n'
+  j=0
+  while [ $j -lt 24 ]; do printf 'The comparison section goes on, line %d.\n' $j; j=$((j+1)); done
+  printf 'The figure shows the partial sums of the harmonic series grow without a bound.\n\n[page 2: p. 56]\n'
+  printf 'The table lists the partial sums of the harmonic series.\n'
+  j=0
+  while [ $j -lt 24 ]; do printf 'The proof that follows, line %d.\n' $j; j=$((j+1)); done
+  exit 0
+fi
 if grep -q slides "$1"; then
   printf '[file pages=2]\n[slide 1]\nУводен слайд.\n\n[slide 2]\nДепозитът се връща в края на наема.\n'
   exit 0
@@ -5123,6 +5133,112 @@ async fn a_citation_of_text_before_a_page_break_opens_its_own_page() {
     assert_eq!(
         done["sources"][0]["snippet"],
         "Equation 3.30 states that the derivative of ln x is 1/x."
+    );
+}
+
+#[tokio::test]
+async fn a_citation_stays_on_its_page_when_the_repeat_says_barely_more() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "s1",
+                "search_project",
+                json!({ "query": "harmonic", "file": "nextdoor.pdf", "page": 56 }),
+            ),
+            saying("The partial sums of the harmonic series grow [1]."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Series" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/uploads")
+        .header("content-type", "application/octet-stream")
+        .header("x-filename", "nextdoor.pdf")
+        .body(Body::from(&b"%PDF-1.7 nextdoor"[..]))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let book = serde_json::from_slice::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": book })),
+    )
+    .await;
+    assert_eq!(await_file(&app, &id, &book).await["status"], "ready");
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "What do the harmonic series' partial sums do?" })),
+    )
+    .await;
+    let results = factory.inputs.lock().unwrap()[1].clone();
+    let TurnInput::ToolResults { results, .. } = results else {
+        panic!("{results:?}");
+    };
+    let found = &results[0].output.content;
+    assert!(
+        found.contains(&format!(
+            "/api/files/{book}#page=2\n[page 1: p. 55]\nThe comparison section goes on"
+        )) && found.contains("without a bound.\n[page 2: p. 56]\nThe table lists"),
+        "{found}"
+    );
+
+    // The repeat from page 1 holds one more of the claim's words than page 2's
+    // own sentence: not enough to say the evidence is there.
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let page_two = format!("/api/files/{book}#page=2");
+    assert_eq!(
+        done["content"],
+        format!("The partial sums of the harmonic series grow [1]({page_two}).")
+    );
+    assert_eq!(done["sources"][0]["url"], page_two.as_str());
+    assert_eq!(done["sources"][0]["title"], "nextdoor.pdf, p. 56");
+    assert_eq!(
+        done["sources"][0]["snippet"],
+        "The table lists the partial sums of the harmonic series."
     );
 }
 
