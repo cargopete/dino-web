@@ -111,6 +111,8 @@ pub struct Password {
     pub cookie_domain: Option<String>,
     /// Required to create an account, when set.
     pub signup_code: Option<String>,
+    /// Where a "Forgotten password?" request is posted: the alert webhook.
+    pub alerter: Option<std::sync::Arc<crate::alert::Alerter>>,
 }
 
 impl Password {
@@ -298,6 +300,8 @@ fn auth_from_env() -> Result<Auth> {
         app_url: app_url.trim_end_matches('/').to_owned(),
         cookie_domain: non_empty("DANCHO_WEB_COOKIE_DOMAIN"),
         signup_code: non_empty("DANCHO_WEB_SIGNUP_CODE"),
+        alerter: non_empty("DANCHO_WEB_ALERT_WEBHOOK")
+            .map(|webhook| std::sync::Arc::new(crate::alert::Alerter::new(webhook))),
     }))
 }
 

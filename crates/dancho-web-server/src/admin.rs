@@ -31,6 +31,11 @@ pub fn routes() -> Router<Engine> {
         .route("/api/admin/users/{id}/chats", get(user_chats))
         .route("/api/admin/users/{id}/password", post(reset_password))
         .route("/api/admin/users/{id}/merge", post(merge))
+        .route("/api/admin/password-requests", get(password_requests))
+        .route(
+            "/api/admin/password-requests/{id}",
+            axum::routing::delete(dismiss_password_request),
+        )
         .route("/api/admin/chats/{id}", get(chat))
         .route("/api/admin/export", get(export))
         .route("/api/admin/usage", get(usage))
@@ -89,6 +94,8 @@ struct AdminUser {
     consent: Option<String>,
     consent_at: Option<String>,
     must_change_password: bool,
+    /// The latest "Forgotten password?" not yet answered.
+    password_requested_at: Option<String>,
     chats: i64,
     messages: i64,
     thumbs_up: i64,
@@ -100,6 +107,8 @@ async fn users(State(engine): State<Engine>, _: Admin) -> Result<Json<Vec<AdminU
         "SELECT u.id, u.username, u.created_at, u.last_seen_at, \
          CASE WHEN u.consent_version = ? THEN u.consent END AS consent, u.consent_at, \
          u.must_change_password, \
+         (SELECT max(r.created_at) FROM password_requests r WHERE r.user_id = u.id) \
+            AS password_requested_at, \
          (SELECT count(*) FROM chats c WHERE c.user_id = u.id) AS chats, \
          (SELECT count(*) FROM messages m JOIN chats c ON c.id = m.chat_id \
             WHERE c.user_id = u.id) AS messages, \
@@ -112,6 +121,43 @@ async fn users(State(engine): State<Engine>, _: Admin) -> Result<Json<Vec<AdminU
     .await
     .map_err(anyhow::Error::from)?;
     Ok(Json(rows))
+}
+
+#[derive(serde::Serialize, FromRow)]
+struct PasswordRequest {
+    id: String,
+    username: String,
+    /// Absent when the name matched no account.
+    user_id: Option<String>,
+    note: String,
+    created_at: String,
+}
+
+async fn password_requests(
+    State(engine): State<Engine>,
+    _: Admin,
+) -> Result<Json<Vec<PasswordRequest>>, ApiError> {
+    let rows = sqlx::query_as(
+        "SELECT id, username, user_id, note, created_at FROM password_requests \
+         ORDER BY created_at DESC",
+    )
+    .fetch_all(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(rows))
+}
+
+async fn dismiss_password_request(
+    State(engine): State<Engine>,
+    _: Admin,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    sqlx::query("DELETE FROM password_requests WHERE id = ?")
+        .bind(id)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

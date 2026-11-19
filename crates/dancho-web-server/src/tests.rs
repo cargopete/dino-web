@@ -586,6 +586,7 @@ async fn accounts_sessions_limits_and_isolation() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let probe = pool.clone();
@@ -855,6 +856,7 @@ async fn a_sign_up_code_gates_new_accounts() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: Some("letmein".into()),
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool, Tools::new(None), factory).with_auth(auth, 5));
@@ -953,6 +955,7 @@ async fn traces_feedback_admin_and_deleting_an_account() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
@@ -1197,6 +1200,7 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
@@ -6297,6 +6301,7 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
@@ -7284,6 +7289,7 @@ async fn chats_are_found_by_what_was_said_in_them() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let probe = pool.clone();
@@ -8396,6 +8402,7 @@ async fn a_shared_project_lets_each_role_do_only_its_part() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -10393,6 +10400,7 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
         app_url: "https://dancho.example".into(),
         cookie_domain: Some("dancho.example".into()),
         signup_code: None,
+        alerter: None,
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let ghosts = db::open_ghosts().await.unwrap();

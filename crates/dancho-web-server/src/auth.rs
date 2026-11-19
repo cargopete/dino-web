@@ -49,6 +49,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/password", post(change_password))
+        .route("/api/auth/forgot", post(forgot))
         .route("/api/me", get(me).delete(delete_account))
         .route("/api/consent", post(consent))
 }
@@ -453,6 +454,90 @@ async fn logout(State(engine): State<Engine>, headers: HeaderMap) -> Result<Resp
 }
 
 #[derive(Deserialize)]
+struct Forgotten {
+    username: String,
+    /// How to reach them, as they choose to say.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// Typed by anyone, so one line of printable text, cut short.
+fn one_line(raw: &str, max: usize) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control() && *c != '`')
+        .take(max)
+        .collect()
+}
+
+/// Someone who cannot sign in asks the admin for a new password. The answer is
+/// the same whether or not the name exists, so it does not say which names do.
+async fn forgot(
+    State(engine): State<Engine>,
+    headers: HeaderMap,
+    Json(body): Json<Forgotten>,
+) -> Result<StatusCode, ApiError> {
+    let settings = password_auth(&engine)?;
+    let username = one_line(&body.username, 64).to_lowercase();
+    if username.is_empty() {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "invalid_username",
+            "give the username you signed up with",
+        ));
+    }
+    let hour = Duration::from_hours(1);
+    if !engine.limiter.allow("forgot", &client(&headers), 5, hour)
+        || !engine.limiter.allow("forgot-name", &username, 3, hour)
+    {
+        return Err(ApiError::rate_limited());
+    }
+    let note = one_line(body.note.as_deref().unwrap_or_default(), 200);
+    let user: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(&username)
+        .fetch_optional(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    sqlx::query("INSERT INTO password_requests (id, username, user_id, note) VALUES (?, ?, ?, ?)")
+        .bind(db::new_id())
+        .bind(&username)
+        .bind(&user)
+        .bind(&note)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    tracing::info!(exists = user.is_some(), "forgotten password asked");
+    if let Some(alerter) = &settings.alerter {
+        let admin = format!("{}/admin", settings.app_url);
+        let (account, link) = match &user {
+            Some(id) => ("an account", format!("{admin}?user={id}")),
+            None => ("no such account", admin),
+        };
+        let note = if note.is_empty() {
+            String::new()
+        } else {
+            format!("\nNote: {note}")
+        };
+        alerter.post(&format!(
+            "Forgotten password: `{username}` ({account}).{note}\n{link}"
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Answered: the person can sign in again.
+async fn clear_password_requests(engine: &Engine, user: &str) -> Result<(), ApiError> {
+    sqlx::query("DELETE FROM password_requests WHERE user_id = ?")
+        .bind(user)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
 struct PasswordChange {
     current: String,
     password: String,
@@ -509,6 +594,7 @@ async fn change_password(
         .execute(&engine.pool)
         .await
         .map_err(anyhow::Error::from)?;
+    clear_password_requests(&engine, &user).await?;
     tracing::info!(user = %user, "password changed");
     Ok(Json(me_json(&engine, &user).await?).into_response())
 }
@@ -540,6 +626,7 @@ pub async fn set_temporary_password(
         .execute(&engine.pool)
         .await
         .map_err(anyhow::Error::from)?;
+    clear_password_requests(engine, user).await?;
     tracing::info!(user = %user, "temporary password set");
     Ok(())
 }
