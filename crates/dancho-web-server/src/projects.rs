@@ -2246,15 +2246,48 @@ pub async fn cited(
     files_base: &str,
     urls: &[&str],
 ) -> anyhow::Result<Vec<(usize, String)>> {
-    let prefix = format!("{files_base}/api/files/");
     let mut out = Vec::new();
     let mut total = 0;
     for (i, url) in urls.iter().enumerate() {
-        let Some((file, anchor)) = url.strip_prefix(&prefix).and_then(|u| u.split_once('#')) else {
+        let Some(text) = passage_text(pool, project, files_base, url).await? else {
             continue;
         };
-        let texts: Vec<String> = if let Some(n) = anchor.strip_prefix("passage=") {
-            sqlx::query_scalar(
+        let text = head(&text, CITED_CHARS.saturating_sub(total));
+        total += text.chars().count();
+        if text.is_empty() {
+            break;
+        }
+        out.push((i, text));
+    }
+    Ok(out)
+}
+
+/// Where a citation of a project file points: the file, and a page or a passage.
+fn cited_at<'a>(files_base: &str, project: &str, url: &'a str) -> Option<(&'a str, &'a str)> {
+    let rest = url.strip_prefix(files_base)?;
+    if let Some(rest) = rest.strip_prefix("/api/files/") {
+        return rest.split_once('#');
+    }
+    let rest = rest
+        .strip_prefix("/api/projects/")?
+        .strip_prefix(project)?
+        .strip_prefix("/files/")?;
+    rest.split_once("/text?")
+}
+
+/// The text a citation of a project file points at: its passage, or every
+/// passage of its page. `None` for any other link.
+pub async fn passage_text(
+    pool: &SqlitePool,
+    project: &str,
+    files_base: &str,
+    url: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some((file, anchor)) = cited_at(files_base, project, url) else {
+        return Ok(None);
+    };
+    let texts: Vec<String> = if let Some(n) = anchor.strip_prefix("passage=") {
+        sqlx::query_scalar(
                 "SELECT p.text FROM project_passages p JOIN project_files pf \
                    ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
                  WHERE p.rowid = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready' AND pf.enabled = 1",
@@ -2264,8 +2297,8 @@ pub async fn cited(
             .bind(file)
             .fetch_all(pool)
             .await?
-        } else if let Some(n) = anchor.strip_prefix("page=") {
-            sqlx::query_scalar(
+    } else if let Some(n) = anchor.strip_prefix("page=") {
+        sqlx::query_scalar(
                 "SELECT p.text FROM project_passages p JOIN project_files pf \
                    ON pf.project_id = p.project_id AND pf.file_id = p.file_id \
                  WHERE p.page = ? AND p.project_id = ? AND p.file_id = ? AND pf.status = 'ready' AND pf.enabled = 1 \
@@ -2276,25 +2309,92 @@ pub async fn cited(
             .bind(file)
             .fetch_all(pool)
             .await?
-        } else {
-            continue;
-        };
-        let text = texts
-            .into_iter()
-            .map(|text| strip_ocr(text).1)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if text.is_empty() {
-            continue;
-        }
-        let text = head(&text, CITED_CHARS.saturating_sub(total));
-        total += text.chars().count();
-        if text.is_empty() {
-            break;
-        }
-        out.push((i, text));
-    }
-    Ok(out)
+    } else {
+        return Ok(None);
+    };
+    let text = texts
+        .into_iter()
+        .map(|text| strip_ocr(text).1)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok((!text.is_empty()).then_some(text))
+}
+
+/// A ready file of the project, for a reply over files given whole to cite.
+#[derive(FromRow)]
+pub struct CitedFile {
+    pub file_id: String,
+    pub name: String,
+    pub media_type: String,
+    pub origin_url: Option<String>,
+}
+
+pub async fn ready_files(pool: &SqlitePool, project: &str) -> anyhow::Result<Vec<CitedFile>> {
+    Ok(sqlx::query_as(
+        "SELECT pf.file_id, pf.name, f.media_type, pf.origin_url FROM project_files pf \
+         JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? AND pf.status = 'ready' AND pf.enabled = 1 ORDER BY pf.added_at",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The page of a file that prints `label`.
+pub async fn page_labelled(
+    pool: &SqlitePool,
+    project: &str,
+    file: &str,
+    label: &str,
+) -> anyhow::Result<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT page FROM project_page_labels WHERE project_id = ? AND file_id = ? AND label = ? \
+         ORDER BY page LIMIT 1",
+    )
+    .bind(project)
+    .bind(file)
+    .bind(label)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// The number printed on a page of a file, where it has one of its own.
+pub async fn label_of(
+    pool: &SqlitePool,
+    project: &str,
+    file: &str,
+    page: i64,
+) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT label FROM project_page_labels WHERE project_id = ? AND file_id = ? AND page = ?",
+    )
+    .bind(project)
+    .bind(file)
+    .bind(page)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// A file's passages as `(number, page, label, text)`, in order.
+pub async fn file_passages(
+    pool: &SqlitePool,
+    project: &str,
+    file: &str,
+) -> anyhow::Result<Vec<(i64, Option<i64>, Option<String>, String)>> {
+    let rows: Vec<(i64, Option<i64>, Option<String>, String)> = sqlx::query_as(
+        "SELECT p.rowid, p.page, l.label, p.text FROM project_passages p \
+         LEFT JOIN project_page_labels l ON l.project_id = p.project_id \
+           AND l.file_id = p.file_id AND l.page = p.page \
+         WHERE p.project_id = ? AND p.file_id = ? ORDER BY p.rowid",
+    )
+    .bind(project)
+    .bind(file)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(n, page, label, text)| (n, page, label, strip_ocr(text).1))
+        .collect())
 }
 
 /// Every ready file's text: what a figure said to come from the project must be in.
@@ -3117,6 +3217,32 @@ mod tests {
         let (_, read) = read_section("book.pdf", &text, "3.1 demand").unwrap();
         assert!(read.contains("and ends on the next page.") && !read.contains("Supply text"));
         assert!(read_section("book.pdf", &text, "9.9").is_err());
+    }
+
+    #[test]
+    fn a_citation_of_either_kind_names_its_file_and_place() {
+        let base = "https://api.example";
+        assert_eq!(
+            cited_at(base, "p1", "https://api.example/api/files/f1#page=4"),
+            Some(("f1", "page=4"))
+        );
+        assert_eq!(
+            cited_at(
+                base,
+                "p1",
+                "https://api.example/api/projects/p1/files/f2/text?passage=9"
+            ),
+            Some(("f2", "passage=9"))
+        );
+        assert_eq!(
+            cited_at(
+                base,
+                "p1",
+                "https://api.example/api/projects/p2/files/f2/text?page=1"
+            ),
+            None
+        );
+        assert_eq!(cited_at(base, "p1", "https://elsewhere.example/a"), None);
     }
 
     #[test]
