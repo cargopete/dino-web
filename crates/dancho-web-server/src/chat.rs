@@ -98,6 +98,9 @@ const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
 /// How long a model with a backup may leave the question unanswered before the
 /// backup is asked. Moonshot held an overloaded request a minute, five times.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long a model may go without sending anything, mid-reply, before the reply
+/// is given up: a research reply once hung twenty minutes on a stalled stream.
+const STREAM_IDLE: std::time::Duration = std::time::Duration::from_mins(5);
 /// Starts the trace note that lists the cited pages the model never read.
 const CITED_UNREAD: &str = "cited from search results only";
 /// Text this short before a file is made says what is about to be done.
@@ -181,6 +184,7 @@ pub struct Engine {
     pub daily_images: u32,
     research_budget: std::time::Duration,
     answer_wait: std::time::Duration,
+    stream_idle: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
     pub live: Arc<crate::live::Live>,
     pub queue: Arc<crate::queue::Queue>,
@@ -742,6 +746,7 @@ impl Engine {
             daily_images: u32::MAX,
             research_budget: RESEARCH_BUDGET,
             answer_wait: ANSWER_WAIT,
+            stream_idle: STREAM_IDLE,
             busy: Arc::default(),
             live: Arc::default(),
             queue: Arc::default(),
@@ -865,6 +870,13 @@ impl Engine {
     #[must_use]
     pub fn with_answer_wait(mut self, wait: std::time::Duration) -> Self {
         self.answer_wait = wait;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_stream_idle(mut self, idle: std::time::Duration) -> Self {
+        self.stream_idle = idle;
         self
     }
 
@@ -2034,6 +2046,7 @@ impl Engine {
                 waited = patience => {
                     return Ending::Failed(format!("no answer in {} s", waited.as_secs()));
                 }
+                () = tokio::time::sleep(self.stream_idle) => return self.went_quiet(),
             };
             let mut calls: Vec<ToolCall> = Vec::new();
             // Files shown as being written while their text streams in as arguments.
@@ -2047,6 +2060,7 @@ impl Engine {
                 let event = tokio::select! {
                     event = stream.next() => event,
                     () = tx.closed() => return Ending::Cancelled,
+                    () = tokio::time::sleep(self.stream_idle) => return self.went_quiet(),
                 };
                 let Some(event) = event else { break };
                 if let Some(asked_at) = asked_at.take() {
@@ -2203,6 +2217,13 @@ impl Engine {
             };
             round += 1;
         }
+    }
+
+    fn went_quiet(&self) -> Ending {
+        Ending::Failed(format!(
+            "the model sent nothing for {} s",
+            self.stream_idle.as_secs()
+        ))
     }
 
     /// Plain questions sent since the reply began, saved in order and put to

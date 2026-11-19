@@ -3802,6 +3802,37 @@ async fn stop_ends_a_silent_reply_and_frees_the_chat() {
     );
 }
 
+#[tokio::test]
+async fn a_model_that_goes_quiet_mid_reply_is_given_up_with_what_it_wrote() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), Arc::new(Hanging))
+            .with_stream_idle(std::time::Duration::from_millis(300)),
+    );
+    let chat = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "hi" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let error = events.iter().find(|(n, _)| n == "error").unwrap();
+    assert!(
+        error.1["message"]
+            .as_str()
+            .unwrap()
+            .contains("sent nothing"),
+        "{error:?}"
+    );
+    let done = events.iter().find(|(n, _)| n == "done").unwrap();
+    assert_eq!(done.1["content"], "Thinking");
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(saved["answering"], false, "the chat is free again");
+}
+
 async fn read_until(body: &mut Body, what: &str) -> String {
     let mut seen = String::new();
     while !seen.contains(what) {
