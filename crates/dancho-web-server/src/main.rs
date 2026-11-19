@@ -27,6 +27,7 @@ mod quotes;
 mod recording;
 mod reply_text;
 mod report;
+mod rerank;
 mod retrieve;
 mod search;
 mod sources;
@@ -288,14 +289,27 @@ fn assemble(
         .with_offer(offer)
         .with_files(files)
         .with_ghosts(ghosts, Some(ghost_files))
-        .with_embeddings(retrieve::Embeddings::from_config(
-            config.embed,
-            config.qwen_api_key.clone(),
-            config.gemini_api_key.clone(),
-            &config.api_base,
-            &config.embed_model,
-            config.embed_dims,
-        ));
+        .with_embeddings(
+            retrieve::Embeddings::from_config(
+                config.embed,
+                config.qwen_api_key.clone(),
+                config.gemini_api_key.clone(),
+                &config.api_base,
+                &config.embed_model,
+                config.embed_dims,
+            )
+            .map(|e| match config.rerank {
+                Some(rerank::Choice::Qwen) => e,
+                _ => e.without_rerank(),
+            }),
+        )
+        .with_reranker(match config.rerank {
+            Some(rerank::Choice::Anthropic) => config
+                .anthropic_api_key
+                .clone()
+                .map(rerank::Reranker::anthropic),
+            _ => None,
+        });
     let engine = with_alerts(engine, config);
     let engine = with_painter(engine, config);
     let engine = match vision::Vision::choose(
@@ -352,6 +366,9 @@ fn assemble(
 /// Embeds passages that were stored before this model was in use. It does not
 /// block serving; a file added later is embedded before its upload returns.
 fn embed_pending(engine: &Engine) {
+    if let Some(reranker) = &engine.reranker {
+        tracing::info!(model = reranker.model(), "project search is reranked");
+    }
     let Some(embeddings) = engine.embeddings.clone() else {
         tracing::warn!(
             "no embedding backend (QWEN_API_KEY, GEMINI_API_KEY): project search is keyword-only"

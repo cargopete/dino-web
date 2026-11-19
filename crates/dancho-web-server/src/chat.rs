@@ -204,6 +204,8 @@ pub struct Engine {
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
     /// Embeds project passages. Absent, project search is keyword-only.
     pub embeddings: Option<Arc<crate::retrieve::Embeddings>>,
+    /// Grades a project search's shortlist. Absent, the fused order stands.
+    pub reranker: Option<Arc<crate::rerank::Reranker>>,
     /// Describes figures and reads drawn maths in project files.
     pub vision: Option<Arc<crate::vision::Vision>>,
     /// Fetches a link added as a project source.
@@ -288,6 +290,8 @@ struct Draft {
     /// Documents beside the chat written or changed in this reply.
     documents: Vec<String>,
     research: Research,
+    /// Project searches' grades in this reply, and what grading cost.
+    reranks: crate::rerank::Reply,
     recorder: Recorder,
 }
 
@@ -771,6 +775,7 @@ impl Engine {
             alerter: None,
             moonshot: None,
             embeddings: None,
+            reranker: None,
             vision: None,
             source_fetch: crate::sources::web(),
             transcripts: None,
@@ -924,6 +929,21 @@ impl Engine {
     pub fn with_embeddings(mut self, embeddings: Option<crate::retrieve::Embeddings>) -> Self {
         self.embeddings = embeddings.map(Arc::new);
         self
+    }
+
+    #[must_use]
+    pub fn with_reranker(mut self, reranker: Option<crate::rerank::Reranker>) -> Self {
+        self.reranker = reranker.map(Arc::new);
+        self
+    }
+
+    /// What a project search runs with, outside any one reply.
+    pub fn search(&self) -> crate::retrieve::Search<'_> {
+        crate::retrieve::Search {
+            embeddings: self.embeddings.as_deref(),
+            reranker: self.reranker.as_deref(),
+            reply: None,
+        }
     }
 
     #[must_use]
@@ -1413,6 +1433,7 @@ impl Engine {
             kept: self.kept_pages(&job.chat.id).await,
             documents: Vec::new(),
             research: Research::default(),
+            reranks: crate::rerank::Reply::default(),
             recorder: Recorder::start(&job.model),
         };
         let memory = self.memory(&job.user).await?;
@@ -1661,6 +1682,7 @@ impl Engine {
             kept: self.kept_pages(&ask.chat.id).await,
             documents: Vec::new(),
             research: Research::default(),
+            reranks: crate::rerank::Reply::default(),
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -2355,6 +2377,7 @@ impl Engine {
         let project = draft.project.as_deref();
         let sees = draft.sees_pages;
         let sources = draft.sources.as_slice();
+        let reranks = &draft.reranks;
         let mut covered_early = Vec::with_capacity(calls.len());
         for (call, refused) in calls.iter().zip(&refused) {
             if refused.is_none() && call.name == crate::projects::COVER {
@@ -2375,7 +2398,7 @@ impl Engine {
             let outcome = if let Some(reason) = refused {
                 Outcome::Tool(tools::Raw::Failed(reason.into()))
             } else if call.name == crate::projects::SEARCH {
-                Outcome::Tool(self.search_project(call, project, lang).await)
+                Outcome::Tool(self.search_project(call, project, lang, reranks).await)
             } else if call.name == crate::projects::READ {
                 Outcome::Read(self.read_project_file(call, project).await)
             } else if call.name == crate::projects::VIEW {
@@ -2413,6 +2436,11 @@ impl Engine {
             .map(|(ran, early)| early.unwrap_or(ran))
             .collect();
         draft.give_back_failed(&charged, &ran, &outcomes);
+        for graded in draft.reranks.take() {
+            let model = self.reranker.as_ref().map_or("", |r| r.model());
+            draft.recorder.note(graded.note(model));
+            draft.research.side_usd += graded.usd;
+        }
         let outcomes = self.take_notes(calls, outcomes, draft).await;
         let out_of_time = draft.out_of_time();
         let mut results = Vec::with_capacity(calls.len());
@@ -2978,6 +3006,7 @@ impl Engine {
         call: &ToolCall,
         project: Option<&str>,
         lang: Lang,
+        reply: &crate::rerank::Reply,
     ) -> tools::Raw {
         let Some(project) = project.filter(|_| !self.ghost) else {
             return tools::Raw::Failed("this chat is not in a project".into());
@@ -2997,7 +3026,11 @@ impl Engine {
         if ask.queries.is_empty() {
             return tools::Raw::Failed("say what to look for".into());
         }
-        match crate::projects::search(&self.pool, self.embeddings.as_deref(), project, &ask).await {
+        let search = crate::retrieve::Search {
+            reply: Some(reply),
+            ..self.search()
+        };
+        match crate::projects::search(&self.pool, search, project, &ask).await {
             Ok(found) => tools::Raw::Passages(
                 found
                     .into_iter()

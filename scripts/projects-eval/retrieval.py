@@ -18,6 +18,8 @@ passage is labelled with its first page and may run onto the next.
 import argparse
 import json
 import sys
+import time
+from collections import defaultdict
 
 from common import Dancho, corpus, credentials, gold_pages, questions, set_documents, use_questions
 
@@ -41,14 +43,18 @@ def main():
     parser.add_argument("--api", default="https://api.dancho.online")
     parser.add_argument("--origin", default="https://dancho.online")
     parser.add_argument("--credentials", help='file holding "username password"')
+    parser.add_argument("--dev", action="store_true", help="the server runs with DANCHO_WEB_DEV_AUTH=1: no sign-in")
     parser.add_argument("--project", required=True)
     parser.add_argument("--questions", help="question set file (default questions.json, v1)")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--show", type=int, default=0, metavar="K",
+                        help="print each query's top K passages, gold ones starred, to compare rankings")
     args = parser.parse_args()
     use_questions(args.questions)
 
     client = Dancho(args.api, args.origin)
-    client.login(*credentials(args.credentials))
+    if not args.dev:
+        client.login(*credentials(args.credentials))
     _, project = client.call("GET", f"/api/projects/{args.project}")
     docs = corpus()
     by_name = {docs[key]["file"]: key for key in set_documents()}
@@ -61,8 +67,16 @@ def main():
             continue
         hits_per_query = []
         for query in q["queries"]:
+            started = time.monotonic()
             found = client.search(args.project, query)
-            hits_per_query.append([{"doc": docs_by_file.get(f["file_id"]), "page": f.get("page")} for f in found])
+            took = time.monotonic() - started
+            hits = [{"doc": docs_by_file.get(f["file_id"]), "page": f.get("page")} for f in found]
+            hits_per_query.append(hits)
+            if args.show:
+                print(f"{q['id']} [{took:.1f} s] {query}", file=sys.stderr)
+                for n, (h, f) in enumerate(zip(hits, found[: args.show]), 1):
+                    star = "*" if (h["doc"], h["page"]) in gold else " "
+                    print(f"  {star}{n} {h['doc']}:{h['page']}  {f.get('snippet', '')[:90]}", file=sys.stderr)
         row = {"id": q["id"], "category": q["category"], "gold": [list(g) for g in gold],
                "queries": q["queries"], "hits": hits_per_query, **measure(hits_per_query, gold)}
         rows.append(row)
@@ -75,6 +89,12 @@ def main():
         print(f"recall@{k} {sum(r[f'recall@{k}'] for r in rows) / len(rows):.0%}  "
               f"recall±1@{k} {sum(r[f'recall±1@{k}'] for r in rows) / len(rows):.0%}  "
               f"hit@{k} {sum(r[f'hit@{k}'] for r in rows) / len(rows):.0%}")
+    by_category = defaultdict(list)
+    for r in rows:
+        by_category[r["category"]].append(r)
+    for category, group in sorted(by_category.items()):
+        mean = lambda key: sum(r[key] for r in group) / len(group)
+        print(f"  {category:14} n={len(group):2}  recall@1 {mean('recall@1'):.0%}  recall@8 {mean('recall@8'):.0%}")
 
 
 if __name__ == "__main__":

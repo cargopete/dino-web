@@ -287,8 +287,7 @@ async fn search_project(
         page_to: None,
         section: None,
     };
-    let found =
-        crate::projects::search(&engine.pool, engine.embeddings.as_deref(), &id, &ask).await?;
+    let found = crate::projects::search(&engine.pool, engine.search(), &id, &ask).await?;
     let files = found
         .into_iter()
         .take(MAX_FILE_HITS)
