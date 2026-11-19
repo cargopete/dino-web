@@ -521,7 +521,13 @@ pub async fn sniff_file(
     if xl {
         return Ok(Some(crate::docs::XLSX));
     }
-    if ole_book && !ole_word && !ole_ppt {
+    if ole_word {
+        return Ok(Some(crate::docs::DOC));
+    }
+    if ole_ppt {
+        return Ok(Some(crate::docs::PPT));
+    }
+    if ole_book {
         return Ok(Some(crate::docs::XLS));
     }
     let ext = std::path::Path::new(name)
@@ -545,6 +551,9 @@ fn sniff_head(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"{\\rtf") {
         return Some(crate::docs::RTF);
     }
+    if let Some(kind) = sniff_recording(bytes) {
+        return Some(kind);
+    }
     if !bytes.starts_with(b"PK\x03\x04") {
         return None;
     }
@@ -557,6 +566,47 @@ fn sniff_head(bytes: &[u8]) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|kind| typed.starts_with(kind.as_bytes()))
+}
+
+/// An audio or video recording, which a project transcribes.
+fn sniff_recording(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [b'I', b'D', b'3', ..] => Some("audio/mpeg"),
+        // ADTS AAC has layer bits 00, MPEG audio does not.
+        [0xFF, b, ..] if b & 0xF6 == 0xF0 => Some("audio/aac"),
+        [0xFF, b, ..] if b & 0xE0 == 0xE0 && b & 0x06 != 0 => Some("audio/mpeg"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'A',
+            b'V',
+            b'E',
+            ..,
+        ] => Some("audio/wav"),
+        [b'O', b'g', b'g', b'S', ..] => Some("audio/ogg"),
+        [b'f', b'L', b'a', b'C', ..] => Some("audio/flac"),
+        [0x1A, 0x45, 0xDF, 0xA3, ..] => Some("audio/webm"),
+        [_, _, _, _, b'f', b't', b'y', b'p', brand @ ..] => match brand.get(..4)? {
+            b"M4A " | b"M4B " => Some("audio/mp4"),
+            // HEIC and AVIF photos are ftyp boxes too, so only video brands count.
+            b"isom" | b"iso2" | b"iso5" | b"mp41" | b"mp42" | b"avc1" | b"dash" | b"MSNV"
+            | b"3gp4" | b"3gp5" | b"qt  " => Some("video/mp4"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a project file is a recording, read by transcribing it.
+pub fn is_recording(media_type: &str) -> bool {
+    media_type.starts_with("audio/") || media_type.starts_with("video/")
 }
 
 /// Plain text has no signature, so its name says what it is.
@@ -607,9 +657,14 @@ pub fn sniff_document(bytes: &[u8], name: &str) -> Option<&'static str> {
     if bytes.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
         let stream =
             |name: &str| -> Vec<u8> { name.encode_utf16().flat_map(u16::to_le_bytes).collect() };
-        let other = holds(&stream("WordDocument")) || holds(&stream("PowerPoint Document"));
+        if holds(&stream("WordDocument")) {
+            return Some(crate::docs::DOC);
+        }
+        if holds(&stream("PowerPoint Document")) {
+            return Some(crate::docs::PPT);
+        }
         let workbook = holds(&stream("Workbook")) || holds(&stream("Book"));
-        return (workbook && !other).then_some(crate::docs::XLS);
+        return workbook.then_some(crate::docs::XLS);
     }
     let text = !bytes.contains(&0);
     if ext.as_deref() == Some("csv") {
@@ -692,11 +747,11 @@ mod tests {
         assert_eq!(sniff_document(&ole(&["Book"]), "old"), Some(XLS));
         assert_eq!(
             sniff_document(&ole(&["WordDocument", "Workbook"]), "a.doc"),
-            None
+            Some(crate::docs::DOC)
         );
         assert_eq!(
             sniff_document(&ole(&["PowerPoint Document"]), "a.ppt"),
-            None
+            Some(crate::docs::PPT)
         );
         let zip = |kind: &str| {
             let mut bytes = b"PK\x03\x04".to_vec();
@@ -723,5 +778,27 @@ mod tests {
         );
         assert_eq!(sniff_document(b"<html>", "a.htm"), Some(crate::docs::HTML));
         assert_eq!(sniff_document(b"a\0b", "a.xls"), None);
+    }
+
+    #[test]
+    fn recordings_are_told_from_photos() {
+        assert_eq!(sniff_document(b"ID3\x04\0\0", "a"), Some("audio/mpeg"));
+        assert_eq!(sniff_document(b"\xFF\xFB\x90\x64", "a"), Some("audio/mpeg"));
+        assert_eq!(sniff_document(b"\xFF\xF1\x50\x80", "a"), Some("audio/aac"));
+        assert_eq!(
+            sniff_document(b"RIFF\x24\0\0\0WAVEfmt ", "a"),
+            Some("audio/wav")
+        );
+        assert_eq!(
+            sniff_document(b"\0\0\0\x20ftypM4A \0\0\0\0", "a"),
+            Some("audio/mp4")
+        );
+        assert_eq!(
+            sniff_document(b"\0\0\0\x20ftypisom\0\0\0\0", "a"),
+            Some("video/mp4")
+        );
+        assert_eq!(sniff_document(b"\0\0\0\x18ftypheic\0\0", "a.heic"), None);
+        assert_eq!(sniff(b"\xFF\xD8\xFF\xE0"), Some("image/jpeg"));
+        assert!(is_recording("audio/ogg") && !is_recording("text/plain"));
     }
 }

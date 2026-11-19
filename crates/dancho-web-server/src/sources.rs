@@ -381,43 +381,10 @@ impl Transcript {
         if let Some(language) = &self.language {
             let _ = writeln!(out, "Captions: {language}");
         }
-        let mut stamped = f64::NEG_INFINITY;
-        let mut paragraph = String::new();
-        for line in &self.lines {
-            let text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if text.is_empty() {
-                continue;
-            }
-            if line.start - stamped >= 60.0 {
-                if !paragraph.is_empty() {
-                    out.push('\n');
-                    out.push_str(paragraph.trim_end());
-                    out.push('\n');
-                    paragraph.clear();
-                }
-                stamped = line.start;
-                let _ = write!(paragraph, "[{}] ", clock(line.start));
-            }
-            paragraph.push_str(&text);
-            paragraph.push(' ');
-        }
-        if !paragraph.is_empty() {
-            out.push('\n');
-            out.push_str(paragraph.trim_end());
-            out.push('\n');
-        }
+        out.push_str(&crate::recording::stamped(
+            self.lines.iter().map(|l| (l.start, l.text.as_str())),
+        ));
         out
-    }
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn clock(seconds: f64) -> String {
-    let total = seconds.max(0.0) as u64;
-    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
     }
 }
 

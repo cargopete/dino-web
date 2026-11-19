@@ -43,6 +43,45 @@ impl Transcriber {
         media_type: &str,
         language: Option<crate::lang::Lang>,
     ) -> anyhow::Result<String> {
+        let reply = self.request(audio, media_type, language, None).await?;
+        Ok(reply["text"].as_str().unwrap_or_default().trim().to_owned())
+    }
+
+    /// A piece of a recording: each word with the second it starts at, and
+    /// the language Scribe heard.
+    pub async fn words(
+        &self,
+        audio: Vec<u8>,
+        media_type: &str,
+    ) -> anyhow::Result<(Vec<(f64, String)>, Option<String>)> {
+        let reply = self
+            .request(audio, media_type, None, Some(PIECE_WAIT))
+            .await?;
+        let words = reply["words"]
+            .as_array()
+            .map(|words| {
+                words
+                    .iter()
+                    .filter(|w| w["type"].as_str().unwrap_or("word") == "word")
+                    .filter_map(|w| {
+                        let text = w["text"].as_str()?.trim();
+                        (!text.is_empty())
+                            .then(|| (w["start"].as_f64().unwrap_or(0.0), text.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let language = reply["language_code"].as_str().map(str::to_owned);
+        Ok((words, language))
+    }
+
+    async fn request(
+        &self,
+        audio: Vec<u8>,
+        media_type: &str,
+        language: Option<crate::lang::Lang>,
+        wait: Option<Duration>,
+    ) -> anyhow::Result<Value> {
         let extension = match media_type.split(';').next().unwrap_or_default().trim() {
             "audio/mp4" | "audio/aac" | "audio/x-m4a" => "m4a",
             "audio/ogg" => "ogg",
@@ -68,11 +107,15 @@ impl Transcriber {
                 },
             );
         }
-        let response = self
+        let mut request = self
             .client
             .post(&self.endpoint)
             .header("xi-api-key", &self.key)
-            .multipart(form)
+            .multipart(form);
+        if let Some(wait) = wait {
+            request = request.timeout(wait);
+        }
+        let response = request
             .send()
             .await
             .context("the speech service could not be reached")?;
@@ -88,9 +131,12 @@ impl Transcriber {
                 .unwrap_or("no message");
             bail!("the speech service refused ({status}): {message}");
         }
-        Ok(reply["text"].as_str().unwrap_or_default().trim().to_owned())
+        Ok(reply)
     }
 }
+
+/// Ten minutes of a lecture can take Scribe longer than a dictation's wait.
+const PIECE_WAIT: Duration = Duration::from_secs(600);
 
 const SPEECH_ENDPOINT: &str = "https://api.elevenlabs.io/v1/text-to-speech";
 /// The quickest to the first sound of `ElevenLabs`' models that speak Bulgarian.

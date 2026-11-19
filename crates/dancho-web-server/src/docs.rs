@@ -24,6 +24,8 @@ pub const RTF: &str = "application/rtf";
 pub const TXT: &str = "text/plain";
 pub const MD: &str = "text/markdown";
 pub const HTML: &str = "text/html";
+pub const DOC: &str = "application/msword";
+pub const PPT: &str = "application/vnd.ms-powerpoint";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
 
@@ -412,6 +414,16 @@ pub fn extension(media_type: &str) -> &'static str {
         RTF => "rtf",
         TXT => "txt",
         HTML => "html",
+        DOC => "doc",
+        PPT => "ppt",
+        "audio/mpeg" => "mp3",
+        "audio/aac" => "aac",
+        "audio/mp4" => "m4a",
+        "audio/wav" => "wav",
+        "audio/ogg" => "ogg",
+        "audio/flac" => "flac",
+        "audio/webm" => "webm",
+        "video/mp4" => "mp4",
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "application/pdf" => "pdf",

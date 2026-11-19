@@ -192,6 +192,8 @@ pub struct Engine {
     /// Fetches a link added as a project source.
     pub source_fetch: crate::sources::Fetch,
     pub transcripts: Option<Arc<crate::sources::Transcripts>>,
+    /// Cuts a recording into pieces short enough to transcribe.
+    pub splitter: Arc<crate::recording::Splitter>,
 }
 
 #[derive(Clone)]
@@ -681,6 +683,7 @@ impl Engine {
             embeddings: None,
             source_fetch: crate::sources::web(),
             transcripts: None,
+            splitter: Arc::new(crate::recording::Splitter::system()),
         }
     }
 
@@ -742,6 +745,13 @@ impl Engine {
     #[must_use]
     pub fn with_source_fetch(mut self, fetch: crate::sources::Fetch) -> Self {
         self.source_fetch = fetch;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_splitter(mut self, splitter: crate::recording::Splitter) -> Self {
+        self.splitter = Arc::new(splitter);
         self
     }
 
@@ -5048,8 +5058,9 @@ fn project_rule(project: &crate::projects::Context) -> String {
         rule.push_str(if project.pending.is_empty() {
             "\n\nThe project has no files yet. If asked about its files or documents, say \
              that none have been added, and that PDF, Word, PowerPoint, Excel, CSV, OpenDocument, EPUB, \
-             RTF, text, Markdown and HTML files, pasted text, and photos \
-             of handouts or a whiteboard, can be added on the project's page, which opens from its name."
+             RTF, text, Markdown and HTML files, older .doc and .ppt files, \
+             pasted text, lecture recordings, which are transcribed, and photos of handouts or a \
+             whiteboard, can be added on the project's page, which opens from its name."
         } else {
             "\n\nThe project's files are not ready to read yet. If asked about them, say they \
              are still being read, and do not treat them as empty."
@@ -5132,7 +5143,9 @@ const PAGES_RULE: &str = "\n\nA page marked like [page 55: p. 35] is page 35 as 
     A line marked [figure] is a figure's caption; you have the caption and any words printed on \
     the figure, not the picture, so when asked what a figure, chart or diagram shows, say what the \
     caption and the text around it say and that you cannot see the figure itself, and never \
-    describe more than that.\n\n";
+    describe more than that. A recording or video transcript marks the time \
+    every minute or so, like [12:34]: when citing it, give the time of the passage, as in \
+    (at 12:34), so the person can find the place.\n\n";
 
 const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz block; asked \
      for flashcards, a ```flashcards block. Each holds one JSON object and nothing else, and \

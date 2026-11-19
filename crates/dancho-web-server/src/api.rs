@@ -1339,6 +1339,14 @@ async fn chunked(
             "a project file is a PDF, Word, PowerPoint, Excel or CSV file",
         ));
     }
+    if let Some(refused) = recording_refused(engine, media, true) {
+        let _ = files.remove(&file_id).await;
+        let _ = sqlx::query("DELETE FROM files WHERE id = ?")
+            .bind(&file_id)
+            .execute(&engine.pool)
+            .await;
+        return Err(refused);
+    }
     if engine.extractor.is_none() {
         let _ = files.remove(&file_id).await;
         let _ = sqlx::query("DELETE FROM files WHERE id = ?")
@@ -1692,6 +1700,25 @@ fn plain_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
+/// A recording is only read by a project, which transcribes it.
+fn recording_refused(engine: &Engine, media: &str, for_project: bool) -> Option<ApiError> {
+    if !crate::images::is_recording(media) {
+        return None;
+    }
+    let why = if !for_project {
+        "a recording can be added to a project, not sent in a chat"
+    } else if engine.voice.is_none() {
+        "recordings cannot be transcribed here"
+    } else {
+        return None;
+    };
+    Some(ApiError::coded(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "not_supported",
+        why,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn classify_and_store(
     files: &crate::images::Store,
@@ -1730,6 +1757,9 @@ async fn classify_and_store(
             StatusCode::CREATED,
             Json(json!({ "id": saved.id, "url": saved.url, "media_type": media })),
         ));
+    }
+    if let Some(refused) = recording_refused(engine, media, for_project) {
+        return Err(refused);
     }
     if engine.extractor.is_none() {
         return Err(ApiError::coded(
