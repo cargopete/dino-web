@@ -222,6 +222,10 @@ impl Tools {
         match call.name.as_str() {
             SEARCH => json!({ "query": call.arguments.get("query") }),
             FETCH => json!({ "url": call.arguments.get("url") }),
+            // The browser reads the document itself once it is written.
+            "write_document" | "edit_document" => {
+                json!({ "title": call.arguments.get("title"), "id": call.arguments.get("id") })
+            }
             _ => call.arguments.clone(),
         }
     }

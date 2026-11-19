@@ -28,6 +28,12 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "make_document") {
     return { verb: running ? t.writingDocument : t.wroteDocument, object: tool.input.title ?? "" };
   }
+  if (tool.name === "write_document") {
+    return { verb: running ? t.writingDocument : t.wroteDocument, object: tool.input.title ?? "" };
+  }
+  if (tool.name === "edit_document") {
+    return { verb: running ? t.editingDocument : t.editedDocument, object: tool.input.title ?? "" };
+  }
   if (tool.name === "add_to_document") {
     return { verb: running ? t.addingToDocument : t.addedToDocument, object: tool.input.title ?? "" };
   }

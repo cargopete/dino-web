@@ -156,9 +156,10 @@ export const api = {
       call<ChatDocument>(`/documents/${id}`, { method: "PUT", body: JSON.stringify({ markdown, base, title }) }),
     version: (id: string, version: number) => call<{ markdown: string }>(`/documents/${id}/versions/${version}`),
     restore: (id: string, version: number) => call<ChatDocument>(`/documents/${id}/versions/${version}/restore`, { method: "POST" }),
-    revise: (id: string, edit: { start: number; selection: string; instruction: string; base: number }) =>
+    revise: (id: string, edit: { start: number; selection: string; instruction: string; base: number; cite?: boolean; lang?: Lang }) =>
       call<ChatDocument>(`/documents/${id}/revise`, { method: "POST", body: JSON.stringify(edit) }),
     remove: (id: string) => call<void>(`/documents/${id}`, { method: "DELETE" }),
+    keep: (id: string) => call<ProjectFile[]>(`/documents/${id}/project`, { method: "POST" }),
   },
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
@@ -187,6 +188,8 @@ export type Outgoing = {
   texts?: { name: string; text: string }[];
   call?: boolean;
   research?: boolean;
+  // The document open beside the chat, which "this" may mean.
+  document?: string;
 };
 
 // The reply being written in a chat, from its start. Ends at once when none is,
@@ -224,7 +227,7 @@ export async function* continueReply(id: string, lang: Lang, signal: AbortSignal
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files, sensitive, texts, call, research }: Outgoing,
+  { content, model, images, files, sensitive, texts, call, research, document }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
@@ -241,6 +244,7 @@ export async function* sendMessage(
       texts: texts?.length ? texts : undefined,
       call: call || undefined,
       research: research || undefined,
+      document,
     }),
     credentials: "include",
     signal,

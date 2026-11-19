@@ -120,6 +120,7 @@ export type StreamEvent =
   | { event: "file"; data: FileRef }
   | { event: "image"; data: ImageRef & { prompt: string } }
   | { event: "memory"; data: { memory: string } }
+  | { event: "document"; data: { id: string; title: string; version: number } }
   | { event: "title"; data: { title: string; changed?: boolean } }
   | { event: "done"; data: Message }
   | { event: "error"; data: { message: string; code?: string } };

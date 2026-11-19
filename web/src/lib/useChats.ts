@@ -12,7 +12,7 @@ export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split"
 // `local` are files a sensitive chat reads in the browser instead of uploading.
 // A call hears the reply as it streams; `restart` means it is being followed again from the start.
 export type Listener = { event: (ev: StreamEvent) => void; restart: () => void };
-export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener; research?: boolean };
+export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener; research?: boolean; document?: string };
 // A sensitive chat is a ghost chat whose private details are masked in the tab.
 export type Mode = "kept" | "ghost" | "sensitive";
 
@@ -64,7 +64,13 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: string) => void) {
+export type DocumentWritten = { id: string; title: string; version: number };
+
+export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: string) => void, onDocument?: (chat: string, doc: DocumentWritten) => void) {
+  const documentWritten = useRef(onDocument);
+  useEffect(() => {
+    documentWritten.current = onDocument;
+  });
   const { lang, t } = useI18n();
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [listError, setListError] = useState<ListError | null>(null);
@@ -150,6 +156,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
             listen?.event(ev);
             if (ev.event === "user") continue;
             if (ev.event === "memory") onMemory?.(ev.data.memory);
+            if (ev.event === "document") documentWritten.current?.(chatId, ev.data);
             if (ev.event === "title") touch(chatId, { title: ev.data.title });
             else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
             if (ev.event === "done" || ev.event === "error") ended = true;
@@ -319,7 +326,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   }, [route, refresh]);
 
   const send = useCallback(
-    async (content: string, { model, images = [], files = [], local = [], call, listen, research }: SendExtras = {}) => {
+    async (content: string, { model, images = [], files = [], local = [], call, listen, research, document: openDocument }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
         try {
@@ -394,7 +401,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       try {
         const outgoing = masker
           ? { content: sent, model, sensitive: true, texts, call }
-          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id), call, research };
+          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id), call, research, document: openDocument };
         let finished = false;
         let asked = false;
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
@@ -421,6 +428,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
             continue;
           }
           if (ev.event === "memory") onMemory?.(ev.data.memory);
+          if (ev.event === "document") documentWritten.current?.(chatId, ev.data);
           if (ev.event === "title") touch(chatId, { title: ev.data.title });
           else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
           // A sensitive chat's stand-ins and a ghost chat belong to this chat alone.
@@ -488,6 +496,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     try {
       for await (const ev of continueReply(chatId, lang, ctl.signal)) {
         if (ev.event === "memory") onMemory?.(ev.data.memory);
+        if (ev.event === "document") documentWritten.current?.(chatId, ev.data);
         if (ev.event === "title") touch(chatId, { title: ev.data.title });
         else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
         patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
