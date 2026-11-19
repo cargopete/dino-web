@@ -1055,6 +1055,15 @@ async fn traces_feedback_admin_and_deleting_an_account() {
         stored["messages"][1]["feedback"],
         json!({"rating": -1, "comment": "too vague"})
     );
+    // An ordinary reply's cost at list price, for the person who asked.
+    let cost = &stored["messages"][1]["cost"];
+    assert!(
+        (cost["usd"].as_f64().unwrap() - 0.000_168).abs() < 1e-12,
+        "{cost}"
+    );
+    assert_eq!(cost["billed"], false);
+    assert!(cost.get("cap").is_none(), "{cost}");
+    assert_eq!(done["cost"], *cost);
 
     // The admin view is the operator's alone.
     let (status, _, _) = call(&app, "GET", "/api/admin/users", Some(&carol), None).await;
@@ -3318,7 +3327,10 @@ async fn a_research_plan_is_approved_then_searched_far_more_within_its_cap() {
         done["content"],
         "```research-plan\n{\"questions\":[\"How warm is Sofia?\",\"Will it rain?\"]}\n```"
     );
-    assert!(done.get("cost").is_none());
+    assert!(
+        done["cost"].get("cap").is_none(),
+        "a plan is not research yet"
+    );
 
     // The person drops a question, adds one, and starts it.
     let (_, body) = send(
@@ -9566,6 +9578,19 @@ async fn a_long_reply_cut_off_once_is_stitched_and_stored_as_finished() {
 
 #[tokio::test]
 async fn a_reply_that_stays_at_the_limit_is_truncated_and_can_be_continued() {
+    let used = |events: Vec<ModelEvent>| {
+        let mut events = events;
+        events.insert(
+            0,
+            ModelEvent::Usage {
+                usage: dancho_protocol::TokenUsage {
+                    input_tokens: 1_000_000,
+                    ..Default::default()
+                },
+            },
+        );
+        events
+    };
     let factory = scripted(vec![
         vec![
             cut_off("Part one of the long report. "),
@@ -9573,7 +9598,7 @@ async fn a_reply_that_stays_at_the_limit_is_truncated_and_can_be_continued() {
             cut_off("Part three of the long report. "),
             cut_off("Part four of the long report. "),
         ],
-        vec![saying("Part five finishes it.")],
+        vec![used(saying("Part five finishes it."))],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
@@ -9617,6 +9642,13 @@ async fn a_reply_that_stays_at_the_limit_is_truncated_and_can_be_continued() {
         "{content}"
     );
     assert!(done.get("truncated").is_none(), "{done}");
+    // A million input tokens at $0.40, added to what the cut-off part cost.
+    let before = reply["cost"]["usd"].as_f64().unwrap();
+    let after = done["cost"]["usd"].as_f64().unwrap();
+    assert!((after - before - 0.4).abs() < 1e-9, "{before} then {after}");
+    let (_, saved) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["messages"][1]["cost"], done["cost"]);
     let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
         .fetch_one(&pool)
         .await

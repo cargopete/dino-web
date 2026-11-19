@@ -169,7 +169,7 @@ pub struct Message {
     /// and it is not a finished reply.
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
-    /// A research reply's cost and the cap it ran under.
+    /// What the reply cost at list price, and a research reply's cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<ReplyCost>,
 }
@@ -177,7 +177,8 @@ pub struct Message {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ReplyCost {
     pub usd: f64,
-    pub cap: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<f64>,
     /// False for a flat-rate plan, whose figure is the list price only.
     pub billed: bool,
 }

@@ -1334,19 +1334,19 @@ impl Engine {
                 self.save_history(session.as_mut(), &chat.id, &reply.id)
                     .await?;
             }
-            if let Some(cap) = research.cap {
+            let price = crate::prices::cost(model, &crate::trace::Usage::default());
+            if price.is_some() || research.cap.is_some() {
                 let cost = db::ReplyCost {
                     usd: spent,
-                    cap,
-                    billed: crate::prices::cost(model, &crate::trace::Usage::default())
-                        .is_none_or(|c| c.billed),
+                    cap: research.cap,
+                    billed: price.is_none_or(|c| c.billed),
                 };
                 db::set_cost(&self.pool, &reply.id, &cost).await?;
                 reply.cost = Some(cost);
-                if !text.trim().is_empty() {
-                    self.report_document(user, (&chat.id, &reply.id), &text, &sources, tx)
-                        .await;
-                }
+            }
+            if research.cap.is_some() && !text.trim().is_empty() {
+                self.report_document(user, (&chat.id, &reply.id), &text, &sources, tx)
+                    .await;
             }
             self.save_trace(&asked_id, Some(&reply.id), &trace).await?;
             self.retitle(user, chat, content, topic, tx).await?;
@@ -1507,6 +1507,7 @@ impl Engine {
                 (TraceEnding::Failed, Some(message.clone()))
             }
         };
+        let spent = draft.spent();
         let trace = draft.recorder.finish(trace_ending, error);
         let still_cut = !matches!(ending, Ending::Finished);
         db::set_reply(
@@ -1524,6 +1525,15 @@ impl Engine {
                 .await?;
         }
         let mut reply = job.message.clone();
+        if let Some(price) = crate::prices::cost(&job.model, &crate::trace::Usage::default()) {
+            let cost = reply.cost.get_or_insert(db::ReplyCost {
+                usd: 0.0,
+                cap: None,
+                billed: price.billed,
+            });
+            cost.usd += spent;
+            db::set_cost(&self.pool, &reply.id, cost).await?;
+        }
         reply.content = text;
         reply.truncated = still_cut;
         reply.sources = draft.sources;
