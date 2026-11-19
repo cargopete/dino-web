@@ -1,7 +1,7 @@
 # What deploy/docgen.py and deploy/extract.py import, in ~/dancho-web/.venv;
 # release.sh installs it.
 openpyxl==3.1.5
-pymupdf==1.26.5
+pymupdf==1.26.7
 pypdf==6.21.2
 python-docx==1.2.0
 python-pptx==1.0.2
