@@ -15,7 +15,13 @@ use sqlx::SqlitePool;
 use crate::db;
 
 pub const MAX_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
+/// A document attached to a chat message. Project files are larger: see
+/// [`MAX_PROJECT_FILE_BYTES`].
 pub const MAX_DOCUMENT_BYTES: usize = 10 * 1024 * 1024;
+/// Enough for a textbook or a picture-heavy deck.
+pub const MAX_PROJECT_FILE_BYTES: usize = 512 * 1024 * 1024;
+/// Disk for one account. A few textbooks, not an unbounded dump.
+pub const MAX_ACCOUNT_BYTES: i64 = 4 * 1024 * 1024 * 1024;
 pub const PDF: &str = "application/pdf";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -35,10 +41,24 @@ pub struct FileRef {
 
 pub struct StoredFile {
     pub user_id: String,
+    /// Kept with the row. Callers that only need the bytes use [`FileMeta`].
+    #[allow(dead_code)]
+    pub kind: String,
+    pub media_type: String,
+    #[allow(dead_code)]
+    pub prompt: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// A file's row, without its bytes.
+#[derive(Debug, Clone)]
+pub struct FileMeta {
+    pub user_id: String,
     pub kind: String,
     pub media_type: String,
     pub prompt: Option<String>,
-    pub bytes: Vec<u8>,
+    pub bytes: i64,
+    pub complete: bool,
 }
 
 /// Files on disk under one directory, named by id, with a row each.
@@ -101,12 +121,140 @@ impl Store {
         })
     }
 
+    /// Moves `src` into the store. The caller has already written the bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn adopt(
+        &self,
+        id: &str,
+        user: &str,
+        kind: &str,
+        media_type: &str,
+        src: &std::path::Path,
+        bytes: i64,
+        prompt: Option<&str>,
+    ) -> anyhow::Result<ImageRef> {
+        let dest = self.path(id);
+        if src != dest
+            && let Err(error) = tokio::fs::rename(src, &dest).await
+        {
+            std::fs::copy(src, &dest).map_err(|copy| {
+                anyhow::anyhow!("moving the upload failed: {error}; copy failed: {copy}")
+            })?;
+            std::fs::remove_file(src)?;
+        }
+        self.insert(id, user, kind, media_type, bytes, prompt, true)
+            .await?;
+        Ok(ImageRef {
+            url: self.url(id),
+            id: id.to_owned(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert(
+        &self,
+        id: &str,
+        user: &str,
+        kind: &str,
+        media_type: &str,
+        bytes: i64,
+        prompt: Option<&str>,
+        complete: bool,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO files (id, user_id, kind, media_type, bytes, prompt, complete) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(kind)
+        .bind(media_type)
+        .bind(bytes)
+        .bind(prompt)
+        .bind(i64::from(complete))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_progress(&self, id: &str, bytes: i64) -> anyhow::Result<()> {
+        sqlx::query("UPDATE files SET bytes = ? WHERE id = ?")
+            .bind(bytes)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn finish(
+        &self,
+        id: &str,
+        media_type: &str,
+        bytes: i64,
+        prompt: Option<&str>,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "UPDATE files SET media_type = ?, bytes = ?, prompt = ?, complete = 1 WHERE id = ?",
+        )
+        .bind(media_type)
+        .bind(bytes)
+        .bind(prompt)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// How many bytes this account already keeps, partial uploads included.
+    pub async fn used_bytes(&self, user: &str) -> anyhow::Result<i64> {
+        sqlx::query_scalar("SELECT coalesce(sum(bytes), 0) FROM files WHERE user_id = ?")
+            .bind(user)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn meta(&self, id: &str) -> anyhow::Result<Option<FileMeta>> {
+        self.meta_where(id, true).await
+    }
+
+    /// Includes an upload that is still receiving chunks.
+    pub async fn meta_any(&self, id: &str) -> anyhow::Result<Option<FileMeta>> {
+        self.meta_where(id, false).await
+    }
+
+    async fn meta_where(&self, id: &str, only_complete: bool) -> anyhow::Result<Option<FileMeta>> {
+        let row: Option<(String, String, String, Option<String>, i64, i64)> = sqlx::query_as(
+            "SELECT user_id, kind, media_type, prompt, bytes, complete FROM files WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(
+            row.and_then(|(user_id, kind, media_type, prompt, bytes, complete)| {
+                let complete = complete != 0;
+                if only_complete && !complete {
+                    return None;
+                }
+                Some(FileMeta {
+                    user_id,
+                    kind,
+                    media_type,
+                    prompt,
+                    bytes,
+                    complete,
+                })
+            }),
+        )
+    }
+
     pub async fn load(&self, id: &str) -> anyhow::Result<Option<StoredFile>> {
-        let row: Option<(String, String, String, Option<String>)> =
-            sqlx::query_as("SELECT user_id, kind, media_type, prompt FROM files WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT user_id, kind, media_type, prompt FROM files WHERE id = ? AND complete = 1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
         let Some((user_id, kind, media_type, prompt)) = row else {
             return Ok(None);
         };
@@ -152,6 +300,20 @@ impl Store {
             }
         }
         Ok(removed)
+    }
+
+    /// Drops chunked uploads nobody finished. A day is long enough to resume.
+    pub async fn sweep_incomplete(&self) -> anyhow::Result<usize> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "DELETE FROM files WHERE complete = 0 \
+             AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day') RETURNING id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for id in &ids {
+            self.remove(id).await?;
+        }
+        Ok(ids.len())
     }
 }
 
@@ -273,6 +435,107 @@ pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
         ] => Some("image/webp"),
         _ => None,
     }
+}
+
+/// [`sniff_document`] for a file on disk. The bytes are not held: a window
+/// slides through the file, and Word still wins over a chart's workbook.
+pub async fn sniff_file(
+    path: &std::path::Path,
+    name: &str,
+) -> anyhow::Result<Option<&'static str>> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut buf = vec![0_u8; 64 * 1024];
+    let mut overlap = Vec::<u8>::new();
+    let mut word = false;
+    let mut ppt = false;
+    let mut xl = false;
+    let mut ods = false;
+    let mut ole_word = false;
+    let mut ole_ppt = false;
+    let mut ole_book = false;
+    let mut saw_nul = false;
+    let mut first = true;
+    let word_name = utf16_name("WordDocument");
+    let ppt_name = utf16_name("PowerPoint Document");
+    let book_name = utf16_name("Workbook");
+    let book_old = utf16_name("Book");
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if buf[..n].contains(&0) {
+            saw_nul = true;
+        }
+        if first {
+            first = false;
+            // The whole file fitted in the window, so the in-memory sniffers decide.
+            if n < buf.len() {
+                if let Some(kind) = sniff(&buf[..n]) {
+                    return Ok(Some(kind));
+                }
+                return Ok(sniff_document(&buf[..n], name));
+            }
+            if let Some(kind) = sniff(&buf[..n]) {
+                return Ok(Some(kind));
+            }
+            if buf[..n].starts_with(b"%PDF-") {
+                return Ok(Some(PDF));
+            }
+        }
+        let mut window = std::mem::take(&mut overlap);
+        window.extend_from_slice(&buf[..n]);
+        ods |= contains(
+            &window,
+            b"mimetypeapplication/vnd.oasis.opendocument.spreadsheet",
+        );
+        word |= contains(&window, b"word/document.xml");
+        ppt |= contains(&window, b"ppt/presentation.xml");
+        xl |= contains(&window, b"xl/workbook.xml");
+        ole_word |= contains(&window, &word_name);
+        ole_ppt |= contains(&window, &ppt_name);
+        ole_book |= contains(&window, &book_name) || contains(&window, &book_old);
+        let keep = 80;
+        overlap = if window.len() > keep {
+            window[window.len() - keep..].to_vec()
+        } else {
+            window
+        };
+        if word {
+            return Ok(Some(crate::docs::DOCX));
+        }
+    }
+    if ods {
+        return Ok(Some(crate::docs::ODS));
+    }
+    if ppt {
+        return Ok(Some(crate::docs::PPTX));
+    }
+    if xl {
+        return Ok(Some(crate::docs::XLSX));
+    }
+    if ole_book && !ole_word && !ole_ppt {
+        return Ok(Some(crate::docs::XLS));
+    }
+    let ext = std::path::Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase());
+    if !saw_nul && ext.as_deref() == Some("csv") {
+        return Ok(Some(crate::docs::CSV));
+    }
+    if !saw_nul && ext.as_deref() == Some("xls") {
+        return Ok(Some(crate::docs::XLS));
+    }
+    Ok(None)
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn utf16_name(name: &str) -> Vec<u8> {
+    name.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
 /// A PDF, Word, `PowerPoint`, Excel or `OpenDocument` spreadsheet from the

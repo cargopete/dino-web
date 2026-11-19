@@ -6,10 +6,11 @@ import type { Lang } from "./i18n";
 const BASE = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
 
 export class ApiError extends Error {
-  constructor(
+    constructor(
     message: string,
     readonly status: number,
     readonly code: string | null = null,
+    readonly offset: number | null = null,
   ) {
     super(message);
   }
@@ -27,8 +28,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 async function toError(res: Response): Promise<ApiError> {
   try {
-    const body = (await res.json()) as { error?: string; code?: string | null };
-    if (body.error) return new ApiError(body.error, res.status, body.code ?? null);
+    const body = (await res.json()) as { error?: string; code?: string | null; offset?: number };
+    if (body.error) return new ApiError(body.error, res.status, body.code ?? null, body.offset ?? null);
   } catch {}
   return new ApiError(`${res.status} ${res.statusText}`, res.status);
 }
@@ -104,6 +105,8 @@ export const api = {
     remove: (id: string) => call<void>(`/projects/${id}`, { method: "DELETE" }),
     addFile: (id: string, file: string) =>
       call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file }) }),
+    retryFile: (id: string, file: string) =>
+      call<ProjectFile>(`/projects/${id}/files/${file}/retry`, { method: "POST" }),
     removeFile: (id: string, file: string) => call<void>(`/projects/${id}/files/${file}`, { method: "DELETE" }),
   },
   admin: {
