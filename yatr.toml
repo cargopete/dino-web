@@ -32,10 +32,16 @@ sources = ["crates/dancho-web-server/**", "Cargo.toml", "Cargo.lock", "VERSION"]
 watch = ["crates/dancho-web-server/**/*.rs"]
 
 [tasks.py-compile]
-desc = "Byte-compile the deploy and replay scripts (CI: server)"
-run = ["python3 -m py_compile deploy/*.py scripts/replay/*.py"]
+desc = "Byte-compile the deploy, replay and eval scripts (CI: server)"
+run = ["python3 -m py_compile deploy/*.py scripts/replay/*.py scripts/projects-eval/*.py"]
 shell = true
-sources = ["deploy/*.py", "scripts/replay/*.py"]
+sources = ["deploy/*.py", "scripts/replay/*.py", "scripts/projects-eval/*.py"]
+
+[tasks.eval-projects-verify]
+desc = "Fetch the Projects benchmark corpus and check the question set against it (needs pymupdf)"
+cwd = "scripts/projects-eval"
+run = ["python3 fetch_corpus.py", "python3 verify.py"]
+no_cache = true
 
 [tasks.sensitive-fmt-check]
 desc = "dancho-sensitive: rustfmt (CI: sensitive)"
