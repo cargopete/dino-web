@@ -30,12 +30,14 @@ type Props = {
   onOpenDocument?: (turn: Turn) => void;
   // Starts the research a drafted plan sets out, as the person left it.
   onResearch?: (plan: string[]) => void;
+  // The question asked for the answer as this file, which is offered first.
+  asked?: "pdf" | "docx" | null;
 };
 
-export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch }: Props) {
+export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} asked={asked} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -70,9 +72,10 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
+  const offer = asked && turn.parts.some((p) => p.kind === "text" && p.text.trim()) ? asked : null;
   const study = useMemo(
     () => ({ sources: turn.sources, project: ghost ? null : project, messageId: turn.messageId, onSend: latest ? onSend : undefined, onResearch: latest && !turn.streaming ? onResearch : undefined }),
     [turn.sources, ghost, project, turn.messageId, latest, onSend, onResearch, turn.streaming],
@@ -142,11 +145,13 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
         <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
           {!ghost && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />}
           {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
-            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
-              <SaveAsPdf turn={turn} article={article} />
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+              {offer === "pdf" && <SaveAsPdf turn={turn} article={article} ghost={ghost} primary />}
+              {offer === "docx" && <SaveAsWord turn={turn} primary />}
+              {offer !== "pdf" && <SaveAsPdf turn={turn} article={article} ghost={ghost} />}
               {turn.parts.some((p) => p.kind === "text" && p.text.trim()) && (
                 <>
-                  <SaveAsWord turn={turn} />
+                  {offer !== "docx" && <SaveAsWord turn={turn} />}
                   <SaveAsMarkdown turn={turn} />
                 </>
               )}

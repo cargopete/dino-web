@@ -1,27 +1,57 @@
 "use client";
 
-import type { RefObject } from "react";
+import { type RefObject, useState } from "react";
+import { api } from "@/lib/api";
+import { docxFromMarkdown, filename, titleOf } from "@/lib/docx";
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
 import type { Source } from "@/lib/types";
 import { hostOf } from "@/lib/url";
 import { IconDownload } from "./Icons";
+import { download, markdownOf } from "./SaveAsWord";
 
-// The browser's own print-to-PDF: Cyrillic needs no embedded fonts, and on a
-// phone it is the native "save as PDF" sheet.
-export function SaveAsPdf({ turn, article }: { turn: Turn; article: RefObject<HTMLElement | null> }) {
+// A reply with text is rendered on the server from its Word copy, so equations and tables come
+// out as typeset. A ghost chat's reply never leaves the browser, and a picture is not in the
+// Word copy: those, and a server without LibreOffice, fall back to the browser's own print.
+export function SaveAsPdf({ turn, article, ghost, primary }: { turn: Turn; article: RefObject<HTMLElement | null>; ghost?: boolean; primary?: boolean }) {
   const { t, lang } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    const markdown = markdownOf(turn, t);
+    if (!ghost && markdown && !turn.parts.some((p) => p.kind === "image")) {
+      setBusy(true);
+      const done = await savePdf(markdown, turn.sources, t.sources, titleOf(markdown));
+      setBusy(false);
+      if (done) return;
+    }
+    if (article.current) print(page(article.current, turn, lang, t.sources));
+  };
   return (
     <button
       type="button"
-      onClick={() => article.current && print(page(article.current, turn, lang, t.sources))}
+      onClick={() => void save()}
+      disabled={busy}
       title={t.saveAsPdf}
-      className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink"
+      className={primary ? PRIMARY : "label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink disabled:opacity-60"}
     >
       <IconDownload width={13} height={13} />
-      {t.saveAsPdf}
+      {busy ? t.makingPdf : t.saveAsPdf}
     </button>
   );
+}
+
+export const PRIMARY =
+  "inline-flex items-center gap-1.5 rounded-[6px] border border-accent px-3 py-1 text-sm text-accent transition hover:bg-accent hover:text-bg disabled:opacity-60";
+
+/** Downloads `markdown` as a PDF made on the server; false when the server could not make one. */
+export async function savePdf(markdown: string, sources: Source[], sourcesLabel: string, title: string): Promise<boolean> {
+  try {
+    const pdf = await api.pdf(docxFromMarkdown(markdown, sources, sourcesLabel));
+    download(pdf, filename(title, "pdf"));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function page(article: HTMLElement, turn: Turn, lang: string, sourcesLabel: string): string {

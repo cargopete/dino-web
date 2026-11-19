@@ -45,13 +45,15 @@ The API host needs, besides the Python packages in `deploy/requirements.txt`,
 LibreOffice to give every made deck and document a PDF beside it:
 
 ```sh
-sudo apt-get install -y libreoffice-impress libreoffice-writer fonts-liberation fonts-dejavu
+sudo apt-get install -y libreoffice-impress libreoffice-writer libreoffice-math fonts-liberation fonts-dejavu
 ```
 
 `fonts-liberation` matches Arial's widths, which the slide layout is measured
 in, and has Cyrillic. Without LibreOffice the original file is still offered
 and the trace notes why there is no PDF. LibreOffice also reads old `.doc` and
-`.ppt` project files, which are converted to their modern form first.
+`.ppt` project files, which are converted to their modern form first, and makes
+the PDF of any reply from its Word copy; `libreoffice-math` is what draws its
+equations, which come out blank without it.
 
 Lecture recordings added to a project are cut into ten-minute pieces with
 ffmpeg and transcribed with ElevenLabs Scribe (`ELEVENLABS_API_KEY`, the key
