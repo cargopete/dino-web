@@ -4084,6 +4084,10 @@ if grep -q slides "$1"; then
   printf '[file pages=2]\n[slide 1]\nУводен слайд.\n\n[slide 2]\nДепозитът се връща в края на наема.\n'
   exit 0
 fi
+if grep -q pamphlet "$1"; then
+  printf '[file pages=3]\n[page 1]\nCover.\n\n[page 2: p. 1]\nRent is paid monthly. The deposit is 1000 euro and is returned at the end.\n\n[page 3: p. 2]\nPets are allowed with the landlord'"'"'s consent.\n'
+  exit 0
+fi
 if grep -q slow "$1"; then
   printf '[file pages=4]\n'
   i=1
@@ -4630,6 +4634,11 @@ async fn a_project_citation_opens_the_printed_page() {
         .map(|s| s["url"].as_str().unwrap())
         .collect();
     assert_eq!(urls, [deck_url.as_str(), book_url.as_str()]);
+    // The chip quotes the sentence the claim stands on, not the passage's opening.
+    assert_eq!(
+        done["sources"][1]["snippet"],
+        "Наемателят плаща депозит от 1000 евро."
+    );
 
     // The PDF opens in the browser; the deck's slide is shown as its text.
     let (status, headers, _) = call(&app, "GET", &format!("/api/files/{book}"), None, None).await;
@@ -4762,6 +4771,89 @@ async fn pasted_text_is_a_project_source_and_can_be_edited() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn an_answer_from_files_given_whole_cites_their_pages() {
+    let factory = scripted(vec![vec![saying(
+        "The deposit is 1000 euro [cite: guide.pdf, p. 1]. Pets need consent [cite: Guide, p. 2]; \
+         it is returned at the end [cite: guide.pdf] [cite: missing.docx, p. 4].",
+    )]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, upload) = upload_named(&app, "guide.pdf", b"%PDF-1.7 pamphlet").await;
+    let file = upload["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(await_file(&app, &id, &file).await["in_context"], true);
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "What about the deposit and pets?" })),
+    )
+    .await;
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("[cite: file name, p. 35]"),
+        "the whole-file rule asks for citations"
+    );
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let deposit = format!("/api/files/{file}#page=2");
+    let pets = format!("/api/files/{file}#page=3");
+    assert_eq!(
+        done["content"],
+        format!(
+            "The deposit is 1000 euro [1]({deposit}). Pets need consent [2]({pets}); \
+             it is returned at the end [1]({deposit}) (missing.docx)."
+        )
+    );
+    let sources = done["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 2, "{sources:?}");
+    assert_eq!(sources[0]["title"], "guide.pdf, p. 1");
+    assert_eq!(
+        sources[0]["snippet"],
+        "The deposit is 1000 euro and is returned at the end."
+    );
+    assert_eq!(sources[1]["title"], "guide.pdf, p. 2");
+    assert_eq!(sources[1]["read"], true);
 }
 
 #[tokio::test]
