@@ -72,25 +72,46 @@ pub async fn create_ghost_chat(pool: &SqlitePool, user: &str) -> Result<Chat> {
     .await?)
 }
 
-/// Deletes a ghost chat and the rows of every file in it, returning their ids
-/// so the bytes can go too. `None` if it is not this person's.
-pub async fn delete_ghost_chat(
+/// Deletes a chat and the rows of the files shown in it that nothing else holds: no message
+/// of another chat (a branch shares them) and no project. Returns their ids so the bytes can
+/// go too, or `None` if the chat is not this person's.
+pub async fn delete_chat_and_files(
     pool: &SqlitePool,
     user: &str,
     chat: &str,
 ) -> Result<Option<Vec<String>>> {
+    let mut tx = pool.begin().await?;
+    let owned: Option<i64> = sqlx::query_scalar("SELECT 1 FROM chats WHERE id = ? AND user_id = ?")
+        .bind(chat)
+        .bind(user)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if owned.is_none() {
+        return Ok(None);
+    }
     let files: Vec<String> = sqlx::query_scalar(
         "WITH shown AS (SELECT mi.file_id AS id FROM message_images mi \
-         JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ?) \
-         DELETE FROM files WHERE user_id = ? AND (id IN (SELECT id FROM shown) \
-         OR id IN (SELECT pdf_id FROM made_documents WHERE file_id IN (SELECT id FROM shown))) \
+           JOIN messages m ON m.id = mi.message_id WHERE m.chat_id = ?1), \
+         doomed AS (SELECT id FROM shown UNION \
+           SELECT pdf_id FROM made_documents WHERE file_id IN (SELECT id FROM shown) AND pdf_id IS NOT NULL) \
+         DELETE FROM files WHERE user_id = ?2 AND id IN (SELECT id FROM doomed) \
+           AND id NOT IN (SELECT mi.file_id FROM message_images mi \
+             JOIN messages m ON m.id = mi.message_id WHERE m.chat_id != ?1) \
+           AND id NOT IN (SELECT file_id FROM project_files) \
+           AND id NOT IN (SELECT file_id FROM project_file_versions) \
          RETURNING id",
     )
     .bind(chat)
     .bind(user)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(delete_chat(pool, user, chat).await?.then_some(files))
+    sqlx::query("DELETE FROM chats WHERE id = ? AND user_id = ?")
+        .bind(chat)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(files))
 }
 
 /// Ghost chats idle since `before`, uploads never sent by then, and the
@@ -365,15 +386,6 @@ pub async fn split_chat(
         .await?;
     tx.commit().await?;
     Ok(Some((moved, first)))
-}
-
-pub async fn delete_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<bool> {
-    let done = sqlx::query("DELETE FROM chats WHERE id = ? AND user_id = ?")
-        .bind(chat)
-        .bind(user)
-        .execute(pool)
-        .await?;
-    Ok(done.rows_affected() > 0)
 }
 
 /// A file shown under a message: the message, the file, its type, its title and its PDF.

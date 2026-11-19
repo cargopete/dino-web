@@ -13428,3 +13428,68 @@ async fn files_are_summarised_once_read_and_the_collection_is_listed_with_them()
         "{listed}"
     );
 }
+
+#[tokio::test]
+async fn deleting_a_chat_takes_the_files_only_it_shows() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir.clone(), pool.clone(), None).unwrap();
+    let own = store
+        .save(
+            db::LOCAL_USER,
+            "upload",
+            "image/png",
+            b"\x89PNG\r\n\x1a\nown",
+            None,
+        )
+        .await
+        .unwrap();
+    let shared = store
+        .save(
+            db::LOCAL_USER,
+            "upload",
+            "image/png",
+            b"\x89PNG\r\n\x1a\nshared",
+            None,
+        )
+        .await
+        .unwrap();
+    let doomed = db::create_chat(&pool, db::LOCAL_USER, None).await.unwrap();
+    let branch = db::create_chat(&pool, db::LOCAL_USER, None).await.unwrap();
+    let here = db::add_message(&pool, &doomed.id, "user", "look", &[], None)
+        .await
+        .unwrap();
+    db::link_images(&pool, &here.id, &[own.clone(), shared.clone()])
+        .await
+        .unwrap();
+    let there = db::add_message(&pool, &branch.id, "user", "look", &[], None)
+        .await
+        .unwrap();
+    db::link_images(&pool, &there.id, std::slice::from_ref(&shared))
+        .await
+        .unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), scripted(vec![])).with_files(store),
+    );
+
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/chats/{}", doomed.id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!dir.join(&own.id).exists());
+    assert!(dir.join(&shared.id).exists(), "the branch still shows it");
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/files/{}", shared.id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
