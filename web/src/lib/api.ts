@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FileRef, Me, Model, PlanUsage, Project, ProjectFile, ProjectFound, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -45,6 +45,12 @@ export const api = {
   deleteChat: (id: string) => call<void>(`/chats/${id}`, { method: "DELETE" }),
   splitChat: (id: string, reply: string) =>
     call<ChatSummary>(`/chats/${id}/split`, { method: "POST", body: JSON.stringify({ reply }) }),
+  moveChat: (id: string, project: string | null) =>
+    call<ChatSummary>(`/chats/${id}/project`, { method: "PUT", body: JSON.stringify({ project_id: project }) }),
+  pinChat: (id: string, pinned: boolean) =>
+    call<ChatSummary>(`/chats/${id}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) }),
+  branchChat: (id: string, reply: string) =>
+    call<ChatSummary>(`/chats/${id}/branch`, { method: "POST", body: JSON.stringify({ reply }) }),
   // Survives the page closing; best effort, as the server sweeps idle ghosts anyway.
   deleteOnExit: (id: string) =>
     void fetch(`${BASE}/api/chats/${id}`, { method: "DELETE", credentials: "include", keepalive: true }).catch(() => {}),
@@ -102,7 +108,10 @@ export const api = {
     get: (id: string) => call<Project>(`/projects/${id}`),
     update: (id: string, patch: { name?: string; instructions?: string }) =>
       call<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
-    remove: (id: string) => call<void>(`/projects/${id}`, { method: "DELETE" }),
+    remove: (id: string, keepChats = false) =>
+      call<void>(`/projects/${id}${keepChats ? "?keep_chats=true" : ""}`, { method: "DELETE" }),
+    search: (id: string, q: string, signal: AbortSignal) =>
+      call<ProjectFound>(`/projects/${id}/search?q=${encodeURIComponent(q)}`, { signal }),
     addFile: (id: string, file: string) =>
       call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file }) }),
     retryFile: (id: string, file: string) =>
