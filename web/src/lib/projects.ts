@@ -8,6 +8,11 @@ const summary = (p: ProjectSummary & { owner?: { name: string } }): ProjectSumma
   id: p.id,
   name: p.name,
   updated_at: p.updated_at,
+  description: p.description,
+  default_model: p.default_model,
+  web_search: p.web_search,
+  strict_grounding: p.strict_grounding,
+  starters: p.starters,
   role: p.role,
   shared_by: p.role && p.role !== "owner" ? (p.owner?.name ?? p.shared_by) : null,
 });

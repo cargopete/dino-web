@@ -40,9 +40,18 @@ export type ChatSummary = { id: string; title: string; updated_at: string; proje
 export type SnippetPart = { text: string; hit: boolean };
 export type ChatHit = ChatSummary & { matched: "title" | "message"; snippet: SnippetPart[] };
 
+// What a project sets for every chat in it.
+export type ProjectSettings = {
+  description: string;
+  // The model its chats start on; null leaves the person's own pick.
+  default_model: string | null;
+  web_search: boolean;
+  strict_grounding: boolean;
+  starters: string[];
+};
 export type ProjectRole = "owner" | "editor" | "viewer";
 // `shared_by` is the owner's name, on a project shared with this person.
-export type ProjectSummary = { id: string; name: string; updated_at: string; role?: ProjectRole; shared_by?: string | null };
+export type ProjectSummary = { id: string; name: string; updated_at: string; role?: ProjectRole; shared_by?: string | null } & Partial<ProjectSettings>;
 export type ProjectMember = { id: string; name: string; role: ProjectRole };
 // A project page's search: its chats, and passages of its files.
 export type ProjectPassage = { file_id: string; name: string; page: number | null; url: string; snippet: string };
@@ -67,15 +76,20 @@ export type ProjectFile = {
   enabled: boolean;
   // Earlier uploads this one replaced, newest first.
   versions: { id: string; name: string; replaced_at: string }[];
+  // Ready files only: given to the model in full rather than searched.
+  in_context?: boolean;
 };
 export type FilePreview = { name: string; part: number; parts: number; text: string };
-// "whole": the files go to the model in full; "search": it searches them.
-export type Project = ProjectSummary & {
+// "whole": the files go to the model in full; "search": it searches them;
+// "mixed": the short ones go in full and the long ones are searched.
+export type Project = ProjectSummary & ProjectSettings & {
   instructions: string;
   files: ProjectFile[];
-  mode: "whole" | "search";
+  mode: "whole" | "search" | "mixed";
   limits: { files: number; chars: number };
   used: { files: number; chars: number };
+  in_context: { files: number; chars: number };
+  searched: { files: number; chars: number };
   role: ProjectRole;
   owner: ProjectMember;
   members: ProjectMember[];

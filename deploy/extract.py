@@ -29,6 +29,7 @@ PAGE_SECONDS = 90
 MIN_LETTERS = 30
 # Icons and logos are not pages of text. A slide's pictures are few.
 MAX_IMAGES = 4
+MAX_TABLE_PATHS = 1500
 _LANGS = None
 
 
@@ -143,14 +144,19 @@ def pdf_pages(path):
     except ImportError:
         pdf_pages_pypdf(path)
         return
+    # The table finder otherwise prints a tip to stdout, which is the text.
+    getattr(fitz, "no_recommend_layout", lambda: None)()
     doc = fitz.open(path)
     try:
         sys.stdout.write(f"[file pages={doc.page_count}]\n")
         sys.stdout.flush()
-        printed = printed_pages(doc)
+        plain = [doc[index].get_text("text") or "" for index in range(doc.page_count)]
+        printed = printed_pages(doc, plain)
+        running = running_lines(plain)
+        headings = toc_headings(doc)
         for index in range(doc.page_count):
             page = doc[index]
-            text = (page.get_text("text") or "").strip()
+            text = page_text(page, running, headings.get(index + 1), not headings)
             if sparse(text):
                 kind, body = from_images(text, [render_png(page)])
             else:
@@ -160,7 +166,7 @@ def pdf_pages(path):
         doc.close()
 
 
-def printed_pages(doc):
+def printed_pages(doc, plain):
     """The page number printed on each page, by index, where it is not the
     page's place in the file: a book's page 35 is often the PDF's page 55."""
     if doc.get_page_labels():
@@ -172,7 +178,7 @@ def printed_pages(doc):
         return labels
     # Without labels, the number in a running header or footer, where most
     # pages agree on how far it is from the page's place in the file.
-    found = [edge_numbers(doc[index].get_text("text")) for index in range(doc.page_count)]
+    found = [edge_numbers(text) for text in plain]
     offsets = Counter(index + 1 - n for index, numbers in enumerate(found) for n in numbers)
     if not offsets:
         return {}
@@ -183,16 +189,152 @@ def printed_pages(doc):
     return {index: str(index + 1 - offset) for index in range(first, doc.page_count)}
 
 
-def edge_numbers(text):
-    """Numbers that start or end a page's first or last lines, where page numbers sit."""
+def edge_lines(text):
+    """A page's first and last lines, where running headers, footers and page numbers sit."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[:2] + lines[-3:]
+
+
+def edge_numbers(text):
     numbers = set()
-    for line in lines[:2] + lines[-3:]:
+    for line in edge_lines(text):
         words = line.split()
         for word in (words[0], words[-1]):
             if word.isdigit() and len(word) <= 4:
                 numbers.add(int(word))
     return numbers
+
+
+def same_line(line):
+    """A running line with its page and chapter numbers taken out."""
+    return re.sub(r"\d+", "#", " ".join(line.split()))
+
+
+def running_lines(plain):
+    """Headers and footers: edge lines that recur with only their numbers
+    changed, or that recur on a third of the pages, such as a publisher's notice."""
+    counts = Counter()
+    for text in plain:
+        counts.update({same_line(line) for line in edge_lines(text)})
+    common = max(3, len(plain) * 0.3)
+    return {
+        line
+        for line, count in counts.items()
+        if count >= 3 and len(line) <= 80 and ("#" in line or count >= common)
+    }
+
+
+def toc_headings(doc):
+    """The bookmarks as (level, title) by the page they start on."""
+    headings = {}
+    for level, title, page in doc.get_toc(simple=True):
+        title = " ".join(title.split())
+        if title and page >= 1:
+            headings.setdefault(page, []).append((min(level, 6), title))
+    return headings
+
+
+def page_text(page, running, headings, sized):
+    """A page as Markdown: tables as tables where they stand, headings marked
+    from the bookmarks (or, with none, from the type size), and the running
+    header and footer left out."""
+    tables = find_tables(page)
+    data = page.get_text("dict", flags=0)
+    body_size = common_size(data)
+    top, bottom = page.rect.height * 0.1, page.rect.height * 0.9
+    out, placed, dropped = [], set(), []
+    for block in data["blocks"]:
+        if block.get("type") != 0:
+            continue
+        inside = next((i for i, (rect, _) in enumerate(tables) if centre_in(block["bbox"], rect)), None)
+        if inside is not None:
+            if inside not in placed:
+                placed.add(inside)
+                # A header row drawn above the ruled cells is read as text first.
+                header = {cell.strip() for cell in tables[inside][1].split("\n", 1)[0].split("|")}
+                while out and out[-1].strip() in header - {""}:
+                    out.pop()
+                out.append(tables[inside][1])
+            continue
+        for line in block["lines"]:
+            text = "".join(span["text"] for span in line["spans"]).strip()
+            if not text:
+                continue
+            edge = line["bbox"][1] < top or line["bbox"][3] > bottom
+            if edge and same_line(text) in running:
+                dropped.append(text)
+                continue
+            size = max(span["size"] for span in line["spans"])
+            if sized and body_size and len(text) <= 100 and letters(text) >= 3:
+                if size >= body_size * 1.6:
+                    text = f"# {text}"
+                elif size >= body_size * 1.25:
+                    text = f"## {text}"
+            out.append(text)
+    out.extend(table for i, (_, table) in enumerate(tables) if i not in placed)
+    # A page that is nothing but such a line is a page of its own.
+    out = out or dropped
+    return mark_headings("\n".join(out).splitlines(), headings or []).strip()
+
+
+def find_tables(page):
+    # A page of plotted curves has thousands of paths, which the table finder
+    # takes seconds over and reads as grids; ruled tables need far fewer.
+    paths = sum(len(d.get("items", ())) for d in page.get_cdrawings())
+    if not 4 <= paths <= MAX_TABLE_PATHS:
+        return []
+    try:
+        found = page.find_tables().tables
+    except Exception:  # noqa: BLE001 - a table finder bug must not lose the page
+        return []
+    tables = []
+    for table in found:
+        try:
+            markdown = table.to_markdown().strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if markdown.count("\n") >= 2:
+            tables.append((table.bbox, markdown))
+    return tables
+
+
+def centre_in(bbox, rect):
+    x, y = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
+    return rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
+
+
+def common_size(data):
+    sizes = Counter()
+    for block in data["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                sizes[round(span["size"], 1)] += len(span["text"].strip())
+    return sizes.most_common(1)[0][0] if sizes else 0
+
+
+def mark_headings(lines, headings):
+    """Each bookmark's title made a heading where it stands on its page, or
+    put at the top when the page words it differently."""
+    def squeeze(text):
+        return "".join(text.lower().split())
+
+    top = []
+    for level, title in headings:
+        want = squeeze(title)
+        for i, line in enumerate(lines):
+            got = squeeze(line.lstrip("#"))
+            if got and len(got) >= min(8, len(want)) and want.startswith(got):
+                end = i + 1
+                while end < len(lines) and squeeze(lines[end]) and want.startswith(
+                    got + squeeze(lines[end])
+                ):
+                    got += squeeze(lines[end])
+                    end += 1
+                lines[i:end] = ["#" * level + " " + title]
+                break
+        else:
+            top.append("#" * level + " " + title)
+    return "\n".join(top + lines)
 
 
 def clean_label(label):
@@ -222,27 +364,97 @@ def docx(path, ocr=False):
     return ""
 
 
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
 def docx_text(path):
+    """Paragraphs and tables in the order they stand, text boxes and the alt
+    text of pictures where they are anchored, and footnotes at the end."""
     from docx import Document
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
 
     doc = Document(path)
     lines = []
-    for p in doc.paragraphs:
-        if not p.text.strip():
-            continue
+    for child in doc.element.body.iterchildren():
+        if child.tag == f"{W}p":
+            lines.extend(docx_paragraph(Paragraph(child, doc)))
+        elif child.tag == f"{W}tbl":
+            lines.append(markdown_table(docx_rows(Table(child, doc))))
+    notes = docx_footnotes(doc)
+    if notes:
+        lines.append("Footnotes:")
+        lines.extend(notes)
+    return "\n".join(line for line in lines if line)
+
+
+def docx_paragraph(p):
+    lines = []
+    text = p.text.strip()
+    if text:
         style = p.style.name if p.style is not None else ""
         if style == "Title":
-            lines.append(f"# {p.text}")
+            lines.append(f"# {text}")
         elif style.startswith("Heading "):
             level = style.removeprefix("Heading ")
-            lines.append("#" * (int(level) + 1 if level.isdigit() else 2) + f" {p.text}")
+            lines.append("#" * (int(level) + 1 if level.isdigit() else 2) + f" {text}")
         elif style.startswith("List"):
-            lines.append(f"- {p.text}")
+            lines.append(f"- {text}")
         else:
-            lines.append(p.text)
-    for table in doc.tables:
-        for row in table.rows:
-            lines.append(" | ".join(cell.text.strip() for cell in row.cells))
+            lines.append(text)
+    for box in p._p.iter(f"{W}txbxContent"):
+        for para in box.iter(f"{W}p"):
+            boxed = "".join(t.text or "" for t in para.iter(f"{W}t")).strip()
+            if boxed:
+                lines.append(boxed)
+    for pic in p._p.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"):
+        alt = " ".join((pic.get("descr") or pic.get("title") or "").split())
+        if alt:
+            lines.append(f"[image: {alt}]")
+    return lines
+
+
+def docx_rows(table):
+    rows = []
+    for row in table.rows:
+        cells, last = [], None
+        for c in row.cells:
+            # A merged cell comes back once for each column it spans.
+            if c._tc is last:
+                continue
+            last = c._tc
+            cells.append(c.text)
+        rows.append(cells)
+    return rows
+
+
+def docx_footnotes(doc):
+    from xml.etree import ElementTree
+
+    for rel in doc.part.rels.values():
+        if rel.reltype.endswith("/footnotes"):
+            root = ElementTree.fromstring(rel.target_part.blob)
+            notes = []
+            for note in root.iter(f"{W}footnote"):
+                if note.get(f"{W}type") in ("separator", "continuationSeparator"):
+                    continue
+                text = " ".join("".join(t.text or "" for t in note.iter(f"{W}t")).split())
+                if text:
+                    notes.append(f"[^{note.get(f'{W}id')}] {text}")
+            return notes
+    return []
+
+
+def markdown_table(rows):
+    """Rows of cell text as a Markdown table, the first row as its header."""
+    rows = [[" ".join((c or "").split()).replace("|", "/") for c in row] for row in rows]
+    rows = [row for row in rows if any(row)]
+    if not rows:
+        return ""
+    width = max(len(row) for row in rows)
+    rows = [row + [""] * (width - len(row)) for row in rows]
+    lines = ["| " + " | ".join(row) + " |" for row in rows]
+    lines.insert(1, "|" + "---|" * width)
     return "\n".join(lines)
 
 
@@ -267,16 +479,20 @@ def pptx(path, ocr=False):
     slides = []
     for number, slide in enumerate(prs.slides, start=1):
         lines = []
-        for shape in slide.shapes:
-            if shape.has_text_frame and shape.text_frame.text.strip():
-                lines.append(shape.text_frame.text.strip())
+        title = slide.shapes.title
+        if title is not None and title.has_text_frame and title.text_frame.text.strip():
+            lines.append("## " + " ".join(title.text_frame.text.split()))
+        for shape in shapes_of(slide.shapes):
+            if title is not None and shape.shape_id == title.shape_id:
+                continue
+            lines.extend(shape_lines(shape))
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame.text.strip():
             lines.append("Notes: " + slide.notes_slide.notes_text_frame.text.strip())
         text = "\n".join(lines).strip()
         if ocr and sparse(text):
             blobs = [
                 shape.image.blob
-                for shape in slide.shapes
+                for shape in shapes_of(slide.shapes)
                 if shape.shape_type == MSO_SHAPE_TYPE.PICTURE
             ]
             kind, body = from_images(text, blobs)
@@ -289,6 +505,54 @@ def pptx(path, ocr=False):
     if ocr:
         return ""
     return "\n\n".join(slides)
+
+
+def shapes_of(shapes):
+    """Every shape on a slide, with the ones inside groups, in order."""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            yield from shapes_of(shape.shapes)
+        else:
+            yield shape
+
+
+def shape_lines(shape):
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    if shape.has_text_frame and shape.text_frame.text.strip():
+        return [shape.text_frame.text.strip()]
+    if getattr(shape, "has_table", False) and shape.has_table:
+        rows = [[c.text for c in row.cells] for row in shape.table.rows]
+        return [markdown_table(rows)]
+    if getattr(shape, "has_chart", False) and shape.has_chart:
+        return chart_lines(shape.chart)
+    if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+        alt = " ".join((shape._element._nvXxPr.cNvPr.get("descr") or "").split())
+        return [f"[image: {alt}]"] if alt else []
+    return []
+
+
+def chart_lines(chart):
+    """A chart's title and its data as a table, a column per series."""
+    lines = []
+    if chart.has_title and chart.chart_title.has_text_frame:
+        name = " ".join(chart.chart_title.text_frame.text.split())
+        if name:
+            lines.append(f"Chart: {name}")
+    for plot in chart.plots:
+        series = list(plot.series)
+        if not series:
+            continue
+        categories = [str(c) for c in plot.categories]
+        values = [list(s.values) for s in series]
+        rows = [["", *[s.name or f"Series {i + 1}" for i, s in enumerate(series)]]]
+        for i in range(max(len(categories), *(len(v) for v in values))):
+            label = categories[i] if i < len(categories) else str(i + 1)
+            rows.append([label, *[cell(v[i]) if i < len(v) else "" for v in values]])
+        lines.append(markdown_table(rows))
+    return lines
 
 
 def cell(value):

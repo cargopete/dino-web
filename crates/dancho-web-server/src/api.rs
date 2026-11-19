@@ -392,6 +392,14 @@ async fn stop_and_wait(engine: &Engine, chat: &str) {
     }
 }
 
+/// The model a project's chats start on, for a message that picks none.
+async fn project_model(engine: &Engine, project: &str) -> anyhow::Result<Option<String>> {
+    Ok(crate::projects::settings(&engine.pool, project)
+        .await?
+        .and_then(|settings| settings.default_model)
+        .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer)))
+}
+
 async fn send_message(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
@@ -415,7 +423,9 @@ async fn send_message(
         }
         crate::models::CALL.to_owned()
     } else {
-        body.model.unwrap_or_else(|| engine.default_model.clone())
+        body.model
+            .clone()
+            .unwrap_or_else(|| engine.default_model.clone())
     };
     if !body.call && !crate::models::is_offered(&model, &engine.default_model, engine.offer) {
         return Err(ApiError::coded(
@@ -444,6 +454,12 @@ async fn send_message(
     let chat = db::get_chat(&engine.pool, &user, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    let model = match &chat.project_id {
+        Some(project) if body.model.is_none() && !body.call => {
+            project_model(&engine, project).await?.unwrap_or(model)
+        }
+        _ => model,
+    };
     if !auth::consented(&accounts, &user).await? {
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
