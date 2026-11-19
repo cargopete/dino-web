@@ -299,6 +299,8 @@ struct Draft {
     research: Research,
     /// Project searches' grades in this reply, and what grading cost.
     reranks: crate::rerank::Reply,
+    /// Sources found before the model was asked, sent once it begins.
+    held: Vec<Source>,
     recorder: Recorder,
 }
 
@@ -372,6 +374,20 @@ impl Draft {
         self.timed_out
     }
 }
+
+/// What the project search found for the question before any model was asked.
+struct Found {
+    call: ToolCall,
+    passages: Vec<tools::Passage>,
+    /// The reranker's trace notes and what each grading cost.
+    graded: Vec<(String, f64)>,
+    took: std::time::Duration,
+}
+
+const FOUND_NOTE: &str = "[What search_project found in the project's files for the person's \
+     question, searched with it as query before you were asked. Cite these passages by their \
+     numbers. If they do not hold the answer, search again with other words, in the file's \
+     language, or within a file, page or section.]";
 
 struct Attempt {
     model: String,
@@ -1268,14 +1284,18 @@ impl Engine {
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
 
-        let (mut tried, mut notes) = self.first_attempt(ask, &asked_id, tx).await?;
+        let found = self.search_first(ask).await;
+        let found = found.as_ref();
+        let (mut tried, mut notes) = self.first_attempt(ask, &asked_id, tx, found).await?;
         while let Ending::Failed(reason) = &tried.ending
             && let Some(backup) = crate::models::backup(&tried.model, self.offer)
             && tried.draft.untouched()
         {
             tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", tried.model);
             notes.push(format!("{} failed: {reason}", tried.model));
-            tried = self.attempt(ask, &asked_id, backup, tx, None).await?;
+            tried = self
+                .attempt(ask, &asked_id, backup, tx, (None, found))
+                .await?;
         }
         let spent = self.out_of_allowance(&chat.id, &notes, &tried);
         for note in notes {
@@ -1448,6 +1468,7 @@ impl Engine {
             documents: Vec::new(),
             research: Research::default(),
             reranks: crate::rerank::Reply::default(),
+            held: Vec::new(),
             recorder: Recorder::start(&job.model),
         };
         let memory = self.memory(&job.user).await?;
@@ -1643,6 +1664,72 @@ impl Engine {
         spent
     }
 
+    /// The project search the model would open with, run before it is asked so
+    /// the reply needs one round fewer. `None` where the model is left to search.
+    async fn search_first(&self, ask: &Ask) -> Option<Found> {
+        let id = ask.chat.project_id.as_deref().filter(|_| !self.ghost)?;
+        if ask.research || ask.content.trim().is_empty() {
+            return None;
+        }
+        let project = crate::projects::context(&self.pool, id, &ask.model)
+            .await
+            .ok()??;
+        let wanted = project.searchable()
+            && cover_job(Some(&project), &ask.content, Some(id.to_owned())).is_none();
+        if !wanted {
+            return None;
+        }
+        let call = ToolCall {
+            id: "search-first".into(),
+            name: crate::projects::SEARCH.into(),
+            arguments: json!({ "query": ask.content.trim() }),
+        };
+        let started = Instant::now();
+        let reranks = crate::rerank::Reply::default();
+        let tools::Raw::Passages(passages) = self
+            .search_project(&call, Some(id), ask.lang, &reranks)
+            .await
+        else {
+            return None;
+        };
+        let model = self.reranker.as_ref().map_or("", |r| r.model());
+        (!passages.is_empty()).then(|| Found {
+            call,
+            passages,
+            graded: reranks
+                .take()
+                .iter()
+                .map(|g| (g.note(model), g.usd))
+                .collect(),
+            took: started.elapsed(),
+        })
+    }
+
+    /// Numbers the passages found first as this attempt's sources, and gives
+    /// the note that puts them before the question.
+    fn give_found(found: &Found, ask: &Ask, draft: &mut Draft) -> String {
+        let done = tools::finish(
+            tools::Raw::Passages(found.passages.clone()),
+            &mut draft.sources,
+            ask.lang,
+        );
+        for (note, usd) in &found.graded {
+            draft.recorder.note(note.clone());
+            draft.research.side_usd += usd;
+        }
+        draft.recorder.tool(ToolTrace {
+            id: found.call.id.clone(),
+            name: found.call.name.clone(),
+            input: found.call.arguments.clone(),
+            ok: true,
+            summary: done.summary,
+            output: done.output.content.clone(),
+            duration_ms: crate::trace::millis(found.took),
+        });
+        draft.held = done.new_sources;
+        format!("{FOUND_NOTE}\n\n{}", done.output.content)
+    }
+
     /// The asked model's go at the reply, raced by its backup when it keeps the
     /// question waiting. The notes say what failed on the way.
     async fn first_attempt(
@@ -1650,15 +1737,24 @@ impl Engine {
         ask: &Ask,
         asked: &str,
         tx: &mpsc::Sender<Event>,
+        found: Option<&Found>,
     ) -> anyhow::Result<(Attempt, Vec<String>)> {
         let Some(backup) = crate::models::backup(&ask.model, self.offer) else {
-            let tried = self.attempt(ask, asked, &ask.model, tx, None).await?;
+            let tried = self
+                .attempt(ask, asked, &ask.model, tx, (None, found))
+                .await?;
             return Ok((tried, Vec::new()));
         };
         let race = Race::default();
         let primary = async {
             let tried = self
-                .attempt(ask, asked, &ask.model, tx, Some((&race, Runner::Primary)))
+                .attempt(
+                    ask,
+                    asked,
+                    &ask.model,
+                    tx,
+                    (Some((&race, Runner::Primary)), found),
+                )
                 .await;
             race.give_up();
             tried
@@ -1666,7 +1762,13 @@ impl Engine {
         let second = async {
             let after = race.start_backup(self.hedge_after).await?;
             let tried = self
-                .attempt(ask, asked, backup, tx, Some((&race, Runner::Backup)))
+                .attempt(
+                    ask,
+                    asked,
+                    backup,
+                    tx,
+                    (Some((&race, Runner::Backup)), found),
+                )
                 .await;
             Some((tried, after))
         };
@@ -1711,7 +1813,7 @@ impl Engine {
         asked: &str,
         model: &str,
         tx: &mpsc::Sender<Event>,
-        racing: Option<(&Race, Runner)>,
+        (racing, found): (Option<(&Race, Runner)>, Option<&Found>),
     ) -> anyhow::Result<Attempt> {
         let mut draft = Draft {
             user: ask.user.clone(),
@@ -1756,6 +1858,7 @@ impl Engine {
             documents: Vec::new(),
             research: Research::default(),
             reranks: crate::rerank::Reply::default(),
+            held: Vec::new(),
             recorder: Recorder::start(model),
         };
         let memory = self.memory(&ask.user).await?;
@@ -1841,13 +1944,21 @@ impl Engine {
         };
         self.restore(session.as_mut(), &ask.chat.id, asked).await?;
         let mut input = model_input(&ask.content, &ask.images, &ask.documents, &ask.texts);
+        let searchable = project
+            .as_ref()
+            .is_some_and(crate::projects::Context::searchable);
+        let mut notes = Vec::new();
         if let Some(id) = ask.chat.project_id.as_deref()
-            && project
-                .as_ref()
-                .is_some_and(crate::projects::Context::searchable)
+            && searchable
             && let Some(note) = self.cited_again(id, &mut draft).await
         {
-            input = prepend_note(input, &note);
+            notes.push(note);
+        }
+        if let Some(found) = found.filter(|_| searchable) {
+            notes.push(Self::give_found(found, ask, &mut draft));
+        }
+        if !notes.is_empty() {
+            input = prepend_note(input, &notes.join("\n\n"));
         }
         if let Some(job) = cover_job(project.as_ref(), &ask.content, ask.chat.project_id.clone()) {
             // A backup would read the whole file over again.
@@ -2138,6 +2249,7 @@ impl Engine {
             Ok(mut state) => {
                 drop_old_photos(&mut state.payload, KEEP_RECENT_PHOTOS);
                 point_to_kept_outlines(&mut state.payload);
+                drop_found_passages(&mut state.payload);
                 db::save_state(&self.pool, chat, &serde_json::to_string(&state)?, reply).await?;
             }
             Err(error) => tracing::warn!(chat = %chat, "history not saved: {error}"),
@@ -2230,6 +2342,10 @@ impl Engine {
                 }
             };
             draft.recorder.began(asked_at.elapsed());
+            let held = std::mem::take(&mut draft.held);
+            if !held.is_empty() && tx.send(Event::Sources { sources: held }).await.is_err() {
+                return Ending::Cancelled;
+            }
             let mut first = Some(first);
             let mut calls: Vec<ToolCall> = Vec::new();
             // Files shown as being written while their text streams in as arguments.
@@ -4472,6 +4588,38 @@ fn drop_old_photos(payload: &mut Value, keep: usize) {
     }
 }
 
+/// Stands in, in saved history, for the passages found before the model was asked.
+const FOUND_GONE: &str = "[Passages search_project found for this question were here; search \
+     again to read them.]";
+
+/// Takes the passages found first out of the questions in saved history, as
+/// tool results are elided: otherwise each turn would carry every earlier one's.
+fn drop_found_passages(payload: &mut Value) {
+    let shorten = |text: &mut String| {
+        if let Some(start) = text.find(FOUND_NOTE)
+            && let Some(len) = text[start..].find("\n\n[The person's question:]")
+        {
+            text.replace_range(start..start + len, FOUND_GONE);
+        }
+    };
+    let Some(history) = payload.as_array_mut() else {
+        return;
+    };
+    for message in history.iter_mut().filter(|m| m["role"] == "user") {
+        match message.get_mut("content") {
+            Some(Value::String(text)) => shorten(text),
+            Some(Value::Array(parts)) => {
+                for part in parts {
+                    if let Some(Value::String(text)) = part.get_mut("text") {
+                        shorten(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Puts [`OUTLINE_KEPT`] in place of a made file's hollowed-out outline in
 /// saved history. To change a deck, a model copied its last `make_slides`
 /// call, elision marker and all, and the reply ran out of time remaking it.
@@ -5817,6 +5965,8 @@ fn project_rule(project: &crate::projects::Context) -> String {
             "\n\nThe project{also} holds these files, too long to show here: {}. Before answering \
                  anything they might cover, call search_project, even when you think you know \
                  the answer, and before any web search or page read. Pass the question as query. \
+                 When the question comes with what that search found, it has been run: answer \
+                 from those passages if they hold the answer, and search only for what they lack. \
                  When a file may be in another language, also pass queries with the question in \
                  that language, up to three wordings in all. You may limit the search with file, \
                  with page and page_to, or with section when the question names a chapter or \
@@ -6351,6 +6501,33 @@ pub(crate) mod tests {
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
         assert!(bg.contains("not of a word or name they quote"));
         assert!(en.contains("not a site's front page") && en.contains("is at least two"));
+    }
+
+    #[test]
+    fn passages_found_first_are_not_kept_in_saved_history() {
+        let asked = format!(
+            "[The passages your last answer cited]\n\n{FOUND_NOTE}\n\n[1] big.pdf, p. 4\nlong \
+             passage\n\n[The person's question:]\nКакъв е депозитът?"
+        );
+        let kept = format!(
+            "[The passages your last answer cited]\n\n{FOUND_GONE}\n\n[The person's \
+             question:]\nКакъв е депозитът?"
+        );
+        let mut qwen = json!([
+            { "role": "user", "content": asked },
+            { "role": "assistant", "content": asked },
+        ]);
+        drop_found_passages(&mut qwen);
+        assert_eq!(qwen[0]["content"], kept);
+        assert_eq!(qwen[1]["content"], asked, "only questions are shortened");
+
+        let mut anthropic = json!([{ "role": "user", "content": [
+            { "type": "text", "text": asked },
+            { "type": "image", "source": {} },
+        ]}]);
+        drop_found_passages(&mut anthropic);
+        assert_eq!(anthropic[0]["content"][0]["text"], kept);
+        assert!(anthropic[0]["content"][1].get("text").is_none());
     }
 
     #[test]
