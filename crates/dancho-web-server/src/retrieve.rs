@@ -6,8 +6,9 @@
 //! Bulgarian is one of its languages, so a question and a passage need not
 //! share a word. At $0.07 per million tokens a 1.5-million-character book
 //! costs a few cents to embed. Reranking uses `qwen3-rerank` at $0.10 per
-//! million tokens, a fraction of a cent per search. With no key, the keyword
-//! lists still run.
+//! million tokens, a fraction of a cent per search. Without the Qwen key,
+//! Google's `gemini-embedding-001` on the Gemini key embeds instead, with no
+//! reranker. With neither key, the keyword lists still run.
 
 use std::collections::HashMap;
 #[cfg(test)]
@@ -22,18 +23,30 @@ use serde_json::Value;
 use serde_json::json;
 use sqlx::SqlitePool;
 
-/// What a passage is embedded with, unless `DANCHO_WEB_EMBED_MODEL` says otherwise.
+/// What a passage is embedded with on the Qwen key, unless `DANCHO_WEB_EMBED_MODEL` says otherwise.
 pub const DEFAULT_MODEL: &str = "qwen3.7-text-embedding";
 /// The recommended size: enough for cross-language retrieval, small to store.
 pub const DEFAULT_DIMS: usize = 1024;
-/// Dimensions either embedding model on this key can return.
+/// Dimensions either embedding model on the Qwen key can return.
 pub const ALLOWED_DIMS: &[usize] = &[64, 128, 256, 512, 768, 1024, 1536, 2048, 2560];
+pub const GEMINI_MODEL: &str = "gemini-embedding-001";
+pub const GEMINI_DIMS: usize = 768;
+const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 
 const RERANK_MODEL: &str = "qwen3-rerank";
 const EMBED_PATH: &str = "services/embeddings/text-embedding/text-embedding";
 const RERANK_PATH: &str = "services/rerank/text-rerank/text-rerank";
-/// Both models accept at least this many texts per request.
-const BATCH: usize = 10;
+/// Both Qwen models accept at least this many texts per request.
+const QWEN_BATCH: usize = 10;
+const GEMINI_BATCH: usize = 100;
+/// Between Gemini requests while embedding, to stay under the per-minute quota.
+const GEMINI_PACE: Duration = Duration::from_millis(700);
+/// Gemini puts unrelated text near 0.55 and an answer near 0.75; its cosines
+/// are rescaled from this baseline so one floor and one score fit both models.
+const GEMINI_BASELINE: f32 = 0.5;
+const ATTEMPTS_DOCUMENT: u32 = 6;
+const ATTEMPTS_QUERY: u32 = 2;
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const LEXICAL_LIMIT: i64 = 40;
 const VECTOR_LIMIT: usize = 40;
 const RERANK_POOL: usize = 24;
@@ -115,6 +128,56 @@ pub enum Kind {
     Query,
 }
 
+/// Which service embeds project passages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Qwen,
+    Gemini,
+}
+
+impl Backend {
+    /// `setting` is `DANCHO_WEB_EMBED`: `qwen`, `gemini` or `off`. Unset, Qwen
+    /// wins when its key is there, then Gemini, then nothing.
+    pub fn choose(setting: Option<&str>, qwen: bool, gemini: bool) -> anyhow::Result<Option<Self>> {
+        match setting.map(|s| s.trim().to_lowercase()).as_deref() {
+            None | Some("") => Ok(if qwen {
+                Some(Self::Qwen)
+            } else if gemini {
+                Some(Self::Gemini)
+            } else {
+                None
+            }),
+            Some("off") => Ok(None),
+            Some("qwen") if qwen => Ok(Some(Self::Qwen)),
+            Some("qwen") => bail!("DANCHO_WEB_EMBED=qwen needs QWEN_API_KEY"),
+            Some("gemini") if gemini => Ok(Some(Self::Gemini)),
+            Some("gemini") => bail!("DANCHO_WEB_EMBED=gemini needs GEMINI_API_KEY"),
+            Some(other) => bail!("DANCHO_WEB_EMBED={other} is not qwen, gemini or off"),
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::Qwen => DEFAULT_MODEL,
+            Self::Gemini => GEMINI_MODEL,
+        }
+    }
+
+    pub fn default_dims(self) -> usize {
+        match self {
+            Self::Qwen => DEFAULT_DIMS,
+            Self::Gemini => GEMINI_DIMS,
+        }
+    }
+
+    pub fn allows_dims(self, dims: usize) -> bool {
+        match self {
+            Self::Qwen => ALLOWED_DIMS.contains(&dims),
+            Self::Gemini => (128..=3072).contains(&dims),
+        }
+    }
+}
+
 #[cfg(test)]
 type ScriptFn = Arc<dyn Fn(&str) -> Vec<f32> + Send + Sync>;
 
@@ -127,14 +190,27 @@ enum Transport {
 struct Http {
     client: reqwest::Client,
     key: String,
-    embed_url: String,
-    rerank_url: String,
+    service: Service,
+    backoff: Duration,
+}
+
+enum Service {
+    Qwen {
+        embed_url: String,
+        rerank_url: String,
+    },
+    Gemini {
+        url: String,
+    },
 }
 
 /// Embeds passages and, when it is the Qwen client, reranks a shortlist.
 pub struct Embeddings {
     model: String,
     dims: usize,
+    batch: usize,
+    pace: Duration,
+    baseline: f32,
     transport: Transport,
 }
 
@@ -184,17 +260,61 @@ impl Embeddings {
         self.dims
     }
 
-    /// `None` when there is no Qwen key: search stays keyword-only.
+    /// What `project_vectors.model` holds for this embedder. The size is part
+    /// of it, so a vector is only ever compared with one of its own kind.
+    pub fn key(&self) -> String {
+        format!("{}@{}", self.model, self.dims)
+    }
+
+    pub fn reranks(&self) -> bool {
+        matches!(
+            &self.transport,
+            Transport::Http(Http {
+                service: Service::Qwen { .. },
+                ..
+            })
+        )
+    }
+
+    /// `None` when no backend was chosen: search stays keyword-only.
     pub fn from_config(
-        api_key: Option<String>,
+        backend: Option<Backend>,
+        qwen_key: Option<String>,
+        gemini_key: Option<String>,
         api_base: &str,
         model: &str,
         dims: usize,
     ) -> Option<Self> {
-        api_key.map(|key| Self::qwen(key, api_base, model, dims))
+        match backend? {
+            Backend::Qwen => qwen_key.map(|key| Self::qwen(key, api_base, model, dims)),
+            Backend::Gemini => {
+                gemini_key.map(|key| Self::gemini(key, GEMINI_API_BASE, model, dims))
+            }
+        }
     }
 
     pub(crate) fn qwen(key: String, api_base: &str, model: &str, dims: usize) -> Self {
+        let service = Service::Qwen {
+            embed_url: service_url(api_base, EMBED_PATH),
+            rerank_url: service_url(api_base, RERANK_PATH),
+        };
+        Self::http(model, dims, key, service)
+    }
+
+    pub(crate) fn gemini(key: String, api_base: &str, model: &str, dims: usize) -> Self {
+        let base = api_base.trim_end_matches('/');
+        let service = Service::Gemini {
+            url: format!("{base}/models/{model}:batchEmbedContents"),
+        };
+        Self {
+            batch: GEMINI_BATCH,
+            pace: GEMINI_PACE,
+            baseline: GEMINI_BASELINE,
+            ..Self::http(model, dims, key, service)
+        }
+    }
+
+    fn http(model: &str, dims: usize, key: String, service: Service) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
@@ -202,11 +322,14 @@ impl Embeddings {
         Self {
             model: model.to_owned(),
             dims,
+            batch: QWEN_BATCH,
+            pace: Duration::ZERO,
+            baseline: 0.0,
             transport: Transport::Http(Http {
                 client,
                 key,
-                embed_url: service_url(api_base, EMBED_PATH),
-                rerank_url: service_url(api_base, RERANK_PATH),
+                service,
+                backoff: Duration::from_millis(500),
             }),
         }
     }
@@ -217,11 +340,37 @@ impl Embeddings {
         dims: usize,
         f: impl Fn(&str) -> Vec<f32> + Send + Sync + 'static,
     ) -> Self {
+        Self::scripted_as("script", dims, f)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scripted_as(
+        model: &str,
+        dims: usize,
+        f: impl Fn(&str) -> Vec<f32> + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            model: "script".into(),
+            model: model.into(),
             dims,
+            batch: QWEN_BATCH,
+            pace: Duration::ZERO,
+            baseline: 0.0,
             transport: Transport::Script(Arc::new(f)),
         }
+    }
+
+    #[cfg(test)]
+    fn without_pause(mut self) -> Self {
+        self.pace = Duration::ZERO;
+        if let Transport::Http(http) = &mut self.transport {
+            http.backoff = Duration::from_millis(5);
+        }
+        self
+    }
+
+    /// The cosine on a scale where unrelated text sits near zero.
+    fn calibrated(&self, cosine: f32) -> f32 {
+        (cosine - self.baseline) / (1.0 - self.baseline)
     }
 
     async fn embed(&self, texts: &[String], kind: Kind) -> anyhow::Result<Vec<Vec<f32>>> {
@@ -229,7 +378,7 @@ impl Embeddings {
             return Ok(Vec::new());
         }
         let mut out = Vec::with_capacity(texts.len());
-        for chunk in texts.chunks(BATCH) {
+        for chunk in texts.chunks(self.batch) {
             let vectors = match &self.transport {
                 Transport::Http(http) => http.embed(chunk, kind, &self.model, self.dims).await?,
                 #[cfg(test)]
@@ -259,7 +408,7 @@ impl Embeddings {
     /// Scores aligned with `docs`, or `None` when this embedder has no reranker.
     async fn rerank(&self, query: &str, docs: &[String]) -> anyhow::Result<Option<Vec<f32>>> {
         match &self.transport {
-            Transport::Http(http) => http.rerank(query, docs).await.map(Some),
+            Transport::Http(http) => http.rerank(query, docs).await,
             #[cfg(test)]
             Transport::Script(_) => Ok(None),
         }
@@ -274,27 +423,61 @@ impl Http {
         model: &str,
         dims: usize,
     ) -> anyhow::Result<Vec<Vec<f32>>> {
-        let text_type = match kind {
-            Kind::Document => "document",
-            Kind::Query => "query",
+        // A backfill can wait out a quota; a question being asked cannot.
+        let attempts = match kind {
+            Kind::Document => ATTEMPTS_DOCUMENT,
+            Kind::Query => ATTEMPTS_QUERY,
+        };
+        match &self.service {
+            Service::Qwen { embed_url, .. } => {
+                let text_type = match kind {
+                    Kind::Document => "document",
+                    Kind::Query => "query",
+                };
+                let body = self
+                    .post(
+                        embed_url,
+                        json!({
+                            "model": model,
+                            "input": { "texts": texts },
+                            "parameters": { "dimension": dims, "text_type": text_type, "output_type": "dense" }
+                        }),
+                        attempts,
+                    )
+                    .await?;
+                parse_embeddings(&body, texts.len(), dims)
+            }
+            Service::Gemini { url } => {
+                let task = match kind {
+                    Kind::Document => "RETRIEVAL_DOCUMENT",
+                    Kind::Query => "RETRIEVAL_QUERY",
+                };
+                let requests: Vec<Value> = texts
+                    .iter()
+                    .map(|text| {
+                        json!({
+                            "model": format!("models/{model}"),
+                            "content": { "parts": [{ "text": text }] },
+                            "taskType": task,
+                            "outputDimensionality": dims,
+                        })
+                    })
+                    .collect();
+                let body = self
+                    .post(url, json!({ "requests": requests }), attempts)
+                    .await?;
+                parse_gemini(&body, texts.len(), dims)
+            }
+        }
+    }
+
+    async fn rerank(&self, query: &str, docs: &[String]) -> anyhow::Result<Option<Vec<f32>>> {
+        let Service::Qwen { rerank_url, .. } = &self.service else {
+            return Ok(None);
         };
         let body = self
             .post(
-                &self.embed_url,
-                json!({
-                    "model": model,
-                    "input": { "texts": texts },
-                    "parameters": { "dimension": dims, "text_type": text_type, "output_type": "dense" }
-                }),
-            )
-            .await?;
-        parse_embeddings(&body, texts.len(), dims)
-    }
-
-    async fn rerank(&self, query: &str, docs: &[String]) -> anyhow::Result<Vec<f32>> {
-        let body = self
-            .post(
-                &self.rerank_url,
+                rerank_url,
                 json!({
                     "model": RERANK_MODEL,
                     "input": { "query": { "text": query }, "documents": docs },
@@ -304,25 +487,26 @@ impl Http {
                         "instruct": "Given a question about a textbook, rank the passages that answer it. The question and the passage may be in different languages."
                     }
                 }),
+                3,
             )
             .await?;
-        parse_rerank(&body, docs.len())
+        parse_rerank(&body, docs.len()).map(Some)
     }
 
-    async fn post(&self, url: &str, body: Value) -> anyhow::Result<Value> {
+    async fn post(&self, url: &str, body: Value, attempts: u32) -> anyhow::Result<Value> {
         let mut last = String::new();
-        for attempt in 0_u32..3 {
+        let mut wait = Duration::ZERO;
+        for attempt in 0..attempts {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(400 * u64::from(attempt))).await;
+                tokio::time::sleep(wait).await;
             }
-            let sent = self
-                .client
-                .post(url)
-                .bearer_auth(&self.key)
-                .json(&body)
-                .send()
-                .await;
-            let response = match sent {
+            wait = (self.backoff * 2_u32.pow(attempt.min(6))).min(MAX_BACKOFF);
+            let request = self.client.post(url).json(&body);
+            let request = match self.service {
+                Service::Qwen { .. } => request.bearer_auth(&self.key),
+                Service::Gemini { .. } => request.header("x-goog-api-key", &self.key),
+            };
+            let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) => {
                     last = error.to_string();
@@ -336,10 +520,14 @@ impl Http {
                     .await
                     .context("reading an embedding response");
             }
+            let asked = retry_after(response.headers());
             let text = response.text().await.unwrap_or_default();
             last = format!("{status}: {}", brief(&text));
-            let retry = status.as_u16() == 429 || status.is_server_error();
-            if !retry {
+            if status.as_u16() == 429 {
+                if let Some(asked) = asked.or_else(|| gemini_retry_delay(&text)) {
+                    wait = wait.max(asked.min(MAX_BACKOFF));
+                }
+            } else if !status.is_server_error() {
                 break;
             }
         }
@@ -347,17 +535,43 @@ impl Http {
     }
 }
 
-/// Passages of `file` that this model has not embedded yet.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let seconds: u64 = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds))
+}
+
+/// Gemini's 429 names its wait in the body, as `"retryDelay": "37s"`.
+fn gemini_retry_delay(body: &str) -> Option<Duration> {
+    let body: Value = serde_json::from_str(body).ok()?;
+    body["error"]["details"]
+        .as_array()?
+        .iter()
+        .find_map(|detail| detail["retryDelay"].as_str())
+        .and_then(|delay| delay.strip_suffix('s'))
+        .and_then(|seconds| seconds.parse::<f64>().ok())
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .map(Duration::from_secs_f64)
+}
+
+/// Passages of `file` that this model has not embedded yet. Vectors from any
+/// other model or size are dropped first.
 pub async fn index_file(
     pool: &SqlitePool,
     embeddings: &Embeddings,
     project: &str,
     file: &str,
 ) -> anyhow::Result<usize> {
+    let key = embeddings.key();
     sqlx::query("DELETE FROM project_vectors WHERE project_id = ? AND file_id = ? AND model <> ?")
         .bind(project)
         .bind(file)
-        .bind(embeddings.model())
+        .bind(&key)
         .execute(pool)
         .await?;
     let rows: Vec<(i64, String)> = sqlx::query_as(
@@ -367,11 +581,14 @@ pub async fn index_file(
     )
     .bind(project)
     .bind(file)
-    .bind(embeddings.model())
+    .bind(&key)
     .fetch_all(pool)
     .await?;
     let mut stored = 0;
-    for chunk in rows.chunks(BATCH) {
+    for (n, chunk) in rows.chunks(embeddings.batch).enumerate() {
+        if n > 0 {
+            tokio::time::sleep(embeddings.pace).await;
+        }
         let texts: Vec<String> = chunk.iter().map(|(_, text)| text.clone()).collect();
         let vectors = embeddings.embed(&texts, Kind::Document).await?;
         for ((rowid, _), vector) in chunk.iter().zip(vectors) {
@@ -382,7 +599,7 @@ pub async fn index_file(
             .bind(rowid)
             .bind(project)
             .bind(file)
-            .bind(embeddings.model())
+            .bind(&key)
             .bind(encode(&vector))
             .execute(pool)
             .await?;
@@ -392,8 +609,9 @@ pub async fn index_file(
     Ok(stored)
 }
 
-/// Embeds every passage still missing this model's vector. For files added
-/// before embeddings existed, run once at startup; it does not block serving.
+/// Embeds every passage still missing this model's vector: files added before
+/// embeddings existed, or under another model. Run once at startup; it does
+/// not block serving. A file that fails stays on the keyword index.
 pub async fn index_pending(pool: &SqlitePool, embeddings: &Embeddings) -> anyhow::Result<usize> {
     let files: Vec<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT p.project_id, p.file_id FROM project_passages p \
@@ -401,12 +619,20 @@ pub async fn index_pending(pool: &SqlitePool, embeddings: &Embeddings) -> anyhow
          WHERE pf.status = 'ready' AND NOT EXISTS ( \
            SELECT 1 FROM project_vectors v WHERE v.passage_rowid = p.rowid AND v.model = ?)",
     )
-    .bind(embeddings.model())
+    .bind(embeddings.key())
     .fetch_all(pool)
     .await?;
     let mut stored = 0;
-    for (project, file) in files {
-        stored += index_file(pool, embeddings, &project, &file).await?;
+    for (n, (project, file)) in files.into_iter().enumerate() {
+        if n > 0 {
+            tokio::time::sleep(embeddings.pace).await;
+        }
+        match index_file(pool, embeddings, &project, &file).await {
+            Ok(count) => stored += count,
+            Err(error) => {
+                tracing::warn!(%project, %file, "a project file was not embedded: {error:#}");
+            }
+        }
     }
     Ok(stored)
 }
@@ -615,7 +841,7 @@ async fn vectors(
                instr(substr(p.text, instr(p.text, '§ ')) || char(10), char(10))), ?) > 0))",
     )
     .bind(&scope.project)
-    .bind(embeddings.model())
+    .bind(embeddings.key())
     .bind(&scope.file_id)
     .bind(&scope.file_id)
     .bind(scope.page)
@@ -632,10 +858,12 @@ async fn vectors(
         if vector.len() != embeddings.dims() {
             continue;
         }
-        let cosine = query_vectors
-            .iter()
-            .map(|query| dot(query, &vector))
-            .fold(0.0_f32, f32::max);
+        let cosine = embeddings.calibrated(
+            query_vectors
+                .iter()
+                .map(|query| dot(query, &vector))
+                .fold(f32::MIN, f32::max),
+        );
         if cosine >= MIN_COSINE {
             scored.push((id, cosine));
         }
@@ -1013,6 +1241,29 @@ fn parse_embeddings(body: &Value, count: usize, dims: usize) -> anyhow::Result<V
         .collect()
 }
 
+fn parse_gemini(body: &Value, count: usize, dims: usize) -> anyhow::Result<Vec<Vec<f32>>> {
+    let rows = body["embeddings"]
+        .as_array()
+        .context("the embedding response has no vectors")?;
+    if rows.len() != count {
+        bail!(
+            "the embedding model returned {} vectors for {count} texts",
+            rows.len()
+        );
+    }
+    rows.iter()
+        .map(|row| {
+            let values = row["values"]
+                .as_array()
+                .context("an embedding was not a list")?;
+            if values.len() != dims {
+                bail!("an embedding has {} dimensions, not {dims}", values.len());
+            }
+            Ok(normalize(values.iter().map(as_f32).collect()))
+        })
+        .collect()
+}
+
 fn parse_rerank(body: &Value, count: usize) -> anyhow::Result<Vec<f32>> {
     let rows = body["output"]["results"]
         .as_array()
@@ -1185,6 +1436,204 @@ mod tests {
         assert_eq!(posted[0]["parameters"]["text_type"], "document");
         assert_eq!(posted[1]["parameters"]["text_type"], "query");
         assert_eq!(posted[2]["input"]["documents"][1], "yes");
+    }
+
+    #[test]
+    fn qwen_comes_first_then_gemini_then_nothing() {
+        use Backend::{Gemini, Qwen};
+        assert_eq!(Backend::choose(None, true, true).unwrap(), Some(Qwen));
+        assert_eq!(Backend::choose(None, false, true).unwrap(), Some(Gemini));
+        assert_eq!(Backend::choose(Some(""), true, false).unwrap(), Some(Qwen));
+        assert_eq!(Backend::choose(None, false, false).unwrap(), None);
+        assert_eq!(
+            Backend::choose(Some("Gemini"), true, true).unwrap(),
+            Some(Gemini)
+        );
+        assert_eq!(
+            Backend::choose(Some("qwen"), true, true).unwrap(),
+            Some(Qwen)
+        );
+        assert_eq!(Backend::choose(Some("off"), true, true).unwrap(), None);
+        assert!(Backend::choose(Some("gemini"), true, false).is_err());
+        assert!(Backend::choose(Some("qwen"), false, true).is_err());
+        assert!(Backend::choose(Some("openai"), true, true).is_err());
+        assert!(Gemini.allows_dims(GEMINI_DIMS) && !Gemini.allows_dims(64));
+        assert!(Qwen.allows_dims(DEFAULT_DIMS) && !Qwen.allows_dims(700));
+        let none = Embeddings::from_config(None, Some("q".into()), Some("g".into()), "", "m", 4);
+        assert!(none.is_none());
+        let gemini = Embeddings::from_config(
+            Some(Gemini),
+            None,
+            Some("g".into()),
+            "",
+            GEMINI_MODEL,
+            GEMINI_DIMS,
+        )
+        .unwrap();
+        assert_eq!(gemini.key(), "gemini-embedding-001@768");
+        assert!(!gemini.reranks());
+    }
+
+    #[test]
+    fn a_gemini_quota_error_names_its_wait() {
+        let body = r#"{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure"},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"37s"}]}}"#;
+        assert_eq!(gemini_retry_delay(body), Some(Duration::from_secs(37)));
+        assert_eq!(gemini_retry_delay("{}"), None);
+    }
+
+    /// A Gemini stand-in: refuses the first call with a 429, then answers
+    /// with vectors that are deliberately not unit length.
+    async fn fake_gemini(seen: Arc<std::sync::Mutex<Vec<Value>>>) -> String {
+        use axum::response::IntoResponse as _;
+        let app = axum::Router::new().fallback(axum::routing::post(
+            move |uri: axum::http::Uri,
+                  headers: axum::http::HeaderMap,
+                  axum::Json(body): axum::Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    assert_eq!(
+                        uri.path(),
+                        "/v1beta/models/gemini-embedding-001:batchEmbedContents"
+                    );
+                    assert_eq!(headers["x-goog-api-key"], "gemini-key");
+                    let first = {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push(body.clone());
+                        seen.len() == 1
+                    };
+                    if first {
+                        let error = json!({ "error": { "code": 429, "details": [{ "retryDelay": "0.01s" }] } });
+                        return (axum::http::StatusCode::TOO_MANY_REQUESTS, axum::Json(error))
+                            .into_response();
+                    }
+                    let embeddings: Vec<Value> = body["requests"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|request| {
+                            let text = request["content"]["parts"][0]["text"].as_str().unwrap();
+                            let values: Vec<f32> = concept(text)[..4].iter().map(|v| 3.0 * v + 0.4).collect();
+                            json!({ "values": values })
+                        })
+                        .collect();
+                    axum::Json(json!({ "embeddings": embeddings })).into_response()
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/v1beta")
+    }
+
+    #[tokio::test]
+    async fn gemini_embeds_in_hundreds_retries_a_429_and_does_not_rerank() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let base = fake_gemini(seen.clone()).await;
+        let embeddings =
+            Embeddings::gemini("gemini-key".into(), &base, GEMINI_MODEL, 4).without_pause();
+        let pool = project().await;
+        file(&pool, "hist", "history.pdf").await;
+        passage(
+            &pool,
+            "hist",
+            "The Western Roman Empire collapsed after a long decline.",
+            1,
+        )
+        .await;
+        for page in 2..=150 {
+            passage(&pool, "hist", "The sea at night was calm.", page).await;
+        }
+        assert_eq!(
+            index_file(&pool, &embeddings, "p", "hist").await.unwrap(),
+            150
+        );
+        {
+            let posted = seen.lock().unwrap();
+            let sizes: Vec<usize> = posted
+                .iter()
+                .map(|body| body["requests"].as_array().unwrap().len())
+                .collect();
+            assert_eq!(
+                sizes,
+                [100, 100, 50],
+                "the 429 is retried with the same batch"
+            );
+            let request = &posted[1]["requests"][0];
+            assert_eq!(request["model"], "models/gemini-embedding-001");
+            assert_eq!(request["taskType"], "RETRIEVAL_DOCUMENT");
+            assert_eq!(request["outputDimensionality"], 4);
+        }
+        let stored: Vec<u8> = sqlx::query_scalar("SELECT embedding FROM project_vectors LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let stored = decode(&stored).unwrap();
+        assert!((dot(&stored, &stored) - 1.0).abs() < 1e-5);
+
+        let found = texts_of_hits(
+            &pool,
+            Some(&embeddings),
+            &Ask {
+                queries: vec!["Защо се разпадна империята?".into()],
+                file: None,
+                page: None,
+                page_to: None,
+                section: None,
+            },
+        )
+        .await;
+        assert!(
+            found.first().is_some_and(|text| text.contains("collapsed")),
+            "{found:?}"
+        );
+        let posted = seen.lock().unwrap();
+        let query = posted.last().unwrap();
+        assert_eq!(query["requests"][0]["taskType"], "RETRIEVAL_QUERY");
+        assert_eq!(
+            posted.len(),
+            4,
+            "a search embeds the question and nothing more"
+        );
+    }
+
+    #[tokio::test]
+    async fn vectors_of_another_model_or_size_are_never_mixed() {
+        let pool = project().await;
+        file(&pool, "hist", "history.pdf").await;
+        passage(&pool, "hist", "The Roman Empire collapsed.", 1).await;
+        passage(&pool, "hist", "Grain came from Egypt.", 2).await;
+        let models = |pool: SqlitePool| async move {
+            sqlx::query_scalar::<_, String>("SELECT DISTINCT model FROM project_vectors")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+
+        let old = Embeddings::scripted_as("old", 8, concept);
+        assert_eq!(index_pending(&pool, &old).await.unwrap(), 2);
+        assert_eq!(models(pool.clone()).await, ["old@8"]);
+
+        // Same name, other size: an `old@8` vector would score as garbage.
+        let resized = Embeddings::scripted_as("old", 4, |text| concept(text)[..4].to_vec());
+        let ask = Ask {
+            queries: vec!["Защо се разпадна империята?".into()],
+            file: None,
+            page: None,
+            page_to: None,
+            section: None,
+        };
+        let before = rank(&pool, Some(&resized), "p", &ask).await.unwrap();
+        assert!(before.is_empty(), "{before:?}");
+        assert_eq!(index_pending(&pool, &resized).await.unwrap(), 2);
+        assert_eq!(models(pool.clone()).await, ["old@4"]);
+        assert_eq!(index_pending(&pool, &resized).await.unwrap(), 0);
+
+        let other = Embeddings::scripted_as("new", 4, |text| concept(text)[..4].to_vec());
+        assert_eq!(index_pending(&pool, &other).await.unwrap(), 2);
+        assert_eq!(models(pool.clone()).await, ["new@4"]);
+        let found = rank(&pool, Some(&other), "p", &ask).await.unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
     }
 
     fn concept(text: &str) -> Vec<f32> {
@@ -1537,7 +1986,21 @@ mod tests {
         let key = std::env::var("QWEN_API_KEY").expect("QWEN_API_KEY");
         let base = std::env::var("DANCHO_WEB_API_BASE")
             .unwrap_or_else(|_| "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into());
-        let embeddings = Embeddings::qwen(key, &base, DEFAULT_MODEL, DEFAULT_DIMS);
+        live_search(&Embeddings::qwen(key, &base, DEFAULT_MODEL, DEFAULT_DIMS)).await;
+    }
+
+    /// The same with Gemini embeddings and no reranker. Run with `GEMINI_API_KEY`
+    /// set: `cargo test live_gemini -- --ignored`.
+    #[tokio::test]
+    #[ignore = "calls the Gemini embedding API"]
+    async fn live_gemini_search_crosses_languages_and_paraphrase() {
+        let key = std::env::var("GEMINI_API_KEY").expect("GEMINI_API_KEY");
+        let embeddings = Embeddings::gemini(key, GEMINI_API_BASE, GEMINI_MODEL, GEMINI_DIMS);
+        assert!(!embeddings.reranks());
+        live_search(&embeddings).await;
+    }
+
+    async fn live_search(embeddings: &Embeddings) {
         let pool = project().await;
         file(&pool, "en", "history.pdf").await;
         file(&pool, "bg", "договор.pdf").await;
@@ -1561,8 +2024,8 @@ mod tests {
         for (page, text) in (1..).zip(bulgarian) {
             passage(&pool, "bg", text, page).await;
         }
-        index_file(&pool, &embeddings, "p", "en").await.unwrap();
-        index_file(&pool, &embeddings, "p", "bg").await.unwrap();
+        index_file(&pool, embeddings, "p", "en").await.unwrap();
+        index_file(&pool, embeddings, "p", "bg").await.unwrap();
         let ask = |query: &str| Ask {
             queries: vec![query.into()],
             file: None,
@@ -1583,7 +2046,7 @@ mod tests {
             ("Who fixes a leaking roof?", "покрива"),
             ("Why did Rome fall apart?", "collapsed"),
         ] {
-            let found = texts_of_hits(&pool, Some(&embeddings), &ask(query)).await;
+            let found = texts_of_hits(&pool, Some(embeddings), &ask(query)).await;
             let place = found.iter().position(|text| text.contains(wanted));
             assert!(
                 place.is_some_and(|place| place < 3),
