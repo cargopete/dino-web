@@ -264,26 +264,26 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         names,
         [
             "user",
+            "title",
             "tool",
             "tool_done",
             "sources",
             "text",
             "text",
-            "title",
             "done"
         ]
     );
+    assert_eq!(events[1].1["title"], "Weather in Sofia today?");
     assert_eq!(
-        events[1].1,
+        events[2].1,
         json!({ "id": "call-1", "name": "web_search",
                                      "input": { "query": "sofia weather" } })
     );
-    assert_eq!(events[2].1["ok"], true);
+    assert_eq!(events[3].1["ok"], true);
     assert_eq!(
-        events[3].1["sources"][0]["url"],
+        events[4].1["sources"][0]["url"],
         "https://weather.example/sofia"
     );
-    assert_eq!(events[6].1["title"], "Weather in Sofia today?");
     let done = &events[7].1;
     assert_eq!(done["role"], "assistant");
     assert_eq!(
@@ -6444,6 +6444,23 @@ async fn a_cross_origin_upload_may_name_its_file() {
 }
 
 #[tokio::test]
+async fn a_range_request_preflight_is_cached() {
+    let app = Router::new()
+        .route("/api/files/f", axum::routing::get(|| async { "" }))
+        .layer(crate::cors("https://dancho.online").unwrap());
+    let request = Request::builder()
+        .method("OPTIONS")
+        .uri("/api/files/f")
+        .header("origin", "https://dancho.online")
+        .header("access-control-request-method", "GET")
+        .header("access-control-request-headers", "range")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.headers()["access-control-max-age"], "7200");
+}
+
+#[tokio::test]
 async fn a_new_subject_retitles_the_chat() {
     let factory = scripted(vec![
         vec![saying("Oak, by the look of it.")],
@@ -10969,10 +10986,10 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn project_settings_pick_the_model_and_turn_the_web_off() {
+async fn project_settings_pick_the_model_and_the_web_starts_off() {
     let factory = scripted(vec![
-        vec![saying("На Ultra.")],
-        vec![saying("Без уеб.")],
+        vec![saying("На Ultra, без уеб.")],
+        vec![saying("С уеб.")],
         vec![saying("Само от файловете.")],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
@@ -11018,7 +11035,7 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         saved["starters"],
         json!(["Изпитай ме по глава 1", "Напиши доклад"])
     );
-    assert_eq!(saved["web_search"], true);
+    assert_eq!(saved["web_search"], false);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
     assert_eq!(json(&body)[0]["default_model"], "claude-opus-5.5");
 
@@ -11045,29 +11062,6 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
         factory.models.lock().unwrap().last().map(String::as_str),
         Some("claude-opus-5.5")
     );
-    assert!(
-        factory
-            .tools_offered
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|t| t == "web_fetch")
-    );
-
-    let (status, _, _) = patch(json!({ "web_search": false, "default_model": "" })).await;
-    assert_eq!(status, StatusCode::OK);
-    call(
-        &app,
-        "POST",
-        &messages,
-        None,
-        Some(json!({ "content": "А сега?" })),
-    )
-    .await;
-    assert_eq!(
-        factory.models.lock().unwrap().last().map(String::as_str),
-        Some(crate::models::DEFAULT)
-    );
     let offered = factory.tools_offered.lock().unwrap().clone();
     assert!(
         !offered
@@ -11082,7 +11076,30 @@ async fn project_settings_pick_the_model_and_turn_the_web_off() {
     );
     assert!(!prompt.contains("answer from the web or what"), "{prompt}");
 
-    let (status, _, _) = patch(json!({ "web_search": true, "strict_grounding": true })).await;
+    let (status, _, _) = patch(json!({ "web_search": true, "default_model": "" })).await;
+    assert_eq!(status, StatusCode::OK);
+    call(
+        &app,
+        "POST",
+        &messages,
+        None,
+        Some(json!({ "content": "А сега?" })),
+    )
+    .await;
+    assert_eq!(
+        factory.models.lock().unwrap().last().map(String::as_str),
+        Some(crate::models::DEFAULT)
+    );
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "web_fetch")
+    );
+
+    let (status, _, _) = patch(json!({ "strict_grounding": true })).await;
     assert_eq!(status, StatusCode::OK);
     call(
         &app,

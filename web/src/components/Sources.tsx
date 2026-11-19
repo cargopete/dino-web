@@ -3,14 +3,15 @@ import { useI18n } from "@/lib/i18n";
 import type { Source } from "@/lib/types";
 import { hostOf, isProjectFile } from "@/lib/url";
 import { IconChevron, IconPage } from "./Icons";
-import { SourceViewerContext } from "./SourceViewer";
+import { SourceViewerContext, preload } from "./SourceViewer";
 
 export function Sources({ sources }: { sources: Source[] }) {
   const { t } = useI18n();
+  const view = useContext(SourceViewerContext);
   if (!sources.length) return null;
   const hosts = [...new Set(sources.filter((s) => !isProjectFile(s.url)).map((s) => hostOf(s.url)))].slice(0, 4);
   return (
-    <details className="group mt-5" aria-label={t.sources}>
+    <details className="group mt-5" aria-label={t.sources} onToggle={(e) => view && e.currentTarget.open && sources.some((s) => preload(s.url))}>
       <summary className="flex w-fit cursor-pointer list-none items-center gap-2 py-1 text-sm text-muted select-none hover:text-ink [&::-webkit-details-marker]:hidden">
         <IconChevron width={14} height={14} className="transition-transform duration-200 group-open:rotate-90" />
         <span>
@@ -102,6 +103,8 @@ function SourceCard({ source, n }: { source: Source; n: number }) {
       target="_blank"
       rel="noopener noreferrer"
       title={source.snippet || source.title}
+      onPointerEnter={() => view && preload(source.url)}
+      onFocus={() => view && preload(source.url)}
       onClick={(e) => {
         if (view && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && view(source)) e.preventDefault();
       }}

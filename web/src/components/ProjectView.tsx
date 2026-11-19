@@ -487,44 +487,48 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
 
         <ProjectSearch project={id} onOpenChat={onOpenChat} />
 
-        <StudyPanel project={id} />
-
-        <section aria-labelledby="project-instructions">
-          <h2 id="project-instructions" className="kicker">
-            {t.projectInstructions}
-          </h2>
-          <p className="mt-1 text-sm text-muted">{t.projectInstructionsLead}</p>
-          <textarea
-            value={value}
-            maxLength={LIMIT}
-            rows={4}
-            aria-labelledby="project-instructions"
-            placeholder={t.projectInstructionsEmpty}
-            readOnly={!editor}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              setNote(null);
-            }}
-            className="mt-3 min-h-28 w-full resize-y rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm leading-relaxed text-ink outline-none placeholder:text-faint focus:border-accent focus-visible:outline-none"
-          />
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <span className={`label mr-auto ${value.length >= LIMIT ? "text-rust" : "text-faint"}`}>{t.instructionsCount(value.length)}</span>
-            {note && (
-              <span role="status" className="label text-faint">
-                {note}
-              </span>
-            )}
-            {editor && (
-              <button type="button" onClick={() => void save()} disabled={saving || draft === null} className={button}>
-                {t.save}
-              </button>
+        <section aria-labelledby="project-chats">
+          <div className="flex items-center justify-between gap-3">
+            <h2 id="project-chats" className="kicker">
+              {t.projectChats}
+            </h2>
+            {chats.length > 1 && (
+              <div role="radiogroup" aria-label={t.sortChats} className="flex rounded-[6px] border border-line-hi p-0.5">
+                {(["recent", "title"] as const).map((o) => (
+                  <button
+                    key={o}
+                    type="button"
+                    role="radio"
+                    aria-checked={order === o}
+                    onClick={() => setOrder(o)}
+                    className={`rounded-[4px] px-2 py-0.5 text-xs transition-colors ${order === o ? "bg-inset text-ink" : "text-muted hover:text-ink"}`}
+                  >
+                    {o === "recent" ? t.sortRecent : t.sortTitle}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
+          {chats.length ? (
+            <ul className="mt-2 -mx-2.5 flex flex-col gap-0.5">
+              {listed.map((c) => (
+                <ChatItem
+                  key={c.id}
+                  chat={c}
+                  active={false}
+                  onSelect={() => onOpenChat(c.id)}
+                  onRename={(title) => onRenameChat(c.id, title)}
+                  onDelete={() => onDeleteChat(c.id)}
+                  projects={projects}
+                  onMove={(project) => onMoveChat(c.id, project)}
+                  onPin={(pinned) => onPinChat(c.id, pinned)}
+                />
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-sm text-faint">{t.projectNoChats}</p>
+          )}
         </section>
-
-        {editor && <ProjectSettings project={project} models={models} onSaved={update} />}
-
-        <Sharing project={project} owner={owner} onChanged={update} onProblem={setProblem} />
 
         <section aria-labelledby="project-files">
           <div className="flex items-center justify-between gap-3">
@@ -828,48 +832,51 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           </div>
         </section>
 
-        <section aria-labelledby="project-chats">
-          <div className="flex items-center justify-between gap-3">
-            <h2 id="project-chats" className="kicker">
-              {t.projectChats}
-            </h2>
-            {chats.length > 1 && (
-              <div role="radiogroup" aria-label={t.sortChats} className="flex rounded-[6px] border border-line-hi p-0.5">
-                {(["recent", "title"] as const).map((o) => (
-                  <button
-                    key={o}
-                    type="button"
-                    role="radio"
-                    aria-checked={order === o}
-                    onClick={() => setOrder(o)}
-                    className={`rounded-[4px] px-2 py-0.5 text-xs transition-colors ${order === o ? "bg-inset text-ink" : "text-muted hover:text-ink"}`}
-                  >
-                    {o === "recent" ? t.sortRecent : t.sortTitle}
-                  </button>
-                ))}
-              </div>
+        <StudyPanel project={id} />
+
+        <section aria-labelledby="project-instructions">
+          <h2 id="project-instructions" className="kicker">
+            {t.projectInstructions}
+          </h2>
+          <p className="mt-1 text-sm text-muted">{t.projectInstructionsLead}</p>
+          <textarea
+            value={value}
+            maxLength={LIMIT}
+            rows={4}
+            aria-labelledby="project-instructions"
+            placeholder={t.projectInstructionsEmpty}
+            readOnly={!editor}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setNote(null);
+            }}
+            className="mt-3 min-h-28 w-full resize-y rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm leading-relaxed text-ink outline-none placeholder:text-faint focus:border-accent focus-visible:outline-none"
+          />
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <span className={`label mr-auto ${value.length >= LIMIT ? "text-rust" : "text-faint"}`}>{t.instructionsCount(value.length)}</span>
+            {note && (
+              <span role="status" className="label text-faint">
+                {note}
+              </span>
+            )}
+            {editor && (
+              <button type="button" onClick={() => void save()} disabled={saving || draft === null} className={button}>
+                {t.save}
+              </button>
             )}
           </div>
-          {chats.length ? (
-            <ul className="mt-2 -mx-2.5 flex flex-col gap-0.5">
-              {listed.map((c) => (
-                <ChatItem
-                  key={c.id}
-                  chat={c}
-                  active={false}
-                  onSelect={() => onOpenChat(c.id)}
-                  onRename={(title) => onRenameChat(c.id, title)}
-                  onDelete={() => onDeleteChat(c.id)}
-                  projects={projects}
-                  onMove={(project) => onMoveChat(c.id, project)}
-                  onPin={(pinned) => onPinChat(c.id, pinned)}
-                />
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-2 text-sm text-faint">{t.projectNoChats}</p>
-          )}
         </section>
+
+        <details className="group">
+          <summary className="kicker flex w-fit cursor-pointer list-none items-center gap-2 select-none hover:text-ink [&::-webkit-details-marker]:hidden">
+            <IconChevron width={14} height={14} className="transition-transform duration-200 group-open:rotate-90" />
+            {t.projectMore}
+          </summary>
+          <div className="mt-5 flex flex-col gap-9">
+            {editor && <ProjectSettings project={project} models={models} onSaved={update} />}
+            <Sharing project={project} owner={owner} onChanged={update} onProblem={setProblem} />
+          </div>
+        </details>
       </div>
       {previewing && <FilePreview project={id} file={previewing} onClose={() => setPreviewing(null)} />}
     </div>
