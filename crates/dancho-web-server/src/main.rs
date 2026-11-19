@@ -56,6 +56,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::chat::Engine;
 use crate::chat::SessionFactory;
+use crate::chat::SystemPrompt;
 use crate::config::Auth;
 use crate::config::Config;
 use crate::tools::Tools;
@@ -83,7 +84,7 @@ impl SessionFactory for Sessions {
     fn create(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         self.open(model, system_prompt, tools, false)
@@ -92,7 +93,7 @@ impl SessionFactory for Sessions {
     fn create_for_call(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         self.open(model, system_prompt, tools, true)
@@ -103,7 +104,7 @@ impl Sessions {
     fn open(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
         quick: bool,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
@@ -115,20 +116,22 @@ impl Sessions {
                 .clone()
                 .ok_or_else(|| ModelError::Configuration("ANTHROPIC_API_KEY is not set".into()))?;
             let mut config = AnthropicConfig::new(key, profile);
-            config.system_prompt = system_prompt;
-            config.tools = tools;
             // The adapter's own default is a chat-sized cap. A project chat
             // asks for the catalogue cap, up to a ceiling, so a long report
             // is less often cut off. Models that publish no cap are left
             // alone; a length stop is continued instead.
             if !quick
-                && config
-                    .system_prompt
+                && system_prompt
+                    .text
                     .contains("This chat is in the person's project")
                 && let Some(tokens) = models::long_output_tokens(model)
             {
                 config.max_output_tokens = tokens;
             }
+            let mut text = system_prompt.text;
+            config.system_prompt = text.split_off(system_prompt.stable);
+            config.system_prefix = text;
+            config.tools = tools;
             // Chat rarely repays more; every level up costs real money here.
             // Light and calls are meant to be quick.
             config.effort = if quick || model == "claude-haiku-5.5" {
@@ -159,7 +162,7 @@ impl Sessions {
             config.api_key = Some(key);
             config
         };
-        config.system_prompt = system_prompt;
+        config.system_prompt = system_prompt.text;
         config.tools = tools;
         Ok(Box::new(QwenSession::new(config)?))
     }

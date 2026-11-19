@@ -403,6 +403,7 @@ const en = {
   projectMixed: (inFiles: number, inChars: number, searched: number, searchedChars: number) =>
     `Read in full in every chat: ${inFiles === 1 ? "1 file" : `${inFiles} files`} (${amount(inChars)} characters). Searched for each question: ${searched === 1 ? "1 file" : `${searched} files`} (${amount(searchedChars)}).`,
   fileInContext: "read in full",
+  filePinned: "pinned",
   fileSearched: "searched",
   fileNotAdded: "Not added",
   projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
@@ -425,6 +426,7 @@ const en = {
     not_supported: "Only documents, spreadsheets, e-books, text, photos and recordings.",
     no_text: "No text to read; it is probably a scan.",
     too_long: "Together the files would be over 10 million characters.",
+    pin_too_long: "Too long to read in full in every chat, with the files already pinned.",
     too_many: "A project holds at most 200 files.",
     unreadable: "The file could not be read.",
     quota: "Not enough space left in the account (4 GB).",
@@ -440,6 +442,9 @@ const en = {
   fileOffLead: "Switched off: kept here, but not read or searched in chats.",
   fileSwitchOff: "Switch off",
   fileSwitchOn: "Switch on",
+  filePin: "Always read in full",
+  fileUnpin: "Unpin",
+  filePinLead: "Pinned: read in full in every chat, ahead of the other files.",
   fileVersions: "Earlier versions",
   fileRestore: "Restore",
   fileReplaceConfirm: (name: string) => `${name} is already in the project. Replace it with the new file?`,
@@ -892,6 +897,7 @@ const bg: Strings = {
   projectMixed: (inFiles: number, inChars: number, searched: number, searchedChars: number) =>
     `Четат се изцяло във всеки чат: ${inFiles === 1 ? "1 файл" : `${inFiles} файла`} (${amount(inChars)} знака). Търси се в тях при всеки въпрос: ${searched === 1 ? "1 файл" : `${searched} файла`} (${amount(searchedChars)}).`,
   fileInContext: "чете се изцяло",
+  filePinned: "закачен",
   fileSearched: "търси се в него",
   fileNotAdded: "Не е добавен",
   projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
@@ -914,6 +920,7 @@ const bg: Strings = {
     not_supported: "Само документи, таблици, е-книги, текст, снимки и записи.",
     no_text: "Няма текст за четене; вероятно е сканиран.",
     too_long: "Заедно файловете биха надхвърлили 10 милиона знака.",
+    pin_too_long: "Твърде дълъг, за да се чете изцяло във всеки чат заедно с вече закачените файлове.",
     too_many: "Проектът побира най-много 200 файла.",
     unreadable: "Файлът не можа да се прочете.",
     quota: "Няма достатъчно място в акаунта (4 GB).",
@@ -929,6 +936,9 @@ const bg: Strings = {
   fileOffLead: "Изключен: пази се тук, но не се чете и не се търси в чатовете.",
   fileSwitchOff: "Изключи",
   fileSwitchOn: "Включи",
+  filePin: "Винаги чети изцяло",
+  fileUnpin: "Откачи",
+  filePinLead: "Закачен: чете се изцяло във всеки чат, преди другите файлове.",
   fileVersions: "Предишни версии",
   fileRestore: "Върни",
   fileReplaceConfirm: (name: string) => `${name} вече е в проекта. Да го заменя ли с новия файл?`,

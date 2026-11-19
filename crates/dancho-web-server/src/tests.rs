@@ -31,6 +31,7 @@ use tower::ServiceExt;
 use crate::api;
 use crate::chat::Engine;
 use crate::chat::SessionFactory;
+use crate::chat::SystemPrompt;
 use crate::db;
 use crate::tools::Tools;
 use crate::tools::search::Serper;
@@ -83,6 +84,8 @@ struct Factory {
     restored: Arc<Mutex<Option<SessionState>>>,
     tools_offered: Mutex<Vec<String>>,
     prompt: Mutex<String>,
+    /// How much of the prompt was marked to be cached on its own.
+    stable: Mutex<usize>,
     models: Mutex<Vec<String>>,
     for_calls: AtomicUsize,
 }
@@ -91,7 +94,7 @@ impl SessionFactory for Factory {
     fn create_for_call(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         self.for_calls.fetch_add(1, Ordering::SeqCst);
@@ -101,10 +104,11 @@ impl SessionFactory for Factory {
     fn create(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
-        *self.prompt.lock().unwrap() = system_prompt;
+        *self.stable.lock().unwrap() = system_prompt.stable;
+        *self.prompt.lock().unwrap() = system_prompt.text;
         *self.tools_offered.lock().unwrap() = tools.into_iter().map(|t| t.name).collect();
         let turns: VecDeque<_> = self.scripts.lock().unwrap().pop_front().unwrap().into();
         // An empty script stands for a provider that refuses the account.
@@ -231,6 +235,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -354,6 +359,7 @@ async fn bad_requests_are_refused_before_the_model_runs() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -432,6 +438,7 @@ async fn bulgarian_reaches_the_prompt_the_search_and_the_summaries() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -569,6 +576,7 @@ async fn accounts_sessions_limits_and_isolation() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -837,6 +845,7 @@ async fn a_sign_up_code_gates_new_accounts() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -934,6 +943,7 @@ async fn traces_feedback_admin_and_deleting_an_account() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1168,6 +1178,7 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1508,6 +1519,7 @@ async fn models_photos_and_old_drawings() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1676,6 +1688,7 @@ async fn a_reply_finishes_and_is_saved_after_the_browser_leaves() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1838,6 +1851,7 @@ async fn sonnet_answers_when_qwen_cannot() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1934,6 +1948,7 @@ async fn sonnet_answers_when_kimi_cannot() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -1974,7 +1989,7 @@ impl SessionFactory for Deaf {
     fn create(
         &self,
         model: &str,
-        system_prompt: String,
+        system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -2012,6 +2027,7 @@ async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2075,6 +2091,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2180,6 +2197,7 @@ async fn documents_and_slides() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2520,6 +2538,7 @@ async fn documents_read_back_in_their_own_chat() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2641,6 +2660,7 @@ async fn documents_in() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2752,6 +2772,7 @@ async fn memory_is_kept_edited_and_read() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -2846,6 +2867,7 @@ fn scripted(scripts: Vec<Script>) -> Arc<Factory> {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     })
@@ -3473,6 +3495,7 @@ async fn health_names_the_release_and_commit() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -3491,7 +3514,7 @@ impl SessionFactory for Hanging {
     fn create(
         &self,
         model: &str,
-        _: String,
+        _: SystemPrompt,
         _: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         Ok(Box::new(HangingSession(
@@ -3728,7 +3751,7 @@ fn qwen_without_its_key_is_a_configuration_error() {
         moonshot_key: Some("m".into()),
     };
     let error = sessions
-        .create(crate::models::DEFAULT, String::new(), Vec::new())
+        .create(crate::models::DEFAULT, "".into(), Vec::new())
         .err()
         .unwrap();
     assert!(
@@ -3737,7 +3760,7 @@ fn qwen_without_its_key_is_a_configuration_error() {
     );
     assert!(
         sessions
-            .create(crate::models::KIMI, String::new(), Vec::new())
+            .create(crate::models::KIMI, "".into(), Vec::new())
             .is_ok()
     );
 }
@@ -3921,6 +3944,7 @@ async fn projects_share_instructions_and_files() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -4055,6 +4079,23 @@ async fn projects_share_instructions_and_files() {
         prompt.contains("name=\"Договор.pdf\">\nДоговор за наем. Наем: 500 лв.\n</file id=\""),
         "{prompt}"
     );
+    // The files and instructions come first, cached apart from the date and
+    // memory after them.
+    let stable = *factory.stable.lock().unwrap();
+    let (head, rest) = prompt.split_at(stable);
+    assert!(
+        head.starts_with("This chat is in the person's project"),
+        "{head}"
+    );
+    assert!(
+        head.contains("<instructions>") && head.contains("</file id=\""),
+        "{head}"
+    );
+    assert!(!head.contains("Today's date"), "{head}");
+    assert!(
+        rest.contains("Today's date") && rest.contains("What you remember"),
+        "{rest}"
+    );
     assert!(
         !factory
             .tools_offered
@@ -4086,6 +4127,28 @@ async fn projects_share_instructions_and_files() {
     assert_eq!(listed["files"][0]["in_context"], true, "{listed}");
     assert_eq!(listed["in_context"]["files"], 2, "{listed}");
     assert_eq!(listed["searched"]["files"], 1, "{listed}");
+
+    // A pin is read in full, so the book is too long to pin; the contract is not.
+    for (file, pinned) in [
+        (big["id"].as_str().unwrap(), false),
+        (listed["files"][0]["id"].as_str().unwrap(), true),
+    ] {
+        let (status, _, body) = call(
+            &app,
+            "PATCH",
+            &format!("{files_uri}/{file}"),
+            None,
+            Some(json!({ "pinned": true })),
+        )
+        .await;
+        if pinned {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(json(&body)["pinned"], true, "{body}");
+            assert_eq!(json(&body)["in_context"], true, "{body}");
+        } else {
+            assert_eq!(json(&body)["code"], "pin_too_long", "{body}");
+        }
+    }
 
     let (_, _, body) = call(
         &app,
@@ -4244,6 +4307,7 @@ async fn a_project_citation_opens_the_printed_page() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -4668,6 +4732,7 @@ async fn a_photo_of_a_handout_is_a_project_file() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -4754,6 +4819,7 @@ async fn a_project_file_is_read_by_section_and_outline() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -5607,6 +5673,7 @@ async fn the_family_note_is_kept_by_an_admin_and_given_to_every_chat() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
@@ -6333,6 +6400,7 @@ async fn a_long_document_grows_a_part_at_a_time() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
     });
