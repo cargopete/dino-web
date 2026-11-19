@@ -1081,7 +1081,10 @@ impl Engine {
         let search = project
             .as_ref()
             .is_some_and(crate::projects::Context::searchable);
-        let tools = self.definitions(search);
+        let mut tools = self.definitions(search);
+        if project.as_ref().is_some_and(|p| p.shared) {
+            tools.retain(|tool| tool.name != UPDATE_MEMORY);
+        }
         let mut session = match self.sessions.create(&job.model, prompt, tools) {
             Ok(session) => session,
             Err(error) => {
@@ -1295,7 +1298,10 @@ impl Engine {
         let search = project
             .as_ref()
             .is_some_and(crate::projects::Context::searchable);
-        let tools = self.definitions(search);
+        let mut tools = self.definitions(search);
+        if project.as_ref().is_some_and(|p| p.shared) {
+            tools.retain(|tool| tool.name != UPDATE_MEMORY);
+        }
         let made = if ask.call {
             self.sessions.create_for_call(model, prompt, tools)
         } else {
@@ -3482,6 +3488,7 @@ fn system_prompt(
 ) -> String {
     let today = time::OffsetDateTime::now_utc().date();
     let mut remembering = match memory.map(str::trim) {
+        _ if project.is_some_and(|p| p.shared) => SHARED_RULE.to_owned(),
         None => GHOST_RULE.to_owned(),
         Some(memory) => {
             let known = if memory.is_empty() {
@@ -3911,6 +3918,10 @@ const SENSITIVE_RULE: &str = "Private details in this chat, such as email addres
      back into your reply. Use a stand-in exactly as written wherever you mean that detail, never \
      guess what it stands for, and never search the web for one.";
 
+const SHARED_RULE: &str = "This chat is in a project shared with other accounts, so you are not \
+     given the note you keep about this person and cannot change it here. If asked to remember \
+     something, say that it can be kept from a chat outside the project.";
+
 const GHOST_RULE: &str = "This is a ghost chat: it is not saved to the person's history, the \
      operator cannot see it, and it is deleted when they leave. You know nothing about them from \
      earlier chats and remember nothing from this one. If asked to remember something, say that \
@@ -4055,6 +4066,7 @@ pub(crate) mod tests {
             pending: Vec::new(),
             gaps: Vec::new(),
             notes: Vec::new(),
+            shared: false,
         };
         assert!(project_rule(&empty).contains("no files yet"));
     }

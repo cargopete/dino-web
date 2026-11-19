@@ -10,6 +10,7 @@ use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
+use axum::routing::patch;
 use axum::routing::post;
 use axum::routing::put;
 use serde::Deserialize;
@@ -60,6 +61,34 @@ pub fn routes() -> Router<Engine> {
             post(restore_file),
         )
         .route("/api/projects/{id}/files/{file}/retry", post(retry_file))
+        .route("/api/projects/{id}/members", post(add_member))
+        .route(
+            "/api/projects/{id}/members/{member}",
+            patch(change_member).delete(remove_member),
+        )
+}
+
+/// What a person may do in a project. The order is the order of rank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Reads the files and instructions and starts their own chats.
+    Viewer,
+    /// Also changes the instructions and the files.
+    Editor,
+    /// Also renames, deletes and shares the project.
+    Owner,
+}
+
+impl Role {
+    fn parse(role: &str) -> Option<Self> {
+        match role {
+            "owner" => Some(Self::Owner),
+            "editor" => Some(Self::Editor),
+            "viewer" => Some(Self::Viewer),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Serialize, FromRow)]
@@ -67,6 +96,9 @@ struct Summary {
     id: String,
     name: String,
     updated_at: String,
+    role: String,
+    /// The owner's name, on a project shared with this person.
+    owner: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -79,6 +111,16 @@ struct Project {
     mode: &'static str,
     limits: Limits,
     used: Used,
+    role: Role,
+    owner: Member,
+    members: Vec<Member>,
+}
+
+#[derive(Serialize, FromRow)]
+struct Member {
+    id: String,
+    name: String,
+    role: String,
 }
 
 #[derive(Serialize)]
@@ -150,14 +192,56 @@ fn clean_name(name: &str) -> ApiResult<String> {
     Ok(name)
 }
 
-/// Whether the project is this person's. Every route goes through it.
-pub async fn owns(pool: &SqlitePool, user: &str, project: &str) -> anyhow::Result<bool> {
-    let found: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ? AND user_id = ?")
-            .bind(project)
-            .bind(user)
-            .fetch_optional(pool)
-            .await?;
+/// This person's role in the project, `None` if they have none or there is
+/// no such project. Every project route goes through it.
+pub async fn role(pool: &SqlitePool, user: &str, project: &str) -> anyhow::Result<Option<Role>> {
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT CASE WHEN p.user_id = ? THEN 'owner' ELSE m.role END FROM projects p \
+         LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ? \
+         WHERE p.id = ? AND (p.user_id = ? OR m.user_id IS NOT NULL)",
+    )
+    .bind(user)
+    .bind(user)
+    .bind(project)
+    .bind(user)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.as_deref().and_then(Role::parse))
+}
+
+/// The person's role if it is at least `needed`. A project they cannot see
+/// at all is not found, so its id says nothing.
+async fn allowed(engine: &Engine, user: &str, project: &str, needed: Role) -> ApiResult<Role> {
+    match role(&engine.pool, user, project).await? {
+        None => Err(not_found()),
+        Some(role) if role < needed => Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            match needed {
+                Role::Owner => "only the project's owner can do that",
+                _ => "this project is shared with you to read only",
+            },
+        )),
+        Some(role) => Ok(role),
+    }
+}
+
+/// Whether this person may download a file through a project they are in.
+pub async fn shares_file(pool: &SqlitePool, user: &str, file: &str) -> anyhow::Result<bool> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM projects p \
+         LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ? \
+         WHERE (p.user_id = ? OR m.user_id IS NOT NULL) AND ( \
+           EXISTS (SELECT 1 FROM project_files pf WHERE pf.project_id = p.id AND pf.file_id = ?) \
+           OR EXISTS (SELECT 1 FROM project_file_versions v WHERE v.project_id = p.id AND v.file_id = ?)) \
+         LIMIT 1",
+    )
+    .bind(user)
+    .bind(user)
+    .bind(file)
+    .bind(file)
+    .fetch_optional(pool)
+    .await?;
     Ok(found.is_some())
 }
 
@@ -166,8 +250,16 @@ async fn list(
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Vec<Summary>>> {
     let projects = sqlx::query_as(
-        "SELECT id, name, updated_at FROM projects WHERE user_id = ? ORDER BY updated_at DESC",
+        "SELECT p.id, p.name, p.updated_at, \
+         CASE WHEN p.user_id = ? THEN 'owner' ELSE m.role END AS role, \
+         CASE WHEN p.user_id = ? THEN NULL ELSE coalesce(u.username, u.name) END AS owner \
+         FROM projects p JOIN users u ON u.id = p.user_id \
+         LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = ? \
+         WHERE p.user_id = ? OR m.user_id IS NOT NULL ORDER BY p.updated_at DESC",
     )
+    .bind(&user)
+    .bind(&user)
+    .bind(&user)
     .bind(&user)
     .fetch_all(&engine.pool)
     .await
@@ -199,16 +291,26 @@ async fn create(
 }
 
 async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Project>> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT name, instructions, updated_at FROM projects WHERE id = ? AND user_id = ?",
-    )
-    .bind(id)
-    .bind(user)
-    .fetch_optional(&engine.pool)
-    .await?;
-    let Some((name, instructions, updated_at)) = row else {
+    let Some(role) = role(&engine.pool, user, id).await? else {
         return Ok(None);
     };
+    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT p.name, p.instructions, p.updated_at, p.user_id, coalesce(u.username, u.name) \
+         FROM projects p JOIN users u ON u.id = p.user_id WHERE p.id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&engine.pool)
+    .await?;
+    let Some((name, instructions, updated_at, owner_id, owner_name)) = row else {
+        return Ok(None);
+    };
+    let members: Vec<Member> = sqlx::query_as(
+        "SELECT u.id, coalesce(u.username, u.name) AS name, m.role FROM project_members m \
+         JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.added_at",
+    )
+    .bind(id)
+    .fetch_all(&engine.pool)
+    .await?;
     let rows: Vec<FileRow> = sqlx::query_as(&format!(
         "SELECT {FILE_COLUMNS} FROM project_files pf JOIN files f ON f.id = pf.file_id \
          WHERE pf.project_id = ? ORDER BY pf.added_at, pf.name"
@@ -260,6 +362,13 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
         },
         limits: limits(),
         used: usage,
+        role,
+        owner: Member {
+            id: owner_id,
+            name: owner_name,
+            role: "owner".into(),
+        },
+        members,
     }))
 }
 
@@ -338,14 +447,19 @@ async fn update(
             "instructions are at most {MAX_INSTRUCTIONS_CHARS} characters"
         )));
     }
+    let needed = if name.is_some() {
+        Role::Owner
+    } else {
+        Role::Editor
+    };
+    allowed(&engine, &user, &id, needed).await?;
     let done = sqlx::query(
         "UPDATE projects SET name = coalesce(?, name), instructions = coalesce(?, instructions), \
-         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND user_id = ?",
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
     )
     .bind(name)
     .bind(instructions)
     .bind(&id)
-    .bind(&user)
     .execute(&engine.pool)
     .await
     .map_err(anyhow::Error::from)?;
@@ -362,17 +476,159 @@ async fn remove(
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
+    allowed(&engine, &user, &id, Role::Owner).await?;
     let held = held_files(&engine.pool, &id, None).await?;
+    let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
+    // Members' chats are theirs; they leave the project rather than go with it.
+    sqlx::query("UPDATE chats SET project_id = NULL WHERE project_id = ? AND user_id != ?")
+        .bind(&id)
+        .bind(&user)
+        .execute(&mut *tx)
+        .await
+        .map_err(anyhow::Error::from)?;
     let done = sqlx::query("DELETE FROM projects WHERE id = ? AND user_id = ?")
         .bind(&id)
         .bind(&user)
-        .execute(&engine.pool)
+        .execute(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?;
+    tx.commit().await.map_err(anyhow::Error::from)?;
     if done.rows_affected() == 0 {
         return Err(not_found());
     }
     collect(&engine, &held).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct NewMember {
+    username: String,
+    role: Role,
+}
+
+fn member_role(role: Role) -> ApiResult<&'static str> {
+    match role {
+        Role::Editor => Ok("editor"),
+        Role::Viewer => Ok("viewer"),
+        Role::Owner => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "a member is an editor or a viewer",
+        )),
+    }
+}
+
+/// Shares the project with another account, by its username.
+async fn add_member(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<NewMember>,
+) -> ApiResult<(StatusCode, Json<Project>)> {
+    allowed(&engine, &user, &id, Role::Owner).await?;
+    let role = member_role(body.role)?;
+    let username = body.username.trim().trim_start_matches('@').to_lowercase();
+    let found: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(&username)
+        .fetch_optional(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let Some(member) = found else {
+        return Err(ApiError::coded(
+            StatusCode::NOT_FOUND,
+            "no_such_user",
+            "there is no account with that username",
+        ));
+    };
+    if member == user {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "is_owner",
+            "the project is already yours",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, ?) \
+         ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role",
+    )
+    .bind(&id)
+    .bind(&member)
+    .bind(role)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(load(&engine, &user, &id).await?.ok_or_else(not_found)?),
+    ))
+}
+
+#[derive(Deserialize)]
+struct MemberChange {
+    role: Role,
+}
+
+async fn change_member(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, member)): Path<(String, String)>,
+    Json(body): Json<MemberChange>,
+) -> ApiResult<Json<Project>> {
+    allowed(&engine, &user, &id, Role::Owner).await?;
+    let role = member_role(body.role)?;
+    let done =
+        sqlx::query("UPDATE project_members SET role = ? WHERE project_id = ? AND user_id = ?")
+            .bind(role)
+            .bind(&id)
+            .bind(&member)
+            .execute(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    if done.rows_affected() == 0 {
+        return Err(no_member());
+    }
+    Ok(Json(
+        load(&engine, &user, &id).await?.ok_or_else(not_found)?,
+    ))
+}
+
+fn no_member() -> ApiError {
+    ApiError::coded(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "no such member of the project",
+    )
+}
+
+/// The owner removes a member, or a member leaves. Their chats in the project
+/// stay theirs, outside it, so they no longer read its files.
+async fn remove_member(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, member)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let needed = if member == user {
+        Role::Viewer
+    } else {
+        Role::Owner
+    };
+    allowed(&engine, &user, &id, needed).await?;
+    let mut tx = engine.pool.begin().await.map_err(anyhow::Error::from)?;
+    let done = sqlx::query("DELETE FROM project_members WHERE project_id = ? AND user_id = ?")
+        .bind(&id)
+        .bind(&member)
+        .execute(&mut *tx)
+        .await
+        .map_err(anyhow::Error::from)?;
+    if done.rows_affected() == 0 {
+        return Err(no_member());
+    }
+    sqlx::query("UPDATE chats SET project_id = NULL WHERE project_id = ? AND user_id = ?")
+        .bind(&id)
+        .bind(&member)
+        .execute(&mut *tx)
+        .await
+        .map_err(anyhow::Error::from)?;
+    tx.commit().await.map_err(anyhow::Error::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -542,9 +798,7 @@ async fn add_file(
     Path(id): Path<String>,
     Json(body): Json<NewFile>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let (name, sha256) = readable_upload(&engine, &user, &body.file).await?;
     let queued = immediate(&engine, async |conn| {
         // The same upload added twice is one file.
@@ -703,9 +957,7 @@ async fn replace_file(
     Path((id, file)): Path<(String, String)>,
     Json(body): Json<NewFile>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let (_, sha256) = readable_upload(&engine, &user, &body.file).await?;
     let (dropped, replaced) = immediate(&engine, async |conn| {
         let taken: Option<i64> =
@@ -745,9 +997,7 @@ async fn restore_file(
     Path((id, file)): Path<(String, String)>,
     Json(body): Json<Restore>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let (dropped, restored) = immediate(&engine, async |conn| {
         let known: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM project_file_versions WHERE project_id = ? AND current = ? AND file_id = ?",
@@ -790,9 +1040,7 @@ async fn change_file(
     Path((id, file)): Path<(String, String)>,
     Json(body): Json<FileChange>,
 ) -> ApiResult<Json<ProjectFile>> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let name = body.name.as_deref().map(clean_file_name).transpose()?;
     let description = body
         .description
@@ -864,9 +1112,7 @@ async fn preview(
     Path((id, file)): Path<(String, String)>,
     Query(at): Query<At>,
 ) -> ApiResult<Json<Preview>> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Viewer).await?;
     let row: Option<(String, String, String)> = sqlx::query_as(
         "SELECT name, text, status FROM project_files WHERE project_id = ? AND file_id = ?",
     )
@@ -916,9 +1162,7 @@ async fn save_answer(
     Path(id): Path<String>,
     Json(body): Json<Answer>,
 ) -> ApiResult<(StatusCode, Json<Vec<ProjectFile>>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let Some(files) = &engine.files else {
         return Err(unavailable());
     };
@@ -1017,9 +1261,7 @@ async fn retry_file(
     CurrentUser(user): CurrentUser,
     Path((id, file)): Path<(String, String)>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let done = sqlx::query(
         "UPDATE project_files SET status = 'queued', progress = 0, read_pages = 0, pages = NULL, \
          empty_pages = 0, ocr_pages = 0, text = '', error = NULL, error_code = NULL \
@@ -1106,9 +1348,7 @@ async fn remove_file(
     CurrentUser(user): CurrentUser,
     Path((id, file)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    if !owns(&engine.pool, &user, &id).await? {
-        return Err(not_found());
-    }
+    allowed(&engine, &user, &id, Role::Editor).await?;
     let held = held_files(&engine.pool, &id, Some(&file)).await?;
     let done = sqlx::query("DELETE FROM project_files WHERE project_id = ? AND file_id = ?")
         .bind(&id)
@@ -1139,6 +1379,8 @@ pub struct Context {
     pub gaps: Vec<String>,
     /// What the person said about a file, as `(name, description)`.
     pub notes: Vec<(String, String)>,
+    /// Other accounts are in the project, so nothing personal goes into its chats.
+    pub shared: bool,
 }
 
 impl Context {
@@ -1182,6 +1424,11 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
     .bind(project)
     .fetch_all(pool)
     .await?;
+    let shared: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = ?)")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
     let notes: Vec<(String, String)> = sqlx::query_as(
         "SELECT name, description FROM project_files \
          WHERE project_id = ? AND status = 'ready' AND enabled = 1 AND description != '' \
@@ -1212,6 +1459,7 @@ pub async fn context(pool: &SqlitePool, project: &str) -> anyhow::Result<Option<
         pending,
         gaps,
         notes,
+        shared,
     }))
 }
 
