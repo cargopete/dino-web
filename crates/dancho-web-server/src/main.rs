@@ -284,6 +284,7 @@ fn assemble(
         .with_auth(config.auth.clone(), config.daily_limit)
         .with_admins(config.admins.clone())
         .with_model(config.model.clone())
+        .with_research_cap(config.research_cap)
         .with_offer(offer)
         .with_files(files)
         .with_ghosts(ghosts, Some(ghost_files))

@@ -3238,6 +3238,29 @@ async fn research_stops_looking_near_its_cost_cap() {
 }
 
 #[tokio::test]
+async fn the_research_cap_is_whatever_the_deployment_sets() {
+    let factory = scripted(vec![vec![saying("# Weather\n\nA long report.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory)
+            .with_model("kimi-k3.1-pro".into())
+            .with_research_cap(50.0),
+    );
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Start the research", "research": true,
+                     "plan": ["How warm is Sofia?"] })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["cost"]["cap"], 50.0, "{done}");
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn a_research_plan_is_approved_then_searched_far_more_within_its_cap() {
     let hits = Arc::new(AtomicUsize::new(0));

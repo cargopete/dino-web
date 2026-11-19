@@ -180,6 +180,8 @@ pub struct Engine {
     /// Usernames allowed into `/api/admin`.
     pub admins: Arc<Vec<String>>,
     pub default_model: String,
+    /// What a research reply may spend, in USD at list price.
+    pub research_cap: f64,
     pub offer: crate::models::Offer,
     pub files: Option<Arc<Store>>,
     pub docgen: Option<Arc<crate::docs::DocGen>>,
@@ -745,6 +747,7 @@ impl Engine {
             limiter: Arc::default(),
             admins: Arc::default(),
             default_model: crate::models::DEFAULT.into(),
+            research_cap: RESEARCH_CAP_USD,
             offer: crate::models::Offer {
                 qwen: true,
                 ..Default::default()
@@ -806,6 +809,11 @@ impl Engine {
     #[must_use]
     pub fn with_model(mut self, model: String) -> Self {
         self.default_model = model;
+        self
+    }
+
+    pub fn with_research_cap(mut self, usd: f64) -> Self {
+        self.research_cap = usd;
         self
     }
 
@@ -1706,7 +1714,7 @@ impl Engine {
                 Some(plan) => {
                     prompt.push_str(&research_rule(plan));
                     draft.research.plan = Some(plan.clone());
-                    draft.research.cap = Some(RESEARCH_CAP_USD);
+                    draft.research.cap = Some(self.research_cap);
                 }
             }
         }
@@ -5232,8 +5240,8 @@ fn research_plan(call: &ToolCall) -> Result<(String, String), String> {
     ))
 }
 
-/// What a research reply may spend, in USD at list price.
-const RESEARCH_CAP_USD: f64 = 3.0;
+/// What a research reply may spend unless `DANCHO_WEB_RESEARCH_USD` says otherwise.
+pub const RESEARCH_CAP_USD: f64 = 3.0;
 /// Of the cap, what looking things up may take; the rest is for writing.
 const GATHER_SHARE: f64 = 0.8;
 
