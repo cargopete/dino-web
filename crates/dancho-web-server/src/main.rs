@@ -34,6 +34,7 @@ mod search;
 mod sources;
 mod steps;
 mod study;
+mod summary;
 mod tools;
 mod trace;
 mod unzip;
@@ -274,6 +275,9 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Files read before a deploy are summarised one this far apart.
+const SUMMARY_BACKFILL_GAP: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn assemble(
     config: &Config,
     pool: sqlx::SqlitePool,
@@ -291,6 +295,7 @@ fn assemble(
         .with_research_cap(config.research_cap)
         .with_offer(offer)
         .with_files(files)
+        .with_summaries(SUMMARY_BACKFILL_GAP)
         .with_ghosts(ghosts, Some(ghost_files))
         .with_embeddings(
             retrieve::Embeddings::from_config(

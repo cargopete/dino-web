@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { DOCUMENT_ACCEPT, isPhoto, isRecording, kindOf, MAX_PROJECT_FILE_BYTES, PHOTO_TYPES, RECORDING_ACCEPT } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
-import { type Dropped, dropped, isZip, nameFor, picked } from "@/lib/dropped";
+import { type Dropped, dropped, isZip, nameFor, picked, suggestedName } from "@/lib/dropped";
 import { uploadProjectFile } from "@/lib/upload";
 import type { ChatSummary, GoogleStatus, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
 import { pickDriveFiles } from "@/lib/drive";
@@ -101,6 +101,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const [order, setOrder] = useState<"recent" | "title">("recent");
   const picker = useRef<HTMLInputElement>(null);
   const folderPicker = useRef<HTMLInputElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
   const replacer = useRef<HTMLInputElement>(null);
   const replacing = useRef<string | null>(null);
   const seq = useRef(0);
@@ -182,6 +183,10 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   // after the request has returned, so the page can be closed. A .zip is
   // unpacked by the server, and a folder's files keep their folder as a tag.
   const add = async (items: Dropped[]) => {
+    // A new subject takes the name of the folder dropped into it, unless one was typed.
+    const suggested = suggestedName(items);
+    const untyped = !editingName || nameField.current?.value.trim() === project.name;
+    if (owner && suggested && !project.files.length && project.name === t.newProject && untyped) void rename(suggested);
     const queue = [...items];
     const taken = new Set(project.files.map((f) => f.name.toLowerCase()));
     const track = (change: (b: Batch) => Batch) => setBatch((b) => (b ? change(b) : b));
@@ -428,6 +433,346 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   const button =
     "rounded-[6px] border border-line-hi px-3 py-1.5 text-sm text-ink transition hover:border-accent hover:text-accent disabled:border-line disabled:text-faint disabled:hover:border-line";
   const icon = "grid size-8 shrink-0 place-items-center rounded-[6px] text-muted hover:bg-inset";
+  // Nothing to talk about yet, so adding the subject's material comes first.
+  const filesFirst = chats.length === 0;
+  const filesSection = (
+    <section aria-labelledby="project-files">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="project-files" className="kicker">
+          {t.projectFiles}
+        </h2>
+        {editor && (
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setPasting((p) => (p ? null : { title: "", text: "" }))} className={button}>
+            {t.pasteText}
+          </button>
+          <button type="button" onClick={() => folderPicker.current?.click()} className={button}>
+            {t.addFolder}
+          </button>
+          <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
+            <IconPlus width={14} height={14} />
+            {t.addFiles}
+          </button>
+        </div>
+        )}
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          accept={ACCEPT}
+          hidden
+          onChange={(e) => {
+            const files = picked(e.target.files ?? []);
+            e.target.value = "";
+            void add(files);
+          }}
+        />
+        <input
+          ref={folderPicker}
+          type="file"
+          hidden
+          {...{ webkitdirectory: "" }}
+          onChange={(e) => {
+            const files = picked(e.target.files ?? []).filter((d) => !d.file.name.startsWith("."));
+            e.target.value = "";
+            void add(files);
+          }}
+        />
+        <input
+          ref={replacer}
+          type="file"
+          accept={ACCEPT}
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            const target = replacing.current;
+            replacing.current = null;
+            if (file && target) void replace(target, file);
+          }}
+        />
+      </div>
+      {pasting && (
+        <div className="mt-3 flex flex-col gap-2">
+          <input
+            value={pasting.title}
+            maxLength={80}
+            placeholder={t.noteTitle}
+            aria-label={t.noteTitle}
+            onChange={(e) => setPasting({ ...pasting, title: e.target.value })}
+            className="w-full rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+          />
+          <textarea
+            value={pasting.text}
+            rows={6}
+            placeholder={t.noteText}
+            aria-label={t.noteText}
+            onChange={(e) => setPasting({ ...pasting, text: e.target.value })}
+            className="min-h-32 w-full resize-y rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm leading-relaxed text-ink outline-none placeholder:text-faint focus:border-accent"
+          />
+          <button type="button" disabled={!pasting.text.trim()} onClick={() => void addNote()} className={`${button} self-end`}>
+            {pasting.file ? t.saveNote : t.addNote}
+          </button>
+        </div>
+      )}
+      <p className="mt-1 text-sm text-muted">
+        {t.projectFilesLead} {t.projectUsage(project.used.files, project.limits.files, project.used.chars, project.limits.chars)}
+        {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole"
+              ? t.projectWhole
+              : project.mode === "search"
+                ? t.projectSearch
+                : t.projectMixed(project.in_context.files, project.in_context.chars, project.searched.files, project.searched.chars)}</>}
+        {project.files.some((f) => inflight(f.status)) && <> {t.projectWhileReading}</>}
+      </p>
+      {editor && (
+        <form
+          className="mt-3 flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void addLink();
+          }}
+        >
+          <input
+            type="url"
+            value={link}
+            onChange={(e) => setLink(e.target.value)}
+            placeholder={t.linkPlaceholder}
+            aria-label={t.addLink}
+            className="min-w-0 flex-1 rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+          />
+          <button type="submit" disabled={linking || !link.trim()} className={button}>
+            {linking ? t.linkAdding : t.addLink}
+          </button>
+          {google?.available && (
+            <button type="button" disabled={linking} onClick={() => void addFromDrive()} className={button}>
+              {google.connected ? t.addFromDrive : t.connectDrive}
+            </button>
+          )}
+          {google?.connected && (
+            <button type="button" onClick={() => void disconnectGoogle()} className="label text-muted underline decoration-line-hi underline-offset-4 hover:text-rust">
+              {t.googleDisconnect}
+            </button>
+          )}
+        </form>
+      )}
+      {project.folders.length > 0 && (
+        <Folders project={project} editor={editor} onChanged={update} onProblem={(e) => setProblem(reason(e))} />
+      )}
+      {many && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder={t.filterFiles}
+            aria-label={t.filterFiles}
+            className="min-w-0 flex-1 rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+          />
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value as Sort)}
+            aria-label={t.sortFiles}
+            className="rounded-[6px] border border-line-hi bg-bg px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
+          >
+            <option value="added">{t.sortAdded}</option>
+            <option value="name">{t.sortName}</option>
+            <option value="size">{t.sortSize}</option>
+          </select>
+          {selected.size > 0 && (
+            <button type="button" onClick={() => void removeSelected()} className={`${button} hover:border-rust hover:text-rust`}>
+              {t.removeSelected(selected.size)}
+            </button>
+          )}
+        </div>
+      )}
+      {project.overview && (
+        <p className="mt-3 text-sm leading-relaxed text-muted">
+          <span className="label mr-2 text-faint">{t.projectOverview}</span>
+          {project.overview}
+        </p>
+      )}
+      {batch && (batch.added.length + batch.lost > 1 || batch.skipped.length > 0) && <BatchLine batch={batch} files={project.files} editor={editor} onRetry={retry} onDismiss={() => setBatch(null)} />}
+      <div className={`mt-3 rounded-[8px] ${over ? "bg-inset ring-1 ring-accent" : ""}`}>
+        {over && <p className="px-3 pt-2 text-sm text-accent">{t.dropFiles}</p>}
+        {project.files.length === 0 && pending.length === 0 ? (
+          editor ? (
+            <div className={`flex flex-col items-center gap-3 rounded-[10px] border border-dashed px-4 py-8 text-center ${over ? "border-accent" : "border-line-hi"}`}>
+              <p className="max-w-md text-sm text-muted">{t.startSubject}</p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button type="button" onClick={() => folderPicker.current?.click()} className={button}>
+                  {t.addFolder}
+                </button>
+                <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
+                  <IconPlus width={14} height={14} />
+                  {t.addFiles}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="px-1 text-sm text-faint">{t.projectNoFiles}</p>
+          )
+        ) : (
+          <ul className="flex flex-col gap-1.5">
+            {shownFiles.map((f) => {
+              const summary = fileSummary(f, t);
+              const failed = f.status === "failed";
+              const live = inflight(f.status);
+              const label = failed
+                ? `${t.fileNotAdded}: ${f.error_code && t.projectFileErrors[f.error_code] ? t.projectFileErrors[f.error_code] : f.error || t.projectFileErrors.unreadable}`
+                : f.status === "queued"
+                  ? t.fileQueued
+                  : f.status === "indexing"
+                    ? t.fileIndexing
+                    : f.status === "reading"
+                      ? t.fileReading(f.read_pages, f.pages)
+                      : summary;
+              return (
+                <li key={f.id} className={`rounded-[8px] border border-line bg-elev px-3 py-1.5 text-sm ${f.enabled ? "" : "opacity-70"}`}>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {many && editor ? (
+                      <input
+                        type="checkbox"
+                        checked={selected.has(f.id)}
+                        onChange={() => toggle(f.id)}
+                        aria-label={t.selectFile(f.name)}
+                        className="size-4 shrink-0 accent-accent"
+                      />
+                    ) : (
+                      <IconPage width={15} height={15} className="shrink-0 text-faint" />
+                    )}
+                    {f.status === "ready" ? (
+                      <a href={f.url} className="min-w-0 flex-1 truncate text-ink hover:text-accent">
+                        {f.name}
+                      </a>
+                    ) : (
+                      <span className="min-w-0 flex-1 truncate text-ink">{f.name}</span>
+                    )}
+                    {f.tag && (
+                      <span className="max-w-[40%] shrink-0 truncate rounded-full border border-line px-2 text-xs text-muted" title={f.tag}>
+                        {f.tag}
+                      </span>
+                    )}
+                    {!f.enabled && <span className="label shrink-0 text-faint">{t.fileOff}</span>}
+                    {live && (
+                      <span className="label shrink-0 normal-case tracking-normal text-muted" role="status">
+                        {label}
+                      </span>
+                    )}
+                    {failed && editor && (
+                      <button type="button" onClick={() => void retry(f.id)} className="label shrink-0 text-accent hover:underline">
+                        {t.fileRetry}
+                      </button>
+                    )}
+                    {f.status === "ready" && (
+                      <a
+                        href={`${f.url}${f.url.includes("?") ? "&" : "?"}download=1`}
+                        aria-label={`${t.download}: ${f.name}`}
+                        title={t.download}
+                        className={`${icon} size-7 hover:text-ink`}
+                      >
+                        <IconDownload width={14} height={14} />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setOpen(open === f.id ? null : f.id)}
+                      aria-expanded={open === f.id}
+                      aria-label={`${t.fileDetails}: ${f.name}`}
+                      title={t.fileDetails}
+                      className={`${icon} size-7 hover:text-ink`}
+                    >
+                      <IconChevron width={14} height={14} className={`transition-transform ${open === f.id ? "rotate-90" : ""}`} />
+                    </button>
+                    {editor && (
+                      <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
+                        <IconClose width={14} height={14} />
+                      </button>
+                    )}
+                  </div>
+                  {open === f.id && (
+                    <FileDetails
+                      file={f}
+                      editor={editor}
+                      onNote={(description) => void changeFile(() => api.projects.changeFile(id, f.id, { description }))}
+                      onSwitch={() => void changeFile(() => api.projects.changeFile(id, f.id, { enabled: !f.enabled }))}
+                      onPin={() => void changeFile(() => api.projects.changeFile(id, f.id, { pinned: !f.pinned }))}
+                      onPreview={() => setPreviewing(f.id)}
+                      onEdit={() => void editNote(f)}
+                      onReplace={() => {
+                        replacing.current = f.id;
+                        replacer.current?.click();
+                      }}
+                      onRestore={(version) =>
+                        void changeFile(async () => {
+                          const next = await api.projects.restoreFile(id, f.id, version);
+                          setOpen(next.id);
+                        })
+                      }
+                      onRefresh={() =>
+                        void changeFile(async () => {
+                          const next = await api.projects.refreshFile(id, f.id);
+                          setOpen(next.id);
+                        })
+                      }
+                    />
+                  )}
+                  {live && (
+                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                      <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.max(4, f.progress)}%` }} />
+                    </div>
+                  )}
+                  {failed && (
+                    <p className="mt-0.5 truncate text-xs text-rust" title={label}>
+                      {label}
+                    </p>
+                  )}
+                  {f.status === "ready" && summary && <p className="mt-0.5 truncate text-xs text-faint">{summary}</p>}
+                  {f.status === "ready" && f.summary && (
+                    <p className="mt-1 line-clamp-3 text-xs leading-relaxed text-muted" title={f.topics.length ? `${t.fileTopics}: ${f.topics.join("; ")}` : undefined}>
+                      {f.summary}
+                      {f.topics.length > 0 && <span className="text-faint"> · {f.topics.join(" · ")}</span>}
+                    </p>
+                  )}
+                  {f.sync_error && (
+                    <p className="mt-0.5 truncate text-xs text-rust" title={f.sync_error}>
+                      {t.fileSyncFailed(f.sync_error)}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+            {pending.map((p) => (
+              <li key={`pending-${p.key}`} className="rounded-[8px] border border-line px-3 py-1.5 text-sm text-muted">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <IconPage width={15} height={15} className="shrink-0 text-faint" />
+                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                  {p.error ? (
+                    <>
+                      <span className="label max-w-[55%] truncate normal-case tracking-normal text-rust" title={p.error}>
+                        {t.fileNotAdded}: {p.error}
+                      </span>
+                      <button type="button" onClick={() => setPending((ps) => ps.filter((x) => x.key !== p.key))} aria-label={t.dismiss} className={`${icon} size-7 hover:text-ink`}>
+                        <IconClose width={14} height={14} />
+                      </button>
+                    </>
+                  ) : (
+                    <span className="label shrink-0 normal-case tracking-normal" role="status">
+                      {t.fileUploading(p.progress)}
+                    </span>
+                  )}
+                </div>
+                {!p.error && (
+                  <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                    <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.max(4, p.progress)}%` }} />
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
 
   return (
     <div
@@ -452,6 +797,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           <p className="kicker mb-2">{t.project}</p>
           {editingName ? (
             <input
+              ref={nameField}
               autoFocus
               defaultValue={project.name}
               maxLength={80}
@@ -534,7 +880,9 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           </section>
         )}
 
-        <ProjectSearch project={id} onOpenChat={onOpenChat} />
+        {filesFirst && filesSection}
+
+        {(project.files.length > 0 || chats.length > 0) && <ProjectSearch project={id} onOpenChat={onOpenChat} />}
 
         <section aria-labelledby="project-chats">
           <div className="flex items-center justify-between gap-3">
@@ -579,315 +927,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
           )}
         </section>
 
-        <section aria-labelledby="project-files">
-          <div className="flex items-center justify-between gap-3">
-            <h2 id="project-files" className="kicker">
-              {t.projectFiles}
-            </h2>
-            {editor && (
-            <div className="flex items-center gap-2">
-              <button type="button" onClick={() => setPasting((p) => (p ? null : { title: "", text: "" }))} className={button}>
-                {t.pasteText}
-              </button>
-              <button type="button" onClick={() => folderPicker.current?.click()} className={button}>
-                {t.addFolder}
-              </button>
-              <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
-                <IconPlus width={14} height={14} />
-                {t.addFiles}
-              </button>
-            </div>
-            )}
-            <input
-              ref={picker}
-              type="file"
-              multiple
-              accept={ACCEPT}
-              hidden
-              onChange={(e) => {
-                const files = picked(e.target.files ?? []);
-                e.target.value = "";
-                void add(files);
-              }}
-            />
-            <input
-              ref={folderPicker}
-              type="file"
-              hidden
-              {...{ webkitdirectory: "" }}
-              onChange={(e) => {
-                const files = picked(e.target.files ?? []).filter((d) => !d.file.name.startsWith("."));
-                e.target.value = "";
-                void add(files);
-              }}
-            />
-            <input
-              ref={replacer}
-              type="file"
-              accept={ACCEPT}
-              hidden
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                const target = replacing.current;
-                replacing.current = null;
-                if (file && target) void replace(target, file);
-              }}
-            />
-          </div>
-          {pasting && (
-            <div className="mt-3 flex flex-col gap-2">
-              <input
-                value={pasting.title}
-                maxLength={80}
-                placeholder={t.noteTitle}
-                aria-label={t.noteTitle}
-                onChange={(e) => setPasting({ ...pasting, title: e.target.value })}
-                className="w-full rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
-              />
-              <textarea
-                value={pasting.text}
-                rows={6}
-                placeholder={t.noteText}
-                aria-label={t.noteText}
-                onChange={(e) => setPasting({ ...pasting, text: e.target.value })}
-                className="min-h-32 w-full resize-y rounded-[8px] border border-line-hi bg-bg px-3 py-2 text-sm leading-relaxed text-ink outline-none placeholder:text-faint focus:border-accent"
-              />
-              <button type="button" disabled={!pasting.text.trim()} onClick={() => void addNote()} className={`${button} self-end`}>
-                {pasting.file ? t.saveNote : t.addNote}
-              </button>
-            </div>
-          )}
-          <p className="mt-1 text-sm text-muted">
-            {t.projectFilesLead} {t.projectUsage(project.used.files, project.limits.files, project.used.chars, project.limits.chars)}
-            {project.files.some((f) => f.status === "ready") && <> {project.mode === "whole"
-                  ? t.projectWhole
-                  : project.mode === "search"
-                    ? t.projectSearch
-                    : t.projectMixed(project.in_context.files, project.in_context.chars, project.searched.files, project.searched.chars)}</>}
-            {project.files.some((f) => inflight(f.status)) && <> {t.projectWhileReading}</>}
-          </p>
-          {editor && (
-            <form
-              className="mt-3 flex flex-wrap items-center gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void addLink();
-              }}
-            >
-              <input
-                type="url"
-                value={link}
-                onChange={(e) => setLink(e.target.value)}
-                placeholder={t.linkPlaceholder}
-                aria-label={t.addLink}
-                className="min-w-0 flex-1 rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
-              />
-              <button type="submit" disabled={linking || !link.trim()} className={button}>
-                {linking ? t.linkAdding : t.addLink}
-              </button>
-              {google?.available && (
-                <button type="button" disabled={linking} onClick={() => void addFromDrive()} className={button}>
-                  {google.connected ? t.addFromDrive : t.connectDrive}
-                </button>
-              )}
-              {google?.connected && (
-                <button type="button" onClick={() => void disconnectGoogle()} className="label text-muted underline decoration-line-hi underline-offset-4 hover:text-rust">
-                  {t.googleDisconnect}
-                </button>
-              )}
-            </form>
-          )}
-          {project.folders.length > 0 && (
-            <Folders project={project} editor={editor} onChanged={update} onProblem={(e) => setProblem(reason(e))} />
-          )}
-          {many && (
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <input
-                type="search"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder={t.filterFiles}
-                aria-label={t.filterFiles}
-                className="min-w-0 flex-1 rounded-[6px] border border-line-hi bg-bg px-2.5 py-1.5 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
-              />
-              <select
-                value={sort}
-                onChange={(e) => setSort(e.target.value as Sort)}
-                aria-label={t.sortFiles}
-                className="rounded-[6px] border border-line-hi bg-bg px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
-              >
-                <option value="added">{t.sortAdded}</option>
-                <option value="name">{t.sortName}</option>
-                <option value="size">{t.sortSize}</option>
-              </select>
-              {selected.size > 0 && (
-                <button type="button" onClick={() => void removeSelected()} className={`${button} hover:border-rust hover:text-rust`}>
-                  {t.removeSelected(selected.size)}
-                </button>
-              )}
-            </div>
-          )}
-          {batch && (batch.added.length + batch.lost > 1 || batch.skipped.length > 0) && <BatchLine batch={batch} files={project.files} editor={editor} onRetry={retry} onDismiss={() => setBatch(null)} />}
-          <div className={`mt-3 rounded-[8px] ${over ? "bg-inset ring-1 ring-accent" : ""}`}>
-            {over && <p className="px-3 pt-2 text-sm text-accent">{t.dropFiles}</p>}
-            {project.files.length === 0 && pending.length === 0 ? (
-              <p className="px-1 text-sm text-faint">{t.projectNoFiles}</p>
-            ) : (
-              <ul className="flex flex-col gap-1.5">
-                {shownFiles.map((f) => {
-                  const summary = fileSummary(f, t);
-                  const failed = f.status === "failed";
-                  const live = inflight(f.status);
-                  const label = failed
-                    ? `${t.fileNotAdded}: ${f.error_code && t.projectFileErrors[f.error_code] ? t.projectFileErrors[f.error_code] : f.error || t.projectFileErrors.unreadable}`
-                    : f.status === "queued"
-                      ? t.fileQueued
-                      : f.status === "indexing"
-                        ? t.fileIndexing
-                        : f.status === "reading"
-                          ? t.fileReading(f.read_pages, f.pages)
-                          : summary;
-                  return (
-                    <li key={f.id} className={`rounded-[8px] border border-line bg-elev px-3 py-1.5 text-sm ${f.enabled ? "" : "opacity-70"}`}>
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        {many && editor ? (
-                          <input
-                            type="checkbox"
-                            checked={selected.has(f.id)}
-                            onChange={() => toggle(f.id)}
-                            aria-label={t.selectFile(f.name)}
-                            className="size-4 shrink-0 accent-accent"
-                          />
-                        ) : (
-                          <IconPage width={15} height={15} className="shrink-0 text-faint" />
-                        )}
-                        {f.status === "ready" ? (
-                          <a href={f.url} className="min-w-0 flex-1 truncate text-ink hover:text-accent">
-                            {f.name}
-                          </a>
-                        ) : (
-                          <span className="min-w-0 flex-1 truncate text-ink">{f.name}</span>
-                        )}
-                        {f.tag && (
-                          <span className="max-w-[40%] shrink-0 truncate rounded-full border border-line px-2 text-xs text-muted" title={f.tag}>
-                            {f.tag}
-                          </span>
-                        )}
-                        {!f.enabled && <span className="label shrink-0 text-faint">{t.fileOff}</span>}
-                        {live && (
-                          <span className="label shrink-0 normal-case tracking-normal text-muted" role="status">
-                            {label}
-                          </span>
-                        )}
-                        {failed && editor && (
-                          <button type="button" onClick={() => void retry(f.id)} className="label shrink-0 text-accent hover:underline">
-                            {t.fileRetry}
-                          </button>
-                        )}
-                        {f.status === "ready" && (
-                          <a
-                            href={`${f.url}${f.url.includes("?") ? "&" : "?"}download=1`}
-                            aria-label={`${t.download}: ${f.name}`}
-                            title={t.download}
-                            className={`${icon} size-7 hover:text-ink`}
-                          >
-                            <IconDownload width={14} height={14} />
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setOpen(open === f.id ? null : f.id)}
-                          aria-expanded={open === f.id}
-                          aria-label={`${t.fileDetails}: ${f.name}`}
-                          title={t.fileDetails}
-                          className={`${icon} size-7 hover:text-ink`}
-                        >
-                          <IconChevron width={14} height={14} className={`transition-transform ${open === f.id ? "rotate-90" : ""}`} />
-                        </button>
-                        {editor && (
-                          <button type="button" onClick={() => void removeFile(f.id)} aria-label={`${t.removeFile}: ${f.name}`} title={t.removeFile} className={`${icon} size-7 hover:text-rust`}>
-                            <IconClose width={14} height={14} />
-                          </button>
-                        )}
-                      </div>
-                      {open === f.id && (
-                        <FileDetails
-                          file={f}
-                          editor={editor}
-                          onNote={(description) => void changeFile(() => api.projects.changeFile(id, f.id, { description }))}
-                          onSwitch={() => void changeFile(() => api.projects.changeFile(id, f.id, { enabled: !f.enabled }))}
-                          onPin={() => void changeFile(() => api.projects.changeFile(id, f.id, { pinned: !f.pinned }))}
-                          onPreview={() => setPreviewing(f.id)}
-                          onEdit={() => void editNote(f)}
-                          onReplace={() => {
-                            replacing.current = f.id;
-                            replacer.current?.click();
-                          }}
-                          onRestore={(version) =>
-                            void changeFile(async () => {
-                              const next = await api.projects.restoreFile(id, f.id, version);
-                              setOpen(next.id);
-                            })
-                          }
-                          onRefresh={() =>
-                            void changeFile(async () => {
-                              const next = await api.projects.refreshFile(id, f.id);
-                              setOpen(next.id);
-                            })
-                          }
-                        />
-                      )}
-                      {live && (
-                        <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-inset" aria-hidden="true">
-                          <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.max(4, f.progress)}%` }} />
-                        </div>
-                      )}
-                      {failed && (
-                        <p className="mt-0.5 truncate text-xs text-rust" title={label}>
-                          {label}
-                        </p>
-                      )}
-                      {f.status === "ready" && summary && <p className="mt-0.5 truncate text-xs text-faint">{summary}</p>}
-                      {f.sync_error && (
-                        <p className="mt-0.5 truncate text-xs text-rust" title={f.sync_error}>
-                          {t.fileSyncFailed(f.sync_error)}
-                        </p>
-                      )}
-                    </li>
-                  );
-                })}
-                {pending.map((p) => (
-                  <li key={`pending-${p.key}`} className="rounded-[8px] border border-line px-3 py-1.5 text-sm text-muted">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <IconPage width={15} height={15} className="shrink-0 text-faint" />
-                      <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                      {p.error ? (
-                        <>
-                          <span className="label max-w-[55%] truncate normal-case tracking-normal text-rust" title={p.error}>
-                            {t.fileNotAdded}: {p.error}
-                          </span>
-                          <button type="button" onClick={() => setPending((ps) => ps.filter((x) => x.key !== p.key))} aria-label={t.dismiss} className={`${icon} size-7 hover:text-ink`}>
-                            <IconClose width={14} height={14} />
-                          </button>
-                        </>
-                      ) : (
-                        <span className="label shrink-0 normal-case tracking-normal" role="status">
-                          {t.fileUploading(p.progress)}
-                        </span>
-                      )}
-                    </div>
-                    {!p.error && (
-                      <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-inset" aria-hidden="true">
-                        <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.max(4, p.progress)}%` }} />
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </section>
+        {!filesFirst && filesSection}
 
         <StudyPanel project={id} />
 

@@ -8,7 +8,7 @@ the Anthropic API. ChatGPT and Grok Projects have no API for projects, so they
 are run by hand with the protocol below.
 
 There are two question sets. `questions.json` (v1, 40 questions) saturated:
-Dancho and Claude both answered all of it. `questions-v2.json` (61 questions)
+Dancho and Claude both answered all of it. `questions-v2.json` (64 questions)
 is the one to run now; the v1 description further down still applies to the
 harness, except where this section says otherwise.
 
@@ -42,6 +42,14 @@ Volume 1, which is why it is two chapters.
 | cross_doc | 8 | answers that need two documents |
 | long | 4 | two study guides (one must cover every section and subsection of Volume 1 chapter 4 with correct page ranges), a comparison table and a quiz with an answer key, each scored item by item against a rubric |
 | unanswerable | 8 | topics next to covered ones (Raabe's test, Stirling's formula, Darboux's theorem...) that no document contains |
+| collection | 3 | questions about the files rather than a passage: which file covers a topic (and that Volume 1 only mentions Taylor once), which files define the derivative and which is in Bulgarian, which file to open for each of two topics |
+
+The collection questions (C1 to C3, added for #285) are answered by naming files and their
+sections; their gold pages are where each topic starts, so citation hit still applies. Dancho
+answers them from the file summaries, topics and project overview that `list_project_files`
+returns, which are made after a file is read. Files read before the release that added them
+are summarised in the background, one every ten seconds, so allow a few minutes after that
+deploy before a run.
 
 `verify.py --questions questions-v2.json` checks every evidence snippet on its
 gold page, that each `drawn` value is missing from its page's text layer while
@@ -97,7 +105,7 @@ find them in the documents, and those count as false refusals.
 ```
 
 Keep the date of the first batch in the file name for the whole run, so the
-later batches append to it. A full Dancho run is 60 messages, more than one
+later batches append to it. A full Dancho run is 64 messages, more than one
 day's 50; `--keep` leaves some of the day for other testing. The Claude
 baseline cost $15.23 for all 60 on 2026-11-19 (the corpus is about 692,000
 tokens, written once to the one-hour cache).

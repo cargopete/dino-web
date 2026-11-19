@@ -9666,7 +9666,7 @@ async fn a_shared_drive_folder_syncs_and_reads_a_changed_file_again() {
     .await;
     let project = json(&body)["id"].as_str().unwrap().to_owned();
     let settled = async || {
-        for _ in 0..200 {
+        when_read(async || {
             let (_, _, body) =
                 call(&app, "GET", &format!("/api/projects/{project}"), None, None).await;
             let shown = json(&body);
@@ -9680,12 +9680,9 @@ async fn a_shared_drive_folder_syncs_and_reads_a_changed_file_again() {
                     .unwrap()
                     .iter()
                     .any(|f| !matches!(f["status"].as_str(), Some("ready" | "failed")));
-            if !busy {
-                return shown;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        panic!("the folder did not settle");
+            if busy { Err(body) } else { Ok(shown) }
+        })
+        .await
     };
     let add = async |link: &str| {
         let (status, _, body) = call(
@@ -13281,4 +13278,151 @@ async fn a_file_from_a_dropped_folder_keeps_the_folder_as_its_tag() {
     assert!(status.is_success(), "{body}");
     let file: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(file["tag"], "History/Week 3/Labs");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn files_are_summarised_once_read_and_the_collection_is_listed_with_them() {
+    let factory = scripted(vec![
+        vec![saying(
+            "Summary: A rental contract for a flat in Sofia.\nTopics: rent; deposit",
+        )],
+        vec![saying(
+            "Summary: Lecture notes on eigenvalues with two worked examples.\n\
+             Topics: eigenvalues; eigenvectors; diagonalisation",
+        )],
+        vec![saying(
+            "The project holds a rental contract and lecture notes on eigenvalues.",
+        )],
+        vec![
+            calling(
+                "l1",
+                "list_project_files",
+                json!({ "about": "diagonalisation" }),
+            ),
+            saying("The lecture notes cover it."),
+        ],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let engine = Engine::new(pool.clone(), Tools::new(None), factory.clone())
+        .with_files(crate::images::Store::new(dir, pool.clone(), None).unwrap())
+        .with_extractor(project_extractor());
+    // Read before summaries were made, as on the first deploy that makes them.
+    let before = api::router(engine.clone());
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &before,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Студент" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let note = async |app: &Router, title: &str, text: &str| {
+        let (status, _, body) = call(
+            app,
+            "POST",
+            &format!("/api/projects/{project}/notes"),
+            None,
+            Some(json!({ "title": title, "text": text })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_owned();
+        assert_eq!(await_file(app, &project, &id).await["status"], "ready");
+        id
+    };
+    let contract = note(&before, "Договор", "Наемът е 500 лв. Депозитът е 1000 лв.").await;
+    let shown = await_file(&before, &project, &contract).await;
+    assert_eq!(shown["summary"], Value::Null, "{shown}");
+
+    let summarised = async |app: &Router, file: &str| {
+        when_read(async || {
+            let found = await_file(app, &project, file).await;
+            if found["summary"].is_string() {
+                Ok(found)
+            } else {
+                Err(found.to_string())
+            }
+        })
+        .await
+    };
+    let app = api::router(engine.with_summaries(std::time::Duration::ZERO));
+    let shown = summarised(&app, &contract).await;
+    assert_eq!(
+        shown["summary"], "A rental contract for a flat in Sofia.",
+        "an old file is summarised in its turn"
+    );
+    assert_eq!(shown["topics"], json!(["rent", "deposit"]));
+
+    let lecture = note(&app, "Лекция 5", "Собствени стойности и диагонализация.").await;
+    let shown = summarised(&app, &lecture).await;
+    assert_eq!(
+        shown["topics"],
+        json!(["eigenvalues", "eigenvectors", "diagonalisation"])
+    );
+    let overview = when_read(async || {
+        let (_, _, body) = call(&app, "GET", &format!("/api/projects/{project}"), None, None).await;
+        let overview = json(&body)["overview"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if overview.is_empty() {
+            Err(body)
+        } else {
+            Ok(overview)
+        }
+    })
+    .await;
+    assert!(overview.starts_with("The project holds"), "{overview}");
+
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Which file covers diagonalisation?" })),
+    )
+    .await;
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("The project's files in brief: The project holds"),
+        "the overview is in the prompt"
+    );
+    let listed = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        listed.contains("[The project in brief:]\nThe project holds"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("- Лекция 5.md: its summary names it"),
+        "the topics find a file whose text has other words: {listed}"
+    );
+    assert!(
+        listed.contains("Summary: A rental contract for a flat in Sofia. Topics: rent; deposit"),
+        "{listed}"
+    );
 }

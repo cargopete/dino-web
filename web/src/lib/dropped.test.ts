@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isZip, nameFor, tagOf } from "./dropped.ts";
+import { type Dropped, isZip, nameFor, suggestedName, tagOf } from "./dropped.ts";
 
 test("a dropped file's folder is its tag", () => {
   assert.equal(tagOf("/Linear Algebra/Week 3/lecture.pdf"), "Linear Algebra/Week 3");
@@ -17,4 +17,13 @@ test("a name the project already holds takes its folder", () => {
   assert.equal(nameFor("notes.docx", "Week 2", new Set(["notes.docx", ...taken])), null);
   assert.ok(isZip("Course.ZIP"));
   assert.ok(!isZip("zip.pdf"));
+});
+
+test("a drop from one folder or one .zip suggests the project's name", () => {
+  const drop = (...paths: string[]): Dropped[] => paths.map((p) => ({ file: new File([], p.split("/").at(-1) ?? p), tag: tagOf(p) }));
+  assert.equal(suggestedName(drop("/Linear Algebra/Week 3/lecture.pdf", "/Linear Algebra/syllabus.pdf")), "Linear Algebra");
+  assert.equal(suggestedName(drop("History.zip")), "History");
+  assert.equal(suggestedName(drop("lecture.pdf")), null);
+  assert.equal(suggestedName(drop("/Maths/a.pdf", "/History/b.pdf")), null);
+  assert.equal(suggestedName(drop("/Maths/a.pdf", "b.pdf")), null);
 });

@@ -93,6 +93,9 @@ export type ProjectFile = {
   folder_id: string | null;
   // The folder it was dropped or unzipped from, such as "Week 3".
   tag: string;
+  // Ready files, once the small model has written them.
+  summary: string | null;
+  topics: string[];
   // Ready files only: given to the model in full rather than searched.
   in_context?: boolean;
 };
@@ -116,6 +119,8 @@ export type Project = ProjectSummary & ProjectSettings & {
   owner: ProjectMember;
   members: ProjectMember[];
   folders: ProjectFolder[];
+  // The files in brief, made from their summaries; empty until there are two.
+  overview: string;
 };
 
 // A Drive folder shared by link, whose files the project keeps in sync.
