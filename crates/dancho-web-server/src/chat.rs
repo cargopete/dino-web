@@ -3809,7 +3809,7 @@ fn project_rule(project: &crate::projects::Context) -> String {
             project.gaps.join("; ")
         );
     }
-    if !project.files.is_empty() {
+    if project.has_ready() {
         rule.push_str(
             "\n\nA page marked like [page 55: p. 35] is page 35 as the book prints it, which is \
              the number people use: give pages by that number and ask for them by it.",
