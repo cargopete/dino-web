@@ -4422,8 +4422,8 @@ fn project_rule(project: &crate::projects::Context) -> String {
     if !project.has_ready() {
         rule.push_str(if project.pending.is_empty() {
             "\n\nThe project has no files yet. If asked about its files or documents, say \
-             that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files can be added on the \
-             project's page, which opens from its name."
+             that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files, and photos \
+             of handouts or a whiteboard, can be added on the project's page, which opens from its name."
         } else {
             "\n\nThe project's files are not ready to read yet. If asked about them, say they \
              are still being read, and do not treat them as empty."
@@ -4481,7 +4481,11 @@ fn project_rule(project: &crate::projects::Context) -> String {
     if project.has_ready() {
         rule.push_str(
             "\n\nA page marked like [page 55: p. 35] is page 35 as the book prints it, which is \
-             the number people use: give pages by that number and ask for them by it.\n\n",
+             the number people use: give pages by that number and ask for them by it. A line \
+             marked [figure] is a figure's caption; you have the caption and any words printed \
+             on the figure, not the picture, so when asked what a figure, chart or diagram shows, \
+             say what the caption and the text around it say and that you cannot see the figure \
+             itself, and never describe more than that.\n\n",
         );
         rule.push_str(STUDY_RULE);
     }

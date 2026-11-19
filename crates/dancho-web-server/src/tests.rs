@@ -3720,6 +3720,10 @@ if grep -q printed "$1"; then
   done
   exit 0
 fi
+if grep -q handout "$1"; then
+  printf '[file pages=1]\n[page 1: ocr]\nРаздатка: депозитът е 900 евро.\n'
+  exit 0
+fi
 if grep -q chapters "$1"; then
   printf '[file pages=40]\n'
   i=1
@@ -4281,6 +4285,78 @@ async fn a_project_citation_opens_the_printed_page() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_photo_of_a_handout_is_a_project_file() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("900 euro.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Час" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (status, upload) = upload_named(&app, "handout.png", b"\x89PNG\r\n\x1a\n handout").await;
+    assert!(status.is_success(), "{upload}");
+    let file = upload["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let read = await_file(&app, &id, &file).await;
+    assert_eq!(read["status"], "ready", "{read}");
+    assert_eq!(read["ocr_pages"], 1, "{read}");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Колко е депозитът?" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("Раздатка: депозитът е 900 евро."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("[figure] is a figure's caption"),
+        "{prompt}"
+    );
 }
 
 #[tokio::test]

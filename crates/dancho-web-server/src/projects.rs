@@ -595,7 +595,7 @@ async fn add_file(
     let stored = files
         .meta(&body.file)
         .await?
-        .filter(|f| f.user_id == user && f.kind == "upload" && !f.media_type.starts_with("image/"))
+        .filter(|f| f.user_id == user && f.kind == "upload")
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file"))?;
     if stored.bytes > i64::try_from(crate::images::MAX_PROJECT_FILE_BYTES).unwrap_or(i64::MAX) {
         return Err(ApiError::coded(

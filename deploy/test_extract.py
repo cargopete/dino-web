@@ -137,6 +137,7 @@ def structured_pdf(path):
         page.insert_text((72, 110), f"{ENGLISH} Body text of page {number}, long enough to keep.", fontname="dejavu", fontsize=11)
         page.insert_text((72, 810), f"{number}     Chapter 1 • Rent", fontname="dejavu", fontsize=9)
         if number == 4:
+            page.insert_text((72, 300), "Figure 1.1 Monthly rent in Sofia", fontname="dejavu", fontsize=9)
             for row in range(3):
                 for col in range(2):
                     rect = fitz.Rect(72 + col * 150, 200 + row * 24, 222 + col * 150, 224 + row * 24)
@@ -185,6 +186,21 @@ def structured_pptx(path):
     prs.save(path)
 
 
+def check_photo(tmp):
+    """A photo of a handout is OCR'd as one page."""
+    import fitz
+
+    page = fitz.open().new_page()
+    fonted(page)
+    page.insert_textbox(fitz.Rect(72, 140, page.rect.width - 72, 400), BULGARIAN, fontname="dejavu", fontsize=22)
+    path = tmp / "handout.png"
+    page.get_pixmap(dpi=200).save(str(path))
+    read = pages_of(run_extract(path, "image/png"))
+    score = ratio(read.get("[page 1: ocr]", ""), BULGARIAN)
+    if score < 0.95:
+        raise SystemExit(f"photo OCR accuracy {score:.3f} on {read!r}")
+
+
 def check_structure(tmp):
     pdf_path, docx_path, pptx_path = tmp / "structured.pdf", tmp / "structured.docx", tmp / "structured.pptx"
     structured_pdf(pdf_path)
@@ -195,6 +211,7 @@ def check_structure(tmp):
     assert "# Chapter 1 Rent" in text, text
     assert "## 1.2 Deposits" in text, text
     assert "• Rent" not in text, "the running footer was kept"
+    assert "[figure] Figure 1.1 Monthly rent" in text, text
     assert "|Month|Rent|\n|---|---|\n|May|500|" in text, text
     assert text.count("Month") == 1, text
 
@@ -272,6 +289,7 @@ def check():
         assert marks[29] == "[page 30: p. 20]", marks
 
         check_structure(tmp)
+        check_photo(tmp)
     print("extract.py: mixed PDF, OCR accuracy, 40-page textbook, printed page numbers and structure ok")
 
 
