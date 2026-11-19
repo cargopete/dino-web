@@ -5,7 +5,9 @@ use axum::Router;
 use axum::extract::Path;
 use axum::extract::Query;
 use axum::extract::State;
+use axum::http::HeaderValue;
 use axum::http::StatusCode;
+use axum::http::header;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::response::sse;
@@ -74,7 +76,25 @@ pub fn router(engine: Engine) -> Router {
         .merge(crate::filing::routes())
         .merge(crate::study::routes())
         .merge(crate::canvas::routes())
+        .layer(axum::middleware::map_response(untransformed))
         .with_state(engine)
+}
+
+/// A compressing proxy, such as Next's own server behind its `/api` rewrite,
+/// gzips an event stream and holds it back until about half a megabyte has
+/// built up: minutes of reasoning. `no-transform` tells it to pass it through.
+async fn untransformed(mut response: Response) -> Response {
+    let stream = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
+    if stream {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-transform"),
+        );
+    }
+    response
 }
 
 #[derive(Debug)]
