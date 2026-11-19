@@ -72,13 +72,16 @@ export function Badge({ kind, small }: { kind: FileKind | string; small?: boolea
   );
 }
 
+// PDFs now open in the browser unless the link asks for the file itself.
+const downloadUrl = (url: string) => `${url}${url.includes("?") ? "&" : "?"}download=1`;
+
 // A document or deck a reply made: one tap downloads it under its title.
 export function FileCard({ file }: { file: FileRef }) {
   const { t } = useI18n();
   const kind = kindOf(file.media_type, file.name) ?? "DOCX";
   return (
     <a
-      href={file.url}
+      href={downloadUrl(file.url)}
       download={file.name}
       className="my-3 flex w-full max-w-sm items-center gap-3 rounded-[10px] border border-line bg-elev px-3.5 py-3 transition-colors hover:border-line-hi"
     >
@@ -108,7 +111,7 @@ export function FileChips({ files }: { files: FileRef[] }) {
           <li key={f.id} className="min-w-0">
             {/* A file read in the browser was never uploaded, so there is nothing to fetch. */}
             {f.url ? (
-              <a href={f.url} download={f.name} title={f.name} className={`${chip} transition-colors hover:border-line-hi`}>
+              <a href={downloadUrl(f.url)} download={f.name} title={f.name} className={`${chip} transition-colors hover:border-line-hi`}>
                 {inner}
               </a>
             ) : (

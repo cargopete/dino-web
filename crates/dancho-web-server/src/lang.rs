@@ -92,7 +92,8 @@ impl Lang {
     }
 
     /// How a passage's page is named in its citation.
-    pub fn page(self, name: &str, page: Option<i64>) -> String {
+    /// A file and the page as the book numbers it.
+    pub fn page(self, name: &str, page: Option<&str>) -> String {
         match (self, page) {
             (_, None) => name.to_owned(),
             (Self::En, Some(n)) => format!("{name}, p. {n}"),

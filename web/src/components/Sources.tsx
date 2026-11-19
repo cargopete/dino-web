@@ -97,7 +97,7 @@ function SourceCard({ source, n }: { source: Source; n: number }) {
   return (
     <a
       href={source.url}
-      target={file ? undefined : "_blank"}
+      target="_blank"
       rel="noopener noreferrer"
       title={source.snippet || source.title}
       className="group flex h-full flex-col gap-1.5 rounded-[10px] border border-line bg-elev px-3 py-2.5 transition-colors duration-200 hover:border-line-hi"
