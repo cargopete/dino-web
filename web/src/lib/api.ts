@@ -88,7 +88,7 @@ export const api = {
   // A call names its language; dictation leaves it to be guessed.
   transcribe: (audio: Blob, lang?: Lang) =>
     call<{ text: string }>(`/transcribe${lang ? `?lang=${lang}` : ""}`, { method: "POST", body: audio, headers: { "content-type": audio.type || "audio/webm" } }),
-  callTiming: (messageId: string, timing: { transcribed: number; first_text?: number; first_sound?: number; revived?: number; unheard?: number }) =>
+  callTiming: (messageId: string, timing: { transcribed: number; first_text?: number; first_sound?: number; revived?: number; unheard?: number; pieces?: number; ignored?: number }) =>
     call<void>(`/messages/${messageId}/call-timing`, { method: "POST", body: JSON.stringify(timing) }),
   misheard: (questionId: string) => call<void>(`/messages/${questionId}/misheard`, { method: "POST" }),
   upload: (jpeg: Blob, ghost = false) =>

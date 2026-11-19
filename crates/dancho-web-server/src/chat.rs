@@ -969,6 +969,9 @@ impl Engine {
             self.own_up(&mut text, &made, unchecked, lang, &mut recorder)
                 .await;
         }
+        if ask.call {
+            call_notes(&mut text, &mut recorder);
+        }
         let (text, suggestions, topic) = self
             .finish_text(&text, &sources, lang, model, finished, &mut recorder)
             .await;
@@ -2790,6 +2793,22 @@ impl Engine {
     }
 }
 
+/// How the trace notes on call replies begin; a review counts them by these.
+pub const NOT_ADDRESSED: &str = "call: not addressed to Dancho";
+pub const HEDGED: &str = "call: hedged without looking it up";
+
+/// Takes the not-for-me mark off a call reply, and notes it and any hedge
+/// given without a search. A reply that says nothing is stored as an ellipsis.
+fn call_notes(text: &mut String, recorder: &mut Recorder) {
+    if let Some(said) = reply_text::not_for_me(text) {
+        let said = if said.is_empty() { "…" } else { said };
+        *text = said.to_owned();
+        recorder.note(NOT_ADDRESSED);
+    } else if !recorder.has_tools() && reply_text::hedges(text) {
+        recorder.note(HEDGED);
+    }
+}
+
 /// Restores `state` with `messages` added at its end, each question followed
 /// by its answer, or by a stand-in where none was kept.
 /// The operator's note on who is who, which every person's chats are given.
@@ -3536,6 +3555,7 @@ fn system_prompt(
          {}\n\n\
          People read this on a phone. Answer the question first, in a few short paragraphs \
          or a list; use at most one table unless asked for more, and few emoji or none. \
+         {FORMAT_RULE} \
          Be concise unless the user asks for depth, but give a lookup the figures a person \
          would want next: weather with the date and the high and low, an election with turnout \
          and votes or shares, a recipe with every step and amount.\n\n\
@@ -3805,7 +3825,7 @@ const SHOPS_RULE: &str = "A bare word for a thing to buy is searched in the pers
 const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up later, so never offer to. \
      A report, study guide, essay, summary or anything else written to be read goes in full \
      in the reply, with Markdown headings, however long, even when it is asked for as a \
-     Word document: every reply has buttons under it that download it as Word or PDF, so \
+     Word document: every reply has buttons under it that download it as Word, PDF or Markdown, so \
      say that in one line instead of making a file. A letter, CV or form to print, send or \
      fill in is made with make_document. If you find a mistake in a document, deck or spreadsheet you just made, make it \
      again with the fix rather than describing the mistake. When new material arrives \
@@ -3820,6 +3840,12 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      leave a blank only for what they have not said. Never call a file ready to hand in. \
      Write nothing about what you are about to look up or make before calling a tool: the \
      person sees each step as it runs.";
+
+const FORMAT_RULE: &str = "Maths is typeset from LaTeX: write $...$ inside a sentence and $$...$$ \
+     on lines of its own for an equation set apart; \\(...\\) and \\[...\\] work too. A sum \
+     of money keeps its plain dollar sign. Code goes in a fenced block named with its \
+     language, and a flowchart, timeline or other diagram asked for can be drawn as a \
+     ```mermaid block.";
 
 const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message and your reply \
      will be read aloud to them, sentence by sentence, as it is written. Talk as a person does on \
@@ -3836,8 +3862,19 @@ const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message
      the answer ends: no offer of more help, no \"just ask\" and no question back unless you \
      need its answer, since they will simply say so. The transcript may \
      have misheard a word; when it plainly did, answer what was meant, and when you cannot tell, \
-     ask briefly. Searching and reading pages work as usual, and are worth the pause when the \
-     answer depends on them. When what they say may be urgent, such as labour, bleeding, chest \
+     ask briefly. The transcript is whatever the microphone heard, and it is not always the \
+     person talking to you: it can be someone else in the room, a television, or another phone \
+     or assistant on speaker. Speech not addressed to you, such as people talking to each other, \
+     a narration, a reply to someone else, or a voice that speaks to you as though you were \
+     someone you are not, is not a question to answer or agree with. Begin the reply to it with \
+     [not for me], which is never said aloud: the first time, follow it with a short \
+     \"Is that for me?\" in their language; after that write [not for me] and nothing else \
+     until someone speaks to you again. Searching and reading pages work as usual, and the \
+     thirty words are for the answer after them. When the honest answer would be that you are \
+     not sure of a fact a search could settle, such as a rule, a deadline, a form, a price, \
+     opening hours or a timetable, search first and say what you found; never say you have \
+     not checked, and never tell them to confirm something you could have looked up, since a \
+     call has no sources on a screen and a hedge is the whole answer. When what they say may be urgent, such as labour, bleeding, chest \
      pain, a fall or someone unwell, the first words are what to do now, with the emergency number when it fits; \
      no congratulations or small talk first, and treat it as urgent until they say otherwise.";
 
@@ -3998,6 +4035,14 @@ pub(crate) mod tests {
         assert!(prompt.contains("even when it is asked for as a Word document"));
         let make = &document_definitions()[0].description;
         assert!(make.contains("Not for a report, study guide, essay or summary"));
+    }
+
+    #[test]
+    fn the_prompt_names_the_maths_delimiters_that_render() {
+        let prompt = system_prompt(Lang::En, "kimi", (None, None), false, None);
+        assert!(prompt.contains("write $...$ inside a sentence and $$...$$"));
+        assert!(prompt.contains(r"\(...\) and \[...\] work too"));
+        assert!(prompt.contains("```mermaid"));
     }
 
     #[test]

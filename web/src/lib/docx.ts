@@ -4,8 +4,11 @@
 import { strToU8, zipSync } from "fflate";
 import type { Nodes, Parent, PhrasingContent, Root, RootContent } from "mdast";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { normaliseMath } from "./math.ts";
+import { omml } from "./omml.ts";
 import type { Source } from "./types.ts";
 
 export const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -13,7 +16,7 @@ export const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordproc
 type Doc = { links: string[]; lists: { ordered: boolean }[] };
 
 export function parseMarkdown(markdown: string): Root {
-  return unified().use(remarkParse).use(remarkGfm).parse(markdown);
+  return unified().use(remarkParse).use(remarkGfm).use(remarkMath, { singleDollarTextMath: false }).parse(normaliseMath(markdown));
 }
 
 /** The reply's title: its first heading, else the start of its first line. */
@@ -93,6 +96,10 @@ function block(node: RootContent, doc: Doc, quote: number): string {
           .join(""),
         "Code",
       );
+    case "math": {
+      const eq = omml(node.value, true);
+      return eq ? `<w:p>${eq}</w:p>` : para(run(node.value, { mono: true }), "Code");
+    }
     case "blockquote":
       return blocks(node.children, doc, quote + 1);
     case "thematicBreak":
@@ -111,6 +118,7 @@ function list(node: Extract<RootContent, { type: "list" }>, doc: Doc, level: num
       item.children
         .map((child, i) => {
           if (child.type === "list") return list(child, doc, Math.min(level + 1, 8));
+          if (child.type === "math" || child.type === "code") return block(child, doc, 0);
           const content = child.type === "paragraph" ? inlines(child.children, doc) : run(plain(child));
           // Only an item's first paragraph carries the bullet; the rest sit under it.
           return i === 0
@@ -160,6 +168,8 @@ function inline(node: PhrasingContent, doc: Doc, marks: Marks): string {
       return inlines(node.children, doc, false, { ...marks, strike: true });
     case "inlineCode":
       return run(node.value, { ...marks, mono: true });
+    case "inlineMath":
+      return omml(node.value, false) ?? run(node.value, { ...marks, mono: true });
     case "break":
       return "<w:br/>";
     case "link": {

@@ -16,6 +16,9 @@ export function spoken(text: string): string {
     .trim();
 }
 
+// How the server's call rule has a reply to speech not meant for Dancho begin.
+export const NOT_FOR_ME = "[not for me]";
+
 const MIN_SENTENCE = 24;
 const MAX_SENTENCE = 400;
 
@@ -24,6 +27,9 @@ const MAX_SENTENCE = 400;
 export class Sentences {
   private text = "";
   private taken = 0;
+  private opened = false;
+  // The reply began with NOT_FOR_ME: it answered speech that was not meant for Dancho.
+  notForMe = false;
 
   restart() {
     this.text = "";
@@ -38,8 +44,23 @@ export class Sentences {
     return this.cut(true);
   }
 
+  // Nothing is said until the reply's start shows whether it is the mark.
+  private open(seen: string, all: boolean): boolean {
+    if (this.opened) return true;
+    const lead = seen.trimStart();
+    if (lead.startsWith(NOT_FOR_ME)) {
+      this.notForMe = true;
+      this.taken = seen.length - lead.length + NOT_FOR_ME.length;
+    } else if (!all && NOT_FOR_ME.startsWith(lead)) {
+      return false;
+    }
+    this.opened = true;
+    return true;
+  }
+
   private cut(all: boolean): string[] {
     const seen = visible(this.text);
+    if (!this.open(seen, all)) return [];
     if (seen.length <= this.taken) return [];
     const rest = seen.slice(this.taken);
     let end = 0;
