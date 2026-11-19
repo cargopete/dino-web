@@ -4492,9 +4492,9 @@ async fn pasted_text_is_a_project_source_and_can_be_edited() {
         restored: Arc::default(),
         tools_offered: Mutex::default(),
         prompt: Mutex::default(),
+        stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
-        stable: Mutex::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
@@ -6078,6 +6078,51 @@ async fn a_file_is_shown_as_being_written_before_its_text_is_whole() {
     assert!(started < text);
 }
 
+/// A call speaks its filler on the first tool row, so a search shows as soon
+/// as the model starts writing it, and the trace says when each step came.
+#[tokio::test]
+async fn a_search_is_shown_as_it_starts_and_its_steps_are_timed() {
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let factory = scripted(vec![vec![
+        starting("s1", "web_search", json!({ "query": "sofia weather" })),
+        saying("Шест градуса."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool.clone(), tools, factory));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Какво е времето?" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let rows: Vec<&Value> = events
+        .iter()
+        .filter(|(n, d)| n == "tool" && d["id"] == "s1")
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(rows.len(), 2, "once as it starts, once with its query");
+    assert_eq!(rows[0]["input"], json!({}));
+    assert_eq!(rows[1]["input"]["query"], "sofia weather");
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let marks = &serde_json::from_str::<Value>(&trace).unwrap()["marks_ms"];
+    let at = |step: &str| {
+        marks[step]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{step}: {marks}"))
+    };
+    assert!(at("model_asked") <= at("tool_started"), "{marks}");
+    assert!(at("tool_started") <= at("tool_called"), "{marks}");
+    assert!(at("tool_called") <= at("first_text"), "{marks}");
+    assert!(at("first_text") <= at("answered"), "{marks}");
+}
+
 #[tokio::test]
 async fn a_file_cut_off_mid_writing_is_marked_as_not_made() {
     let factory = scripted(vec![vec![vec![
@@ -7165,8 +7210,8 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
         trace["notes"],
         json!(["call: transcribed 0.6 s, first word 2.1 s, first sound 2.9 s"])
     );
-    let revived =
-        json!({ "transcribed": 640, "revived": 2, "unheard": 1, "pieces": 3, "ignored": 2 });
+    let revived = json!({ "transcribed": 640, "accepted": 810, "first_sound": 3_000,
+        "filler": "wait", "revived": 2, "unheard": 1, "pieces": 3, "ignored": 2 });
     let (status, _) = send(
         &app,
         "POST",
@@ -7182,8 +7227,8 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
     let trace: Value = serde_json::from_str(&trace).unwrap();
     assert_eq!(
         trace["notes"][1],
-        "call: transcribed 0.6 s, first word none, first sound none, mic revived 2, heard nothing 1, \
-         in 3 pieces, not addressed and ignored 2"
+        "call: transcribed 0.6 s, first word none, first sound 3.0 s (the waiting filler), \
+         accepted 0.8 s, mic revived 2, heard nothing 1, in 3 pieces, not addressed and ignored 2"
     );
     let (status, _) = send(&app, "POST", "/api/messages/nope/call-timing", Some(timing)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
