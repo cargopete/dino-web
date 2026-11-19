@@ -119,7 +119,7 @@ export const api = {
       call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file }) }),
     replaceFile: (id: string, file: string, upload: string) =>
       call<ProjectFile>(`/projects/${id}/files/${file}`, { method: "PUT", body: JSON.stringify({ file: upload }) }),
-    changeFile: (id: string, file: string, patch: { name?: string; description?: string; enabled?: boolean }) =>
+    changeFile: (id: string, file: string, patch: { name?: string; description?: string; enabled?: boolean; pinned?: boolean }) =>
       call<ProjectFile>(`/projects/${id}/files/${file}`, { method: "PATCH", body: JSON.stringify(patch) }),
     restoreFile: (id: string, file: string, version: string) =>
       call<ProjectFile>(`/projects/${id}/files/${file}/restore`, { method: "POST", body: JSON.stringify({ version }) }),
