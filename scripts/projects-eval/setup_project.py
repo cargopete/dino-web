@@ -2,14 +2,15 @@
 """Creates a project holding exactly the benchmark corpus and waits until every
 file is processed. Prints the project id to pass to run_dancho.py.
 
-    python3 scripts/projects-eval/setup_project.py --credentials qa-account.txt
+    python3 scripts/projects-eval/setup_project.py --credentials qa-account.txt [--questions questions-v2.json]
 """
 
 import argparse
+import os
 import sys
 import time
 
-from common import Dancho, corpus, corpus_path, credentials
+from common import Dancho, corpus_path, credentials, set_documents, use_questions
 
 
 def main():
@@ -18,8 +19,10 @@ def main():
     parser.add_argument("--origin", default="https://dancho.online")
     parser.add_argument("--credentials", help='file holding "username password"')
     parser.add_argument("--name", default="Projects benchmark")
-    parser.add_argument("--project", help="add the corpus to this existing, empty project instead")
+    parser.add_argument("--project", help="add the corpus documents it lacks to this existing project instead")
+    parser.add_argument("--questions", help="question set whose documents to upload (default questions.json, v1)")
     args = parser.parse_args()
+    use_questions(args.questions)
 
     client = Dancho(args.api, args.origin)
     client.login(*credentials(args.credentials))
@@ -30,7 +33,12 @@ def main():
             raise SystemExit(f"creating the project failed: HTTP {status} {project}")
         pid = project["id"]
     print("project", pid, flush=True)
-    for key in corpus():
+    _, existing = client.call("GET", f"/api/projects/{pid}")
+    present = {f.get("name") for f in (existing or {}).get("files", [])}
+    for key in set_documents():
+        if os.path.basename(corpus_path(key)) in present:
+            print("already there", key, flush=True)
+            continue
         client.upload_to_project(pid, corpus_path(key))
         print("uploaded", key, flush=True)
     while True:

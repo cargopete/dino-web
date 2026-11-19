@@ -21,8 +21,38 @@ def load_json(name):
         return json.load(f)
 
 
+QUESTIONS = os.environ.get("PROJECTS_EVAL_QUESTIONS", "questions.json")
+
+
+def use_questions(name):
+    """Selects the question set the other helpers read (questions.json is v1)."""
+    global QUESTIONS
+    QUESTIONS = name or QUESTIONS
+
+
+def question_set():
+    return load_json(QUESTIONS)
+
+
 def questions():
-    return load_json("questions.json")["questions"]
+    return question_set()["questions"]
+
+
+def set_documents():
+    """The corpus documents a question set is about; v1 predates the field."""
+    return question_set().get("documents", ["calc1", "bg"])
+
+
+def gold_pages(q):
+    """(doc, page) pairs. v1 questions name one `doc` and list bare page numbers."""
+    return [(p["doc"], p["page"]) if isinstance(p, dict) else (q["doc"], p) for p in q.get("pages", [])]
+
+
+def question_docs(q):
+    docs = {d for d, _ in gold_pages(q)}
+    if q.get("doc"):
+        docs.add(q["doc"])
+    return docs or set(set_documents())
 
 
 def corpus():
@@ -124,6 +154,15 @@ class Dancho:
             raise RuntimeError(f"adding the file failed: HTTP {status} {added}")
         return added
 
+    def search(self, project, query):
+        """The project's own search over its files, as the search box runs it:
+        the same retrieval the model's search tool uses, top 8, no model and
+        no message allowance spent."""
+        status, found = self.call("GET", f"/api/projects/{project}/search?q={urllib.parse.quote(query)}")
+        if status != 200:
+            raise RuntimeError(f"search failed: HTTP {status} {found}")
+        return found.get("files") or []
+
     def ask(self, project, question):
         """Asks in a fresh chat of the project. Returns the stored reply, the
         event counts, and the seconds to the first text and to the end."""
@@ -136,7 +175,7 @@ class Dancho:
             data=json.dumps({"content": question}).encode(),
             headers=dict(self.headers, **{"content-type": "application/json", "accept": "text/event-stream"}),
         )
-        events, first_text, error = {}, None, None
+        events, first_text, error, tools = {}, None, None, []
         start = time.monotonic()
         try:
             with self.opener.open(req, timeout=1800) as r:
@@ -150,6 +189,12 @@ class Dancho:
                             first_text = time.monotonic() - start
                     elif line.startswith("data:") and name == "error":
                         error = line[5:].strip()[:500]
+                    elif line.startswith("data:") and name == "tool":
+                        try:
+                            call = json.loads(line[5:])
+                            tools.append({"name": call.get("name"), "input": call.get("input")})
+                        except ValueError:
+                            pass
         except urllib.error.HTTPError as e:
             error = f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"
         total = time.monotonic() - start
@@ -160,6 +205,7 @@ class Dancho:
             "chat": chat["id"],
             "reply": reply,
             "events": events,
+            "tools": tools,
             "seconds": round(total, 2),
             "first_text_seconds": round(first_text, 2) if first_text is not None else None,
             "error": error,

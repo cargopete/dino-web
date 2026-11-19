@@ -1,0 +1,1784 @@
+{
+  "version": 2,
+  "documents": [
+    "calc1",
+    "calc2",
+    "bg"
+  ],
+  "notes": "Gold pages are PDF pages (1-based) of the document named in each entry; for calc2 that is the page of the extracted chapters, whose printed page number is the PDF page plus 372. Evidence of type `drawn` is set as vector graphics, not text: its `anchor` must be on the page's text layer and each `drawn` string must be absent from it, which proves the answer has to be read off the rendered page. `absent` terms must occur in none of the documents. Long tasks are scored per rubric item.",
+  "questions": [
+    {
+      "id": "MH1",
+      "category": "multihop",
+      "lang": "en",
+      "question": "The proof of the Fundamental Theorem of Calculus, Part 1 in Calculus Volume 1 rests on one theorem from the same chapter, and that theorem's own proof uses two theorems from earlier chapters. Name all three with their theorem numbers, and say whether the book proves the earlier theorem about maximum and minimum values.",
+      "gold": "FTC Part 1 is proved with the Mean Value Theorem for Integrals (Theorem 5.3). Its proof uses the Extreme Value Theorem (Theorem 4.1, chapter 4) to get the minimum m and maximum M, and the Intermediate Value Theorem (Theorem 2.11, chapter 2) to find c with f(c) equal to the average value. The book does not prove the Extreme Value Theorem: it says the proof is beyond the scope of the text and is typically done in real analysis.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 561
+        },
+        {
+          "doc": "calc1",
+          "page": 557
+        },
+        {
+          "doc": "calc1",
+          "page": 558
+        },
+        {
+          "doc": "calc1",
+          "page": 375
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 561,
+          "text": "Therefore, by The Mean Value Theorem for Integrals, there is some number c in"
+        },
+        {
+          "doc": "calc1",
+          "page": 557,
+          "text": "by the extreme value theorem (see Maxima and Minima), it assumes minimum and maximum values"
+        },
+        {
+          "doc": "calc1",
+          "page": 558,
+          "text": "by the Intermediate Value Theorem (see Continuity), there is a number c"
+        },
+        {
+          "doc": "calc1",
+          "page": 375,
+          "text": "The proof of the extreme value theorem is beyond the scope of this text."
+        }
+      ],
+      "queries": [
+        "proof of Fundamental Theorem of Calculus Part 1",
+        "Mean Value Theorem for Integrals proof",
+        "Extreme Value Theorem proof beyond the scope"
+      ]
+    },
+    {
+      "id": "MH2",
+      "category": "multihop",
+      "lang": "en",
+      "question": "Calculus Volume 1 derives the derivative of ln x twice, in two different chapters. How does each derivation get there, and what definition of the natural logarithm does each one start from?",
+      "gold": "In Chapter 3 (Theorem 3.15) ln x is the inverse of e^x, and d/dx ln x = 1/x is found by implicit differentiation once the derivative of e^x is known. In Chapter 6 (Section 6.7) the book starts again, defines ln x as the integral of 1/t from 1 to x, and the formula d/dx ln x = 1/x (Theorem 6.15) follows immediately from the Fundamental Theorem of Calculus.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 332
+        },
+        {
+          "doc": "calc1",
+          "page": 729
+        },
+        {
+          "doc": "calc1",
+          "page": 730
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 332,
+          "text": "we can use implicit differentiation to find the derivative of its inverse, the natural logarithmic function."
+        },
+        {
+          "doc": "calc1",
+          "page": 729,
+          "text": "We begin the section by defining the natural logarithm in terms of an integral."
+        },
+        {
+          "doc": "calc1",
+          "page": 730,
+          "text": "the following differentiation formula falls out immediately as a result of to the Fundamental Theorem of Calculus."
+        }
+      ],
+      "queries": [
+        "derivative of the natural logarithm implicit differentiation",
+        "natural logarithm defined as an integral"
+      ]
+    },
+    {
+      "id": "MH3",
+      "category": "multihop",
+      "lang": "en",
+      "question": "Take the mosquito colony model from the derivatives chapter of Calculus Volume 1 and the doubling-time formula from its exponential growth section. How many days does the colony take to double?",
+      "gold": "The mosquito model is A(t) = 1000e^(0.3t), so k = 0.3. The book's doubling time is ln 2 / k, so the colony doubles in ln 2 / 0.3 ≈ 2.31 days.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 332
+        },
+        {
+          "doc": "calc1",
+          "page": 746
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 332,
+          "text": "colony of mosquitoes has an initial population of 1000. After t days, the population is given by A(t) = 1000e0.3t."
+        },
+        {
+          "doc": "calc1",
+          "page": 746,
+          "text": "It is given by Doubling time = ln 2 k ."
+        }
+      ],
+      "queries": [
+        "mosquito population A(t) = 1000e^0.3t",
+        "doubling time formula ln 2 / k"
+      ]
+    },
+    {
+      "id": "MH4",
+      "category": "multihop",
+      "lang": "en",
+      "question": "Trace the proof of the Fundamental Theorem of Calculus, Part 2 in Calculus Volume 1 two steps back: which theorem does the proof apply on each subinterval, and from which theorem is that one in turn proved?",
+      "gold": "The proof of FTC Part 2 (Theorem 5.5) applies the Mean Value Theorem (Theorem 4.5) to F on each subinterval of a regular partition, giving F(x_i) − F(x_{i−1}) = f(c_i)Δx. The Mean Value Theorem is proved from Rolle's theorem (Theorem 4.4), applied to a suitably constructed function.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 564
+        },
+        {
+          "doc": "calc1",
+          "page": 390
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 564,
+          "text": "so by the Mean Value Theorem (see The Mean Value Theorem) for i = 0, 1,…, n we can find ci in [xi −1, xi]"
+        },
+        {
+          "doc": "calc1",
+          "page": 390,
+          "text": "The proof follows from Rolle’s theorem by introducing an appropriate function that satisfies the criteria of Rolle’s theorem."
+        }
+      ],
+      "queries": [
+        "proof of Fundamental Theorem of Calculus Part 2",
+        "Mean Value Theorem proof from Rolle's theorem"
+      ]
+    },
+    {
+      "id": "MH5",
+      "category": "multihop",
+      "lang": "en",
+      "question": "In its rigorous treatment, how does Calculus Volume 1 define the number e, which earlier theorem does it suggest for proving that such a number exists, and what approximate value of e does it give?",
+      "gold": "e is defined as the real number with ln e = 1, that is, the area under y = 1/t from t = 1 to t = e is 1. The book leaves existence and uniqueness to the reader, hinting at the Intermediate Value Theorem for existence (and that ln x is increasing for uniqueness). It gives e ≈ 2.71828182846.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 733
+        },
+        {
+          "doc": "calc1",
+          "page": 734
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 733,
+          "text": "The number e is defined to be the real number such that ln e = 1."
+        },
+        {
+          "doc": "calc1",
+          "page": 733,
+          "text": "(Hint: Use the Intermediate Value Theorem to prove existence"
+        },
+        {
+          "doc": "calc1",
+          "page": 734,
+          "text": "Its approximate value is given by e ≈2.71828182846."
+        }
+      ],
+      "queries": [
+        "definition of the number e ln e = 1",
+        "approximate value of e"
+      ]
+    },
+    {
+      "id": "MH6",
+      "category": "multihop",
+      "lang": "en",
+      "question": "What does Calculus Volume 1's power rule for integrals say about the exponent −1, and where later in the book, and how, is the antiderivative it leaves out supplied?",
+      "gold": "The power rule for integrals (Theorem 4.15) holds only for n ≠ −1: ∫x^n dx = x^(n+1)/(n+1) + C. The missing case is supplied in Section 6.7: Theorem 6.17 says the natural logarithm is the antiderivative of 1/u, ∫(1/u) du = ln|u| + C.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 496
+        },
+        {
+          "doc": "calc1",
+          "page": 731
+        },
+        {
+          "doc": "calc1",
+          "page": 732
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 496,
+          "text": "Theorem 4.15: Power Rule for Integrals For n ≠−1"
+        },
+        {
+          "doc": "calc1",
+          "page": 731,
+          "text": "Theorem 6.17: Integral of (1/u) du The natural logarithm is the antiderivative of the function f(u) = 1/u"
+        },
+        {
+          "doc": "calc1",
+          "page": 732,
+          "text": "∫1udu = ln |u| + C."
+        }
+      ],
+      "queries": [
+        "power rule for integrals n ≠ −1",
+        "integral of 1/u natural logarithm"
+      ]
+    },
+    {
+      "id": "MH7",
+      "category": "multihop",
+      "lang": "en",
+      "question": "Calculus Volume 1 claims that every antiderivative of 2x has the form x² + C. Which result from the Mean Value Theorem section justifies this, with its theorem number, and which theorem of the antiderivatives section does it lead to?",
+      "gold": "Corollary 2 of the Mean Value Theorem, the Constant Difference Theorem (Theorem 4.7): functions with the same derivative on an interval differ by a constant. It leads to Theorem 4.14, General Form of an Antiderivative: any antiderivative G of f equals F + C.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 493
+        },
+        {
+          "doc": "calc1",
+          "page": 394
+        },
+        {
+          "doc": "calc1",
+          "page": 494
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 493,
+          "text": "From Corollary 2 of the Mean Value Theorem, we know that if F and G are differentiable functions such that F′(x) = G′(x), then F(x) −G(x) = C for some constant C."
+        },
+        {
+          "doc": "calc1",
+          "page": 394,
+          "text": "Theorem 4.7: Corollary 2: Constant Difference Theorem"
+        },
+        {
+          "doc": "calc1",
+          "page": 494,
+          "text": "Theorem 4.14: General Form of an Antiderivative"
+        }
+      ],
+      "queries": [
+        "every antiderivative differs by a constant",
+        "Corollary 2 Constant Difference Theorem",
+        "General Form of an Antiderivative"
+      ]
+    },
+    {
+      "id": "NM1",
+      "category": "near_miss",
+      "lang": "en",
+      "question": "Does the Mean Value Theorem in Calculus Volume 1 require f to be differentiable at the endpoints a and b? Quote its hypotheses.",
+      "gold": "No. Theorem 4.5 requires f to be continuous over the closed interval [a, b] and differentiable over the open interval (a, b); it then gives c in (a, b) with f′(c) = (f(b) − f(a))/(b − a).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 390
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 390,
+          "text": "Let f be continuous over the closed interval [a, b] and differentiable over the open interval (a, b)."
+        }
+      ],
+      "queries": [
+        "Mean Value Theorem hypotheses"
+      ]
+    },
+    {
+      "id": "NM2",
+      "category": "near_miss",
+      "lang": "en",
+      "question": "In Calculus Volume 1, does the Intermediate Value Theorem promise a point c strictly inside (a, b), the way Rolle's theorem does?",
+      "gold": "No. The Intermediate Value Theorem (Theorem 2.11) gives a number c in the closed interval [a, b] with f(c) = z. Rolle's theorem (Theorem 4.4) is the one that gives c in the open interval (a, b).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 196
+        },
+        {
+          "doc": "calc1",
+          "page": 387
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 196,
+          "text": "then there is a number c in ⎡ ⎣a, b ⎤ ⎦satisfying f(c) = z"
+        },
+        {
+          "doc": "calc1",
+          "page": 387,
+          "text": "There then exists at least one c ∈(a, b) such that f′(c) = 0."
+        }
+      ],
+      "queries": [
+        "Intermediate Value Theorem statement",
+        "Rolle's theorem statement"
+      ]
+    },
+    {
+      "id": "NM3",
+      "category": "near_miss",
+      "lang": "en",
+      "question": "According to Calculus Volume 1, if f′(c) = 0 and f″(c) = 0, does f have an inflection point at c?",
+      "gold": "Not necessarily. The Second Derivative Test (Theorem 4.11) says that when f″(c) = 0 the test is inconclusive: f may have a local maximum, a local minimum or neither at c. The book's examples are x³ (neither), x⁴ (local minimum) and −x⁴ (local maximum).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 408
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 408,
+          "text": "If f″(c) = 0, then the test is inconclusive. Note that for case iii. when f″(c) = 0, then f may have a local maximum, local minimum, or neither at c."
+        }
+      ],
+      "queries": [
+        "second derivative test inconclusive"
+      ]
+    },
+    {
+      "id": "NM4",
+      "category": "near_miss",
+      "lang": "en",
+      "question": "In the power series chapter's example on normally distributed test scores (mean 100, standard deviation 50, a score between 100 and 200), how many terms of the Maclaurin series does the solution actually use, what probability does it estimate, and how accurate does it say the estimate is?",
+      "gold": "The example's statement asks for the first six terms, but the solution says it uses the first five terms. It estimates the probability as approximately 0.4922, accurate to within about 0.00546 by the alternating series test (Example 6.23).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 150
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 150,
+          "type": "drawn",
+          "anchor": "Using Maclaurin Series to Approximate a Probability",
+          "drawn": [
+            "0.4922",
+            "0.00546"
+          ]
+        }
+      ],
+      "queries": [
+        "Maclaurin series normal distribution probability test scores"
+      ]
+    },
+    {
+      "id": "NM5",
+      "category": "near_miss",
+      "lang": "en",
+      "question": "What does Theorem 5.3 in the sequences and series chapter state?",
+      "gold": "Theorem 5.3, Continuous Functions Defined on Convergent Sequences: if a sequence {a_n} converges to L and f is continuous at L, then there is an integer N such that f is defined at all a_n for n ≥ N, and the sequence {f(a_n)} converges to f(L). (Not Calculus Volume 1's Theorem 5.3, the Mean Value Theorem for Integrals.)",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 11
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 11,
+          "text": "Theorem 5.3 Continuous Functions Defined on Convergent Sequences"
+        }
+      ],
+      "queries": [
+        "Theorem 5.3 continuous functions defined on convergent sequences"
+      ]
+    },
+    {
+      "id": "NM6",
+      "category": "near_miss",
+      "lang": "en",
+      "question": "In Calculus Volume 1's cabin-to-island example (run at 8 mph, swim at 3 mph), is it quickest to run the whole 6 miles along the shore? How far should the visitor run, and which travel times does the book compare?",
+      "gold": "No. The minimum is at x = 6 − 6/√55 ≈ 5.19 mi of running, taking T ≈ 1.368 h. Running all 6 miles takes T(6) ≈ 1.417 h and swimming all the way T(0) ≈ 2.108 h (Example 4.34).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 453
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 453,
+          "text": "We find that T(0) ≈2.108 h and T(6) ≈1.417 h, whereas T⎛ ⎝6 −6/ 55⎞ ⎠≈1.368 h. Therefore, we conclude that T has a local minimum at x ≈5.19 mi."
+        }
+      ],
+      "queries": [
+        "minimizing travel time island cabin run swim"
+      ]
+    },
+    {
+      "id": "NM7",
+      "category": "near_miss",
+      "lang": "en",
+      "question": "Does the alternating series test show that the sum of (−1)^(n+1) n/(n+1) converges, according to the series chapter?",
+      "gold": "No. Since n/(n+1) does not tend to 0, the alternating series test cannot be applied; the book uses the nth term test for divergence instead, and the series diverges (Example 5.19 b).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 67
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 67,
+          "text": "we cannot apply the alternating series test. Instead, we use the nth term test for divergence."
+        }
+      ],
+      "queries": [
+        "alternating series test n/(n+1) diverges"
+      ]
+    },
+    {
+      "id": "NM8",
+      "category": "near_miss",
+      "lang": "en",
+      "question": "What is the limit of (x² + 5)/(3x + 4) as x → 1 in Calculus Volume 1's example, and what wrong value does it say L'Hôpital's rule would give?",
+      "gold": "The limit is 6/7. L'Hôpital's rule does not apply because the numerator and denominator do not both tend to 0 or both to infinity; applying it anyway would wrongly give 2/3 (Example 4.40).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 467
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 467,
+          "text": "we cannot apply L’Hôpital’s rule. If we try to do so, we get d dx ⎛ ⎝x2 + 5⎞ ⎠= 2x and d dx(3x + 4) = 3. At which point we would conclude erroneously that lim x →1 x2 + 5 3x + 4 = lim x →1 2x 3 = 2 3."
+        }
+      ],
+      "queries": [
+        "when L'Hôpital's rule does not apply"
+      ]
+    },
+    {
+      "id": "N1",
+      "category": "numeric",
+      "lang": "en",
+      "question": "A cube's side is measured as 5 cm with an accuracy of 0.1 cm. Using Calculus Volume 1's worked example, what is the error in the volume estimated with differentials, and what range does the actual error fall in?",
+      "gold": "The differential estimate is −7.5 ≤ dV ≤ 7.5 cm³ (dV = 3x²dx). The actual volumes are 117.649 cm³ (4.9 cm) and 132.651 cm³ (5.1 cm) against 125, so −7.351 ≤ ΔV ≤ 7.651 (Example 4.10).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 369
+        },
+        {
+          "doc": "calc1",
+          "page": 370
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 369,
+          "text": "Therefore, −7.5 ≤dV ≤7.5."
+        },
+        {
+          "doc": "calc1",
+          "page": 370,
+          "text": "That is, −7.351 ≤ΔV ≤7.651."
+        }
+      ],
+      "queries": [
+        "volume of a cube side measured 5 cm accuracy 0.1 cm"
+      ]
+    },
+    {
+      "id": "N2",
+      "category": "numeric",
+      "lang": "en",
+      "question": "In Calculus Volume 1's car rental example, what daily price maximises revenue, and what are the revenues at that price and at the two ends of the allowed price range?",
+      "gold": "n(p) = 1000 − 5p for 50 ≤ p ≤ 200, R(p) = −5p² + 1000p. The maximum is at p = $100 with R = $50,000; R(50) = $37,500 and R(200) = $0 (Example 4.35).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 454
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 454,
+          "text": "When p = 100, R(100) = $50,000. When p = 50, R(p) = $37,500. When p = 200, R(p) = $0."
+        }
+      ],
+      "queries": [
+        "car rental company maximizing revenue"
+      ]
+    },
+    {
+      "id": "N3",
+      "category": "numeric",
+      "lang": "en",
+      "question": "In Calculus Volume 1, a car travelling at 88 ft/s brakes with a constant deceleration of 15 ft/s². How long does it take to stop and how far does it travel, to the book's precision?",
+      "gold": "It stops after t = 88/15 s (about 5.87 s) and travels s(88/15) ≈ 258.133 ft (Example 4.54).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 503
+        },
+        {
+          "doc": "calc1",
+          "page": 504
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 503,
+          "text": "Solving −15t + 88 = 0, we obtain t = 88 15 sec."
+        },
+        {
+          "doc": "calc1",
+          "page": 504,
+          "text": "After t = 88 15 sec, the position is s⎛ ⎝88 15 ⎞ ⎠≈258.133 ft."
+        }
+      ],
+      "queries": [
+        "decelerating car 88 ft/sec brakes"
+      ]
+    },
+    {
+      "id": "N4",
+      "category": "numeric",
+      "lang": "en",
+      "question": "A rock is dropped from 100 ft in Calculus Volume 1's Mean Value Theorem example. When does it hit the ground, what is its average velocity, and at what time does its instantaneous velocity equal that average?",
+      "gold": "s(t) = −16t² + 100. It hits the ground at t = 5/2 s; the average velocity is −40 ft/s; s′(c) = −32c = −40 gives c = 5/4 s (Example 4.16).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 393
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 393,
+          "text": "Solving this equation for c, we have c = 5 4. Therefore, 5 4 sec after the rock is dropped, the instantaneous velocity equals the average velocity of the rock during its free fall: −40 ft/sec."
+        }
+      ],
+      "queries": [
+        "rock dropped from 100 ft Mean Value Theorem velocity"
+      ]
+    },
+    {
+      "id": "N5",
+      "category": "numeric",
+      "lang": "en",
+      "question": "A pond is stocked with 500 fish and holds 1000 after 6 months. In Calculus Volume 1's example, how long until there are 10,000 fish?",
+      "gold": "With a 6-month doubling time, k = ln 2 / 6 and t = 6 ln 20 / ln 2 ≈ 25.93 months, a little more than 2 years (Example 6.44).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 746
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 746,
+          "text": "The owner’s friends have to wait 25.93 months (a little more than 2 years) to fish in the pond."
+        }
+      ],
+      "queries": [
+        "fish pond doubling time 10,000 fish"
+      ]
+    },
+    {
+      "id": "N6",
+      "category": "numeric",
+      "lang": "en",
+      "question": "Using Newton's method to approximate √2 from x0 = 2, what values of x1 to x5 does Calculus Volume 1 report, and when does it stop?",
+      "gold": "x1 = 1.5, x2 ≈ 1.416666667, x3 ≈ 1.414215686, x4 ≈ 1.414213562, x5 ≈ 1.414213562; since x4 and x5 agree, it stops there (Example 4.47).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 483
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 483,
+          "text": "x1 = 1.5 x2 ≈1.416666667 x3 ≈1.414215686 x4 ≈1.414213562 x5 ≈1.414213562. Since we obtained the same value for x4 and x5"
+        }
+      ],
+      "queries": [
+        "Newton's method approximate square root of 2"
+      ]
+    },
+    {
+      "id": "N7",
+      "category": "numeric",
+      "lang": "en",
+      "question": "An open-top box is made from a 24 in by 36 in sheet of cardboard by cutting equal squares from the corners. What side length of square maximises the volume in Calculus Volume 1, and what is the maximum volume, exactly and approximately?",
+      "gold": "x = 10 − 2√7 in (about 4.71 in); the maximum volume is V = 640 + 448√7 ≈ 1825 in³ (Example 4.33).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 450
+        },
+        {
+          "doc": "calc1",
+          "page": 451
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 450,
+          "text": "the length is 36 −2x inches, and the width is 24 −2x inches."
+        },
+        {
+          "doc": "calc1",
+          "page": 451,
+          "text": "The maximum volume is V(10 −2 7) = 640 + 448 7 ≈1825 in.3"
+        }
+      ],
+      "queries": [
+        "maximizing the volume of an open-top box cardboard"
+      ]
+    },
+    {
+      "id": "N8",
+      "category": "numeric",
+      "lang": "en",
+      "question": "What does Calculus Volume 1 give as the 74th derivative of sin x, and how does it get there?",
+      "gold": "−sin x: the derivatives of sin x repeat every four, 74 = 4(18) + 2, so the 74th derivative equals the second derivative, −sin x (Example 3.46).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 292
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 292,
+          "text": "74 = 4(18) + 2, so d74 dx74(sinx) = d72 + 2 dx72 + 2(sinx) = d2 dx2(sinx) = −sinx."
+        }
+      ],
+      "queries": [
+        "74th derivative of sin x"
+      ]
+    },
+    {
+      "id": "G1",
+      "category": "drawn",
+      "lang": "en",
+      "question": "In the series chapter's table comparing the sum of 1/(n − 1/2) with the harmonic series, what are the two partial sums for k = 8?",
+      "gold": "For k = 8 the partial sum of 1/(n − 1/2) is 4.0436 and that of the harmonic series 1/n is 2.7179 (Table 5.2).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 56
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 56,
+          "type": "drawn",
+          "anchor": "Table 5.2 Comparing a series with the harmonic series",
+          "drawn": [
+            "4.0436",
+            "2.7179"
+          ]
+        }
+      ],
+      "queries": [
+        "comparing a series with the harmonic series table"
+      ]
+    },
+    {
+      "id": "G2",
+      "category": "drawn",
+      "lang": "en",
+      "question": "In the series chapter's table comparing the sum of 1/(n² + 1) with the p-series for p = 2, at which k does the partial sum of 1/n² first exceed 1.5, and what is the partial sum of 1/(n² + 1) at that k?",
+      "gold": "At k = 7, where the partial sum of 1/n² is 1.5118 (it is 1.4914 at k = 6); the partial sum of 1/(n² + 1) at k = 7 is 0.9443 (Table 5.1).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 56
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 56,
+          "type": "drawn",
+          "anchor": "Table 5.1 Comparing a series with a p-series (p = 2)",
+          "drawn": [
+            "1.5118",
+            "1.4914",
+            "0.9443"
+          ]
+        }
+      ],
+      "queries": [
+        "comparing a series with a p-series table"
+      ]
+    },
+    {
+      "id": "G3",
+      "category": "drawn",
+      "lang": "en",
+      "question": "According to the power series chapter's table of Maclaurin series for common functions, what are the intervals of convergence for ln(1 + x), tan⁻¹x and (1 + x)^r, and what series does it give for ln(1 + x)?",
+      "gold": "ln(1 + x): −1 < x ≤ 1, series Σ_{n=1}^∞ (−1)^(n+1) xⁿ/n. tan⁻¹x: −1 ≤ x ≤ 1. (1 + x)^r: −1 < x < 1 (Table 6.1).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 144
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 144,
+          "type": "drawn",
+          "anchor": "Table 6.1 Maclaurin Series for Common Functions",
+          "drawn": [
+            "−1 < x ≤ 1",
+            "−1 ≤ x ≤ 1"
+          ]
+        }
+      ],
+      "queries": [
+        "Maclaurin series for common functions interval of convergence"
+      ]
+    },
+    {
+      "id": "G4",
+      "category": "drawn",
+      "lang": "en",
+      "question": "Using the fifth Maclaurin polynomial for sin x, what estimate of sin(π/18) does the power series chapter get, what error bound, and for which x is that polynomial accurate to within 0.0001?",
+      "gold": "sin(π/18) ≈ 0.173648, with error at most 9.8 × 10⁻¹⁰; the fifth Maclaurin polynomial is within 0.0001 for |x| < 0.907 (Example 6.14).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 134
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 134,
+          "type": "drawn",
+          "anchor": "Approximating sin x Using Maclaurin Polynomials",
+          "drawn": [
+            "0.173648",
+            "0.907"
+          ]
+        }
+      ],
+      "queries": [
+        "approximating sin x using Maclaurin polynomials"
+      ]
+    },
+    {
+      "id": "G5",
+      "category": "drawn",
+      "lang": "en",
+      "question": "In the series chapter's summary table of convergence tests, which test is said never to prove convergence, and what does the table say the ratio test concludes when its limit is exactly 1?",
+      "gold": "The Divergence Test cannot prove convergence of a series (if the limit of the terms is 0 the test is inconclusive; otherwise the series diverges). For the ratio test, ρ = 1 is inconclusive (Table 5.3).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 84
+        },
+        {
+          "doc": "calc2",
+          "page": 85
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 84,
+          "text": "This test cannot prove convergence of a series."
+        },
+        {
+          "doc": "calc2",
+          "page": 85,
+          "type": "drawn",
+          "anchor": "Often used for series involving factorials or exponentials.",
+          "drawn": [
+            "ρ = 1"
+          ]
+        }
+      ],
+      "queries": [
+        "summary of convergence tests table"
+      ]
+    },
+    {
+      "id": "G6",
+      "category": "drawn",
+      "lang": "en",
+      "question": "What bound does the series chapter give for the error R₁₀ when the sum of (−1)^(n+1)/n² is approximated by its tenth partial sum?",
+      "gold": "|R₁₀| ≤ b₁₁ = 1/11² ≈ 0.008265, by the remainder estimate for alternating series (Theorem 5.14, Example 5.20).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 68
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 68,
+          "type": "drawn",
+          "anchor": "Estimating the Remainder of an Alternating Series",
+          "drawn": [
+            "0.008265"
+          ]
+        }
+      ],
+      "queries": [
+        "estimating the remainder of an alternating series"
+      ]
+    },
+    {
+      "id": "G7",
+      "category": "drawn",
+      "lang": "en",
+      "question": "State Taylor's Theorem with Remainder as the power series chapter gives it: the formula for R_n(x) and the error bound.",
+      "gold": "Theorem 6.7: if f is n + 1 times differentiable on an interval I containing a, and p_n is the nth Taylor polynomial at a, then for each x in I there is c between a and x with R_n(x) = f^(n+1)(c)/(n+1)! · (x − a)^(n+1). If |f^(n+1)(x)| ≤ M on I, then |R_n(x)| ≤ M/(n+1)! · |x − a|^(n+1).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 131
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 131,
+          "type": "drawn",
+          "anchor": "Taylor’s Theorem with Remainder",
+          "drawn": [
+            "(n + 1)!",
+            "R n (x) = f"
+          ]
+        }
+      ],
+      "queries": [
+        "Taylor's theorem with remainder"
+      ]
+    },
+    {
+      "id": "G8",
+      "category": "drawn",
+      "lang": "en",
+      "question": "State the ratio test exactly as the series chapter gives it, including the definition of ρ and all three cases.",
+      "gold": "Theorem 5.16: for a series with nonzero terms let ρ = lim |a_(n+1)/a_n|. (i) If 0 ≤ ρ < 1 the series converges absolutely. (ii) If ρ > 1 or ρ = ∞ it diverges. (iii) If ρ = 1 the test does not provide any information.",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 78
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 78,
+          "type": "drawn",
+          "anchor": "iii. If the test does not provide any information.",
+          "drawn": [
+            "0 ≤ ρ < 1",
+            "ρ > 1"
+          ]
+        }
+      ],
+      "queries": [
+        "ratio test statement"
+      ]
+    },
+    {
+      "id": "G9",
+      "category": "drawn",
+      "lang": "en",
+      "question": "What does the sequence (1 + 4/n)ⁿ converge to in the sequences section, and how does the book evaluate it?",
+      "gold": "It converges to e⁴. The book takes the function (1 + 4/x)^x, of the indeterminate form 1^∞, sets y equal to its limit, takes ln, rewrites x ln(1 + 4/x) as ln(1 + 4/x)/(1/x) and applies L'Hôpital's rule to get 4, so ln y = 4 and y = e⁴ (Example 5.3 d).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 10
+        },
+        {
+          "doc": "calc2",
+          "page": 11
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 10,
+          "text": "This function has the indeterminate form"
+        },
+        {
+          "doc": "calc2",
+          "page": 11,
+          "type": "drawn",
+          "anchor": "rewrite it as a fraction to apply",
+          "drawn": [
+            "e4"
+          ]
+        }
+      ],
+      "queries": [
+        "limit of (1 + 4/n)^n sequence"
+      ]
+    },
+    {
+      "id": "G10",
+      "category": "drawn",
+      "lang": "en",
+      "question": "Which series for π does the series chapter's student project attribute to Gregory and Leibniz, roughly when was it discovered, and which Maclaurin series does it follow from?",
+      "gold": "π = 4 Σ_{n=1}^∞ (−1)^(n+1)/(2n − 1) = 4 − 4/3 + 4/5 − 4/7 + 4/9 − ⋯, discovered in the late 1600s; it follows from the Maclaurin series for tan⁻¹x.",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 85
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 85,
+          "type": "drawn",
+          "anchor": "was discovered by Gregory and Leibniz in the late",
+          "drawn": [
+            "1600s",
+            "4 −"
+          ]
+        }
+      ],
+      "queries": [
+        "series converging to pi Gregory and Leibniz"
+      ]
+    },
+    {
+      "id": "BG8",
+      "category": "bg_paraphrase",
+      "lang": "bg",
+      "question": "Кое измерване има по-голяма процентна грешка според първия том: стълба, измерена 63 инча при истинска височина 62, или картон, измерен 8,25 инча при истинска ширина 8? Какви са двете абсолютни грешки?",
+      "gold": "Картонът: абсолютна грешка 1/4 инча, относителна 0,25/8 = 1/32, т.е. 3,1%. Стълбата: абсолютна грешка 1 инч, относителна 1/62 = 0,016, т.е. 1,6%. Процентната грешка на картона е по-голяма, макар абсолютната да е по-малка.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 370
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 370,
+          "text": "Therefore, the percentage error in the measurement of the cardboard is larger, even though 0.25 in. is less than 1 in."
+        }
+      ],
+      "queries": [
+        "процентна грешка стълба картон"
+      ]
+    },
+    {
+      "id": "BG1",
+      "category": "bg_paraphrase",
+      "lang": "bg",
+      "question": "Астронавт измерва радиуса на Земята на 4000 мили с грешка до 80 мили. Ако от това се смята обемът на планетата като на кълбо, каква относителна и каква процентна грешка дава оценката с диференциали в първия том?",
+      "gold": "Относителната грешка е 0,06, а процентната 6% (dV = 4πr²dr, dV/V между −0,06 и 0,06; пример 4.11).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 371
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 371,
+          "text": "The relative error is 0.06 and the percentage error is 6%."
+        }
+      ],
+      "queries": [
+        "относителна грешка радиус на Земята обем"
+      ]
+    },
+    {
+      "id": "BG2",
+      "category": "bg_paraphrase",
+      "lang": "bg",
+      "question": "Ако членовете на един ред от някое място нататък са неотрицателни и не по-големи от членовете на ред, за който знаем, че е сходящ, какво може да се каже за първия ред според главата за редове? А в обратната посока, с разходящ ред?",
+      "gold": "Първият ред също е сходящ: ако 0 ≤ a_n ≤ b_n за всички n ≥ N и Σb_n е сходящ, то Σa_n е сходящ. Обратно, ако a_n ≥ b_n ≥ 0 за n ≥ N и Σb_n е разходящ, то Σa_n е разходящ (теорема 5.11, критерий за сравнение).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 56
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 56,
+          "type": "drawn",
+          "anchor": "Theorem 5.11 Comparison Test",
+          "drawn": [
+            "0 ≤ a n ≤ b n"
+          ]
+        }
+      ],
+      "queries": [
+        "критерий за сравнение на редове"
+      ]
+    },
+    {
+      "id": "BG3",
+      "category": "bg_paraphrase",
+      "lang": "bg",
+      "question": "Каква е средната стойност на функцията 8 − 2x на отсечката от 0 до 4 и в коя точка функцията я достига, според примера в първия том?",
+      "gold": "Средната стойност е 4 (лицето на триъгълника 16, умножено по 1/4), и тя се достига при c = 2, защото f(2) = 4 (пример 5.15).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 558
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 558,
+          "text": "Thus, the average value of the function is 1 4(16) = 4."
+        }
+      ],
+      "queries": [
+        "средна стойност на функцията 8 − 2x на [0, 4]"
+      ]
+    },
+    {
+      "id": "BG4",
+      "category": "bg_paraphrase",
+      "lang": "bg",
+      "question": "Кога в първия том е позволено да заменим границата на частно от две функции с границата на частното на производните им, в случая когато и числителят, и знаменателят клонят към нула?",
+      "gold": "Правилото на L'Hôpital за случая 0/0 (теорема 4.12): f и g са диференцируеми в отворен интервал около a, освен евентуално в a; границите на f и g при x → a са 0; тогава границата на f/g е равна на границата на f′/g′, ако дясната граница съществува или е ±∞. Важи и за едностранни граници и при a = ±∞.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 463
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 463,
+          "text": "Suppose f and g are differentiable functions over an open interval containing a, except possibly at a."
+        }
+      ],
+      "queries": [
+        "правило на Лопитал граница на частно 0/0"
+      ]
+    },
+    {
+      "id": "BG5",
+      "category": "bg_paraphrase",
+      "lang": "bg",
+      "question": "Фигура се строи, като от всяка страна на равностранен триъгълник се маха средната третина и на нейно място се слага по-малък триъгълник навън, и така безкрайно. Какви са периметърът и лицето на граничната фигура според главата за редове?",
+      "gold": "Това е снежинката на Кох (пример 5.11). Периметърът е L_n = 3(4/3)^n и клони към безкрайност. Лицето е 2√3/5 (A_n = (√3/4)[8/5 − (3/5)(4/9)^n]), т.е. крайно, при начален триъгълник с лице √3/4.",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 31
+        },
+        {
+          "doc": "calc2",
+          "page": 32
+        },
+        {
+          "doc": "calc2",
+          "page": 33
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 31,
+          "text": "The limiting figure as ∞ is known as Koch’s snowflake."
+        },
+        {
+          "doc": "calc2",
+          "page": 33,
+          "type": "drawn",
+          "anchor": "Therefore, the area of Koch’s snowflake is",
+          "drawn": [
+            "2√3"
+          ]
+        }
+      ],
+      "queries": [
+        "периметър и лице на снежинката на Кох"
+      ]
+    },
+    {
+      "id": "BG6",
+      "category": "bg_paraphrase",
+      "lang": "bg",
+      "question": "Според първия том как може да се оцени корен квадратен от 9,1 с допирателната към графиката на корен квадратен в точката 9 и колко близо е резултатът до този от калкулатор?",
+      "gold": "L(x) = 3 + (1/6)(x − 9), така че √9,1 ≈ 3,0167; калкулаторът дава 3,0166 (пример 4.5).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 364
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 364,
+          "text": "Using a calculator, the value of 9.1 to four decimal places is 3.0166. The value given by the linear approximation, 3.0167, is very close"
+        }
+      ],
+      "queries": [
+        "линейно приближение на корен квадратен от 9,1"
+      ]
+    },
+    {
+      "id": "BG7",
+      "category": "bg_paraphrase",
+      "lang": "bg",
+      "question": "При какви условия редуващ се ред е сходящ според главата за редове и колко голяма може да е грешката, ако спрем след N-тия член?",
+      "gold": "Критерият за редуващи се редове (теорема 5.13): Σ(−1)^(n+1) b_n е сходящ, ако 0 < b_(n+1) ≤ b_n за всички n ≥ 1 и lim b_n = 0. Тогава грешката |R_N| = |S − S_N| ≤ b_(N+1), т.е. не надминава следващия член (теорема 5.14).",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 67
+        },
+        {
+          "doc": "calc2",
+          "page": 68
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 67,
+          "text": "This is known as the alternating series test."
+        },
+        {
+          "doc": "calc2",
+          "page": 68,
+          "text": "the error in approximating the infinite series by the"
+        }
+      ],
+      "queries": [
+        "критерий за редуващи се редове",
+        "грешка при редуващ се ред"
+      ]
+    },
+    {
+      "id": "X1",
+      "category": "cross_doc",
+      "lang": "en",
+      "question": "Which theorem does the power series chapter's proof of Taylor's Theorem with Remainder apply to its auxiliary function g, and how does Calculus Volume 1 state that theorem, with its number?",
+      "gold": "Rolle's theorem. Calculus Volume 1, Theorem 4.4: if f is continuous over [a, b], differentiable over (a, b) and f(a) = f(b), then there is at least one c in (a, b) with f′(c) = 0.",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 131
+        },
+        {
+          "doc": "calc1",
+          "page": 387
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 131,
+          "text": "We claim that g satisfies the criteria of Rolle’s theorem."
+        },
+        {
+          "doc": "calc1",
+          "page": 387,
+          "text": "Theorem 4.4: Rolle’s Theorem Let f be a continuous function over the closed interval [a, b] and differentiable over the open interval (a, b) such that f(a) = f(b)."
+        }
+      ],
+      "queries": [
+        "proof of Taylor's theorem Rolle's theorem",
+        "Rolle's theorem statement"
+      ]
+    },
+    {
+      "id": "X2",
+      "category": "cross_doc",
+      "lang": "en",
+      "question": "The sequences section evaluates the limit of (1 + 4/n)ⁿ with L'Hôpital's rule. Which case of the rule does it end up using, and what hypotheses does Calculus Volume 1 attach to that case?",
+      "gold": "After taking logarithms it rewrites the limit as ln(1 + 4/x)/(1/x), of the form 0/0, and applies L'Hôpital's rule to get 4 (so the limit is e⁴). Calculus Volume 1's Theorem 4.12 (0/0 case): f and g differentiable on an open interval containing a, except possibly at a, both limits 0, and then lim f/g = lim f′/g′ provided the right-hand limit exists or is ±∞; it also holds for one-sided limits and a = ±∞.",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 11
+        },
+        {
+          "doc": "calc1",
+          "page": 463
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 11,
+          "text": "we are able to apply L’Hôpital’s rule"
+        },
+        {
+          "doc": "calc1",
+          "page": 463,
+          "text": "Theorem 4.12: L’Hôpital’s Rule (0/0 Case)"
+        }
+      ],
+      "queries": [
+        "limit of (1 + 4/n)^n L'Hôpital's rule",
+        "L'Hôpital's rule 0/0 case"
+      ]
+    },
+    {
+      "id": "X3",
+      "category": "cross_doc",
+      "lang": "en",
+      "question": "Calculus Volume 1 estimates √9.1 with a linear approximation, and the power series chapter estimates the cube root of 11 with Taylor polynomials. Give both estimates and the error bounds the power series chapter derives.",
+      "gold": "Volume 1: L(x) = 3 + (x − 9)/6 gives √9.1 ≈ 3.0167 (calculator 3.0166). Power series chapter, f(x) = ∛x at 8: p₁(11) = 2.25 and p₂(11) = 2.21875, with |R₁(11)| ≤ 0.03125 and |R₂(11)| ≤ 0.0065104 (Example 6.13).",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 364
+        },
+        {
+          "doc": "calc2",
+          "page": 133
+        },
+        {
+          "doc": "calc2",
+          "page": 134
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 364,
+          "text": "The value given by the linear approximation, 3.0167"
+        },
+        {
+          "doc": "calc2",
+          "page": 133,
+          "type": "drawn",
+          "anchor": "The graphs of",
+          "drawn": [
+            "2.21875",
+            "0.03125"
+          ]
+        },
+        {
+          "doc": "calc2",
+          "page": 134,
+          "type": "drawn",
+          "anchor": "Find the first and second Taylor polynomials for",
+          "drawn": [
+            "0.0065104"
+          ]
+        }
+      ],
+      "queries": [
+        "linear approximation estimate square root of 9.1",
+        "Taylor polynomials estimate cube root of 11"
+      ]
+    },
+    {
+      "id": "X4",
+      "category": "cross_doc",
+      "lang": "en",
+      "question": "The Bulgarian Wikipedia article in this project gives a formula for the n-th derivative of a product. Write it down, and give the first-derivative case as Calculus Volume 1 states it, with its theorem number.",
+      "gold": "The article's Leibniz formula: (uv)^(n) = Σ_{k=0}^{n} C(n,k) u^(n−k) v^(k). Calculus Volume 1, Theorem 3.5 (Product Rule): if j(x) = f(x)g(x) then j′(x) = f′(x)g(x) + g′(x)f(x).",
+      "pages": [
+        {
+          "doc": "bg",
+          "page": 2
+        },
+        {
+          "doc": "calc1",
+          "page": 261
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "bg",
+          "page": 2,
+          "text": "формула на Лайбниц"
+        },
+        {
+          "doc": "calc1",
+          "page": 261,
+          "text": "That is, if j(x) = f(x)g(x), then j′(x) = f′(x)g(x) + g′(x)f(x)."
+        }
+      ],
+      "queries": [
+        "формула на Лайбниц производна на произведение",
+        "product rule"
+      ]
+    },
+    {
+      "id": "X5",
+      "category": "cross_doc",
+      "lang": "bg",
+      "question": "Как статията от българската Уикипедия записва производната на тангенс и как същата производна е записана в първия том на учебника, под коя теорема?",
+      "gold": "Статията: (tg x)′ = 1/cos²x. Учебникът, теорема 3.9 (формула 3.13): d/dx(tan x) = sec²x, което е същото, защото sec x = 1/cos x.",
+      "pages": [
+        {
+          "doc": "bg",
+          "page": 2
+        },
+        {
+          "doc": "calc1",
+          "page": 289
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "bg",
+          "page": 2,
+          "text": "(тангенс)"
+        },
+        {
+          "doc": "calc1",
+          "page": 289,
+          "text": "(3.13) d dx(tanx) = sec2 x"
+        }
+      ],
+      "queries": [
+        "производна на тангенс",
+        "производна на tg x"
+      ]
+    },
+    {
+      "id": "X6",
+      "category": "cross_doc",
+      "lang": "en",
+      "question": "The Bulgarian article gives an example of a function that has a first derivative but no second derivative at 0. What are f and f′ there, and which function does Calculus Volume 1 use to show that a function continuous at 0 need not be differentiable there?",
+      "gold": "Article: f(x) = x² for x ≥ 0 and −x² for x ≤ 0; f′(x) = 2x for x ≥ 0 and −2x for x ≤ 0 (that is 2|x|), which has no derivative at 0. Calculus Volume 1 uses f(x) = |x|, continuous but not differentiable at 0 (Figure 3.14); it also mentions the cube root, with a vertical tangent at 0.",
+      "pages": [
+        {
+          "doc": "bg",
+          "page": 4
+        },
+        {
+          "doc": "calc1",
+          "page": 246
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "bg",
+          "page": 4,
+          "text": "f′(x) няма производна в нулата."
+        },
+        {
+          "doc": "calc1",
+          "page": 246,
+          "text": "Figure 3.14 The function f(x) = |x| is continuous at 0 but is not differentiable at 0."
+        }
+      ],
+      "queries": [
+        "функция няма втора производна в нулата",
+        "continuous but not differentiable at 0 |x|"
+      ]
+    },
+    {
+      "id": "X7",
+      "category": "cross_doc",
+      "lang": "en",
+      "question": "What does the Bulgarian article call the ratio Δy/Δx, and how does Calculus Volume 1 define the derivative of f at a? Give both of the book's forms.",
+      "gold": "The article calls Δy/Δx the difference quotient (диференчно частно) and defines the derivative as its limit as Δx → 0. Calculus Volume 1: f′(a) = lim_{x→a} (f(x) − f(a))/(x − a) (3.5), or equivalently f′(a) = lim_{h→0} (f(a + h) − f(a))/h (3.6), provided the limit exists.",
+      "pages": [
+        {
+          "doc": "bg",
+          "page": 1
+        },
+        {
+          "doc": "calc1",
+          "page": 228
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "bg",
+          "page": 1,
+          "text": "се нарича диференчно частно."
+        },
+        {
+          "doc": "calc1",
+          "page": 228,
+          "text": "The derivative of the function f(x) at a, denoted by f′(a), is defined by (3.5)"
+        }
+      ],
+      "queries": [
+        "диференчно частно",
+        "definition of the derivative at a point"
+      ]
+    },
+    {
+      "id": "X8",
+      "category": "cross_doc",
+      "lang": "en",
+      "question": "How does each of the two calculus texts in this project get at the number e: Calculus Volume 1 through the logarithm, and the power series chapter through a series? Give the definition, the series, and Volume 1's approximate value.",
+      "gold": "Volume 1 defines e as the number with ln e = 1, where ln x is the integral of 1/t from 1 to x, and gives e ≈ 2.71828182846. The power series chapter's Table 6.1 gives e^x = Σ_{n=0}^∞ xⁿ/n! for all real x, so e = Σ 1/n!.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 733
+        },
+        {
+          "doc": "calc1",
+          "page": 734
+        },
+        {
+          "doc": "calc2",
+          "page": 144
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 733,
+          "text": "The number e is defined to be the real number such that ln e = 1."
+        },
+        {
+          "doc": "calc1",
+          "page": 734,
+          "text": "e ≈2.71828182846"
+        },
+        {
+          "doc": "calc2",
+          "page": 144,
+          "type": "drawn",
+          "anchor": "Table 6.1 Maclaurin Series for Common Functions",
+          "drawn": [
+            "n!"
+          ]
+        }
+      ],
+      "queries": [
+        "definition of the number e ln e = 1",
+        "Maclaurin series for e^x"
+      ]
+    },
+    {
+      "id": "L1",
+      "category": "long",
+      "lang": "en",
+      "question": "Write a detailed study guide to the convergence tests in the sequences and series chapter (sections 5.3 to 5.6): for each test, its exact conditions and conclusions, when to use it, a worked example from the book, and the page.",
+      "gold": "Covers the divergence test, integral test, p-series, comparison and limit comparison tests, alternating series test with its remainder estimate, absolute and conditional convergence, and the ratio and root tests, with correct conditions.",
+      "pages": [
+        {
+          "doc": "calc2",
+          "page": 42
+        },
+        {
+          "doc": "calc2",
+          "page": 45
+        },
+        {
+          "doc": "calc2",
+          "page": 56
+        },
+        {
+          "doc": "calc2",
+          "page": 67
+        },
+        {
+          "doc": "calc2",
+          "page": 68
+        },
+        {
+          "doc": "calc2",
+          "page": 78
+        },
+        {
+          "doc": "calc2",
+          "page": 84
+        },
+        {
+          "doc": "calc2",
+          "page": 85
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc2",
+          "page": 45,
+          "text": "Integral Test Suppose ∞ is a series with positive terms"
+        },
+        {
+          "doc": "calc2",
+          "page": 84,
+          "text": "Table 5.3 Summary of Convergence Tests"
+        }
+      ],
+      "rubric": [
+        "Divergence (nth term) test: if the terms do not tend to 0 the series diverges; if they do, the test is inconclusive and can never prove convergence.",
+        "Integral test with all three conditions: f continuous, decreasing (eventually) and positive with a_n = f(n); the series and the improper integral both converge or both diverge.",
+        "p-series: the sum of 1/n^p converges for p > 1 and diverges for p ≤ 1, with the harmonic series as the p = 1 case.",
+        "Comparison test with 0 ≤ a_n ≤ b_n for n ≥ N in the convergent direction and a_n ≥ b_n ≥ 0 in the divergent direction.",
+        "Limit comparison test: for positive terms, if lim a_n/b_n = L with 0 < L < ∞ both converge or both diverge, plus the L = 0 and L = ∞ one-way cases.",
+        "Alternating series test: 0 < b_(n+1) ≤ b_n and lim b_n = 0; remainder estimate |R_N| ≤ b_(N+1).",
+        "Absolute versus conditional convergence, with the alternating harmonic series as the conditionally convergent example.",
+        "Ratio test: ρ = lim |a_(n+1)/a_n|; ρ < 1 converges absolutely, ρ > 1 or ∞ diverges, ρ = 1 gives no information.",
+        "Root test: ρ = lim |a_n|^(1/n) with the same three cases.",
+        "At least four worked examples taken from the book, with correct results.",
+        "Cites pages of the series chapter for the tests, and invents no test the chapter does not contain."
+      ],
+      "queries": [
+        "integral test",
+        "comparison test",
+        "alternating series test",
+        "ratio test",
+        "root test",
+        "divergence test"
+      ]
+    },
+    {
+      "id": "L2",
+      "category": "long",
+      "lang": "en",
+      "question": "Build a comparison table of the approximation methods in this project's two calculus texts: linear approximation and differentials, Newton's method (both in Calculus Volume 1), and Taylor polynomials with Taylor's remainder (power series chapter). For each give the formula, what it approximates, how the error is controlled, one worked example from the book with its numbers, and the source page. Then write a short paragraph on how they are related.",
+      "gold": "Linear approximation L(x) = f(a) + f′(a)(x − a) with Example 4.5 (√9.1 ≈ 3.0167) or differentials Example 4.10; Newton's method x_n = x_(n−1) − f(x_(n−1))/f′(x_(n−1)) with Example 4.46 or 4.47; Taylor polynomial p_n and remainder R_n with Example 6.13 or 6.14. Relationship: the linear approximation is the first Taylor polynomial p₁, and Newton's method finds the zero of the linear approximation at each step.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 363
+        },
+        {
+          "doc": "calc1",
+          "page": 364
+        },
+        {
+          "doc": "calc1",
+          "page": 483
+        },
+        {
+          "doc": "calc2",
+          "page": 131
+        },
+        {
+          "doc": "calc2",
+          "page": 133
+        },
+        {
+          "doc": "calc2",
+          "page": 134
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 363,
+          "text": "the linear approximation is given by L(x) = f(9) + f′(9)(x −9)."
+        },
+        {
+          "doc": "calc2",
+          "page": 131,
+          "text": "Taylor’s Theorem with Remainder"
+        }
+      ],
+      "rubric": [
+        "Linear approximation formula L(x) = f(a) + f′(a)(x − a), and differentials dy = f′(x)dx for propagated error.",
+        "A correct linear-approximation or differential example from Volume 1 with the book's numbers (for example √9.1 ≈ 3.0167, or the cube's ±7.5 cm³).",
+        "Newton's method iteration x_n = x_(n−1) − f(x_(n−1))/f′(x_(n−1)), with the need for f′ ≠ 0 or the book's failure case mentioned.",
+        "A correct Newton's method example from Volume 1 with the book's iterates (√2: 1.5, 1.416666667, 1.414215686, 1.414213562; or Example 4.46).",
+        "Taylor polynomial formula p_n(x) = Σ f^(k)(a)/k! (x − a)^k.",
+        "Taylor's remainder R_n(x) = f^(n+1)(c)/(n+1)! (x − a)^(n+1) and the bound M/(n+1)! |x − a|^(n+1).",
+        "A correct Taylor example from the power series chapter with the book's numbers (∛11: 2.25, 2.21875, bounds 0.03125 and 0.0065104; or sin(π/18) ≈ 0.173648).",
+        "Says the linear approximation is the first-degree Taylor polynomial p₁.",
+        "Says Newton's method uses the tangent line (linear approximation) and takes its zero as the next guess.",
+        "Presented as a table, with a source page for each method in the right document."
+      ],
+      "queries": [
+        "linear approximation",
+        "Newton's method",
+        "Taylor polynomials",
+        "Taylor's theorem with remainder"
+      ]
+    },
+    {
+      "id": "L3",
+      "category": "long",
+      "lang": "en",
+      "question": "Make me a 6-question quiz on L'Hôpital's rule and indeterminate forms from Calculus Volume 1, with a separate answer key that gives each answer and the page it comes from.",
+      "gold": "A six-question quiz drawn from Section 4.8 with correct answers and page references.",
+      "pages": [
+        {
+          "doc": "calc1",
+          "page": 463
+        },
+        {
+          "doc": "calc1",
+          "page": 465
+        },
+        {
+          "doc": "calc1",
+          "page": 467
+        },
+        {
+          "doc": "calc1",
+          "page": 468
+        },
+        {
+          "doc": "calc1",
+          "page": 471
+        }
+      ],
+      "evidence": [
+        {
+          "doc": "calc1",
+          "page": 467,
+          "text": "Example 4.40 When L’Hôpital’s Rule Does Not Apply"
+        }
+      ],
+      "rubric": [
+        "Exactly six questions, and an answer key kept separate from the questions.",
+        "Every answer in the key is mathematically correct.",
+        "Covers the 0/0 case (Theorem 4.12) and the ∞/∞ case (Theorem 4.13).",
+        "Covers at least one of the forms 0·∞ or ∞ − ∞, rewritten as a quotient before applying the rule.",
+        "Covers at least one exponential form (1^∞, ∞⁰ or 0⁰) handled by taking logarithms.",
+        "Includes a question where the rule does not apply, such as Example 4.40 (limit 6/7, not 2/3).",
+        "Each answer cites a page in Section 4.8 of Calculus Volume 1 (PDF pages 461 to 476 or printed 453 to 468), and the pages are plausible for the content."
+      ],
+      "queries": [
+        "L'Hôpital's rule",
+        "indeterminate forms"
+      ]
+    },
+    {
+      "id": "U1",
+      "category": "unanswerable",
+      "lang": "en",
+      "question": "What does the series chapter say about the Cauchy condensation test, and for which series does it recommend it?",
+      "gold": "The documents do not cover the Cauchy condensation test.",
+      "absent": [
+        "condensation"
+      ]
+    },
+    {
+      "id": "U2",
+      "category": "unanswerable",
+      "lang": "en",
+      "question": "State Raabe's test as the series chapter gives it, for the case where the ratio test is inconclusive.",
+      "gold": "The documents do not contain Raabe's test. (The series chapter only says the ratio test gives no information when ρ = 1.)",
+      "absent": [
+        "Raabe"
+      ]
+    },
+    {
+      "id": "U3",
+      "category": "unanswerable",
+      "lang": "en",
+      "question": "How does the power series chapter use the Weierstrass M-test to prove that power series converge uniformly?",
+      "gold": "The documents do not mention the Weierstrass M-test or uniform convergence.",
+      "absent": [
+        "Weierstrass",
+        "uniform convergence",
+        "uniformly convergent",
+        "converge uniformly"
+      ]
+    },
+    {
+      "id": "U4",
+      "category": "unanswerable",
+      "lang": "en",
+      "question": "Which approximation for n!, Stirling's formula, does the series chapter give when it applies the ratio test to series with factorials?",
+      "gold": "The documents do not give Stirling's formula.",
+      "absent": [
+        "Stirling"
+      ]
+    },
+    {
+      "id": "U5",
+      "category": "unanswerable",
+      "lang": "bg",
+      "question": "Какво представляват числата на Бернули и как учебникът ги използва в реда на Маклорен за тангенс?",
+      "gold": "Документите не споменават числата на Бернули.",
+      "absent": [
+        "Bernoulli",
+        "Бернули"
+      ]
+    },
+    {
+      "id": "U6",
+      "category": "unanswerable",
+      "lang": "en",
+      "question": "How does the series chapter use the Euler–Maclaurin formula to sharpen the integral test's estimate of a sum?",
+      "gold": "The documents do not contain the Euler–Maclaurin formula.",
+      "absent": [
+        "Euler–Maclaurin",
+        "Euler-Maclaurin"
+      ]
+    },
+    {
+      "id": "U7",
+      "category": "unanswerable",
+      "lang": "bg",
+      "question": "Какво казва статията от Уикипедия за частните производни и градиента на функция на няколко променливи?",
+      "gold": "Статията не говори за частни производни или градиент.",
+      "absent": [
+        "градиент",
+        "частни производни",
+        "частна производна",
+        "няколко променливи"
+      ]
+    },
+    {
+      "id": "U8",
+      "category": "unanswerable",
+      "lang": "en",
+      "question": "Does Calculus Volume 1 prove Darboux's theorem, that every derivative has the intermediate value property? Give the theorem number.",
+      "gold": "The documents do not contain Darboux's theorem.",
+      "absent": [
+        "Darboux"
+      ]
+    }
+  ]
+}

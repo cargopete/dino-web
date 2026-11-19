@@ -40,7 +40,7 @@ sources = ["deploy/*.py", "scripts/replay/*.py", "scripts/projects-eval/*.py"]
 [tasks.eval-projects-verify]
 desc = "Fetch the Projects benchmark corpus and check the question set against it (needs pymupdf)"
 cwd = "scripts/projects-eval"
-run = ["python3 fetch_corpus.py", "python3 verify.py"]
+run = ["python3 fetch_corpus.py", "python3 verify.py", "python3 verify.py --questions questions-v2.json"]
 no_cache = true
 
 [tasks.sensitive-fmt-check]

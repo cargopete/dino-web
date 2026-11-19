@@ -22,6 +22,20 @@
       "sha256": "1c48cf1720146cceeb8892bf47c419e56a25f23dee4a03ac4ab3f327197d013f",
       "pages": 4,
       "note": "Committed, because Wikipedia renders this PDF from the latest revision and cannot pin oldid 12884312."
+    },
+    {
+      "key": "calc2",
+      "title": "OpenStax Calculus Volume 2, chapters 5 and 6 (Sequences and Series, Power Series)",
+      "language": "en",
+      "license": "CC BY-NC-SA 4.0, OpenStax, Rice University, 2016 (copyright page). Downloaded and cut locally, not committed; every page keeps its \"Access for free at openstax.org\" attribution.",
+      "url": "https://assets.openstax.org/oscms-prodcms/media/documents/calculus-volume-2_-_WEB.pdf",
+      "source_file": "calculus-volume-2_-_WEB.pdf",
+      "source_sha256": "f6ac06038088711766e5b664a8114c8fcb0b7b88cfb38e92bbaf56ba2df43f4a",
+      "extract_pages": [381, 542],
+      "file": "calculus-volume-2-ch5-6.pdf",
+      "sha256": "821272368e10fa39531fa48e03f59fc3c4970e6bbfc57076c2ddb5dde30bed4e",
+      "pages": 162,
+      "note": "PDF pages 381-542 of the 737-page web edition, cut with PyMuPDF 1.26.7 (another version may write different bytes; verify.py checks the text either way). Its mathematics is drawn as vector graphics, so the text layer holds the prose but almost no formulas or table values. The printed page number is the extract's page plus 372."
     }
   ]
 }
