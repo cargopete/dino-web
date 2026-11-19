@@ -27,6 +27,14 @@ pub const READ: &str = "read_project_file";
 /// Notes on every section of one file, for a summary or any task that has to
 /// see more than a few parts.
 pub const COVER: &str = "cover_project_file";
+pub const MEMORY: &str = "update_project_memory";
+pub const CHATS: &str = "search_project_chats";
+/// Twice the person's own note: a project gathers decisions and progress.
+pub const MAX_MEMORY_CHARS: usize = 4_000;
+/// The project's own note only, not the person's or the family's.
+pub const PROJECT_ONLY: &str = "project_only";
+const MAX_CHAT_HITS: i64 = 6;
+const CHAT_HIT_CHARS: usize = 700;
 /// What one read of a file returns: enough to write from, short of the whole book.
 pub const PART_CHARS: usize = 12_000;
 /// What files may take of the system prompt when a model's window is unknown.
@@ -127,6 +135,9 @@ struct Project {
     instructions: String,
     #[serde(flatten)]
     settings: Settings,
+    memory: String,
+    /// `default` or [`PROJECT_ONLY`].
+    memory_mode: String,
     files: Vec<ProjectFile>,
     mode: &'static str,
     limits: Limits,
@@ -285,14 +296,15 @@ async fn create(
 }
 
 async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Project>> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT name, instructions, updated_at FROM projects WHERE id = ? AND user_id = ?",
+    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT name, instructions, updated_at, memory, memory_mode FROM projects \
+         WHERE id = ? AND user_id = ?",
     )
     .bind(id)
     .bind(user)
     .fetch_optional(&engine.pool)
     .await?;
-    let Some((name, instructions, updated_at)) = row else {
+    let Some((name, instructions, updated_at, memory, memory_mode)) = row else {
         return Ok(None);
     };
     let settings = settings(&engine.pool, id)
@@ -357,6 +369,8 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
         updated_at,
         instructions,
         settings,
+        memory,
+        memory_mode,
         files,
         mode,
         limits: limits(),
@@ -465,6 +479,8 @@ struct Change {
     web_search: Option<bool>,
     strict_grounding: Option<bool>,
     starters: Option<Vec<String>>,
+    memory: Option<String>,
+    memory_mode: Option<String>,
 }
 
 fn clean_starters(starters: &[String]) -> ApiResult<String> {
@@ -521,12 +537,32 @@ async fn update(
         ));
     }
     let starters = body.starters.as_deref().map(clean_starters).transpose()?;
+    let memory = body.memory.map(|m| m.trim().to_owned());
+    if memory
+        .as_ref()
+        .is_some_and(|m| m.chars().count() > MAX_MEMORY_CHARS)
+    {
+        return Err(too_long(format!(
+            "the project's note is at most {MAX_MEMORY_CHARS} characters"
+        )));
+    }
+    if body
+        .memory_mode
+        .as_deref()
+        .is_some_and(|mode| mode != "default" && mode != PROJECT_ONLY)
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("memory_mode is default or {PROJECT_ONLY}"),
+        ));
+    }
     let done = sqlx::query(
         "UPDATE projects SET name = coalesce(?, name), instructions = coalesce(?, instructions), \
          description = coalesce(?, description), \
          default_model = CASE WHEN ? IS NULL THEN default_model ELSE nullif(?, '') END, \
          web_search = coalesce(?, web_search), strict_grounding = coalesce(?, strict_grounding), \
-         starters = coalesce(?, starters), \
+         starters = coalesce(?, starters), memory = coalesce(?, memory), \
+         memory_mode = coalesce(?, memory_mode), \
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND user_id = ?",
     )
     .bind(name)
@@ -537,6 +573,8 @@ async fn update(
     .bind(body.web_search)
     .bind(body.strict_grounding)
     .bind(starters)
+    .bind(memory)
+    .bind(body.memory_mode)
     .bind(&id)
     .bind(&user)
     .execute(&engine.pool)
@@ -1441,6 +1479,10 @@ pub struct Context {
     pub notes: Vec<(String, String)>,
     pub web_search: bool,
     pub strict: bool,
+    /// The project's own note.
+    pub memory: String,
+    /// Its chats leave out the person's own note and the family's.
+    pub project_only: bool,
 }
 
 impl Context {
@@ -1465,13 +1507,14 @@ pub async fn context(
     project: &str,
     model: &str,
 ) -> anyhow::Result<Option<Context>> {
-    let row: Option<(String, String, bool, bool)> = sqlx::query_as(
-        "SELECT name, instructions, web_search, strict_grounding FROM projects WHERE id = ?",
+    let row: Option<(String, String, bool, bool, String, String)> = sqlx::query_as(
+        "SELECT name, instructions, web_search, strict_grounding, memory, memory_mode \
+         FROM projects WHERE id = ?",
     )
     .bind(project)
     .fetch_optional(pool)
     .await?;
-    let Some((name, instructions, web_search, strict)) = row else {
+    let Some((name, instructions, web_search, strict, memory, memory_mode)) = row else {
         return Ok(None);
     };
     let files: Vec<(String, String, i64)> = sqlx::query_as(
@@ -1536,7 +1579,82 @@ pub async fn context(
         notes,
         web_search,
         strict,
+        memory,
+        project_only: memory_mode == PROJECT_ONLY,
     }))
+}
+
+pub async fn memory(pool: &SqlitePool, project: &str) -> anyhow::Result<String> {
+    Ok(
+        sqlx::query_scalar("SELECT memory FROM projects WHERE id = ?")
+            .bind(project)
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
+pub async fn set_memory(pool: &SqlitePool, project: &str, note: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE projects SET memory = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = ?",
+    )
+    .bind(note)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// What was said in the project's other chats that holds the words of
+/// `query`, best match first, each with its chat's title, date and link.
+pub async fn earlier_chats(
+    pool: &SqlitePool,
+    (user, project, chat): (&str, &str, &str),
+    query: &str,
+) -> anyhow::Result<String> {
+    use std::fmt::Write as _;
+
+    let Some((every, any)) = crate::search::match_queries(query) else {
+        return Ok("Say what to look for.".into());
+    };
+    let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
+    // Every word first; a question in other words than the chat used falls back to any.
+    for matching in [every, any] {
+        rows = sqlx::query_as(
+            "SELECT c.id, c.title, m.role, m.content, m.created_at \
+             FROM message_search JOIN messages m ON m.seq = message_search.rowid \
+             JOIN chats c ON c.id = m.chat_id \
+             WHERE message_search MATCH ? AND c.user_id = ? AND c.project_id = ? AND c.id <> ? \
+             ORDER BY message_search.rank LIMIT ?",
+        )
+        .bind(&matching)
+        .bind(user)
+        .bind(project)
+        .bind(chat)
+        .bind(MAX_CHAT_HITS)
+        .fetch_all(pool)
+        .await?;
+        if !rows.is_empty() {
+            break;
+        }
+    }
+    if rows.is_empty() {
+        return Ok("Nothing in the project's other chats matched. Try other words.".into());
+    }
+    let mut out = String::new();
+    for (id, title, role, content, at) in rows {
+        let who = if role == "user" { "The person" } else { "You" };
+        let day = at.get(..10).unwrap_or(&at);
+        let _ = write!(
+            out,
+            "{}[{title}, {day}](/#{id})\n{who}: {}",
+            if out.is_empty() { "" } else { "\n\n" },
+            head(&content, CHAT_HIT_CHARS)
+        );
+    }
+    out.push_str("\n\n[Link a chat you use as [its title](/#id), as above.]");
+    Ok(out)
 }
 
 /// About two pages of passages, enough to carry a follow-up on what was cited.
