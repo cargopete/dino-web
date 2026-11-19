@@ -8456,14 +8456,16 @@ printf '{"title":"Урок 3: Клетката","language":"bg","lines":[{"start
 /// A Drive folder as its embedded view shows it: entries of a link, a title
 /// and the time each was last modified.
 fn folder_page(title: &str, entries: &[(&str, &str, &str)]) -> String {
+    use std::fmt::Write as _;
     let mut page =
         format!("<html><head><title>{title}</title></head><body><div class=\"flip-entries\">");
     for (href, name, modified) in entries {
-        page.push_str(&format!(
+        let _ = write!(
+            page,
             "<div class=\"flip-entry\" id=\"entry-x\" tabindex=\"0\"><div class=\"flip-entry-info\">\
              <a href=\"{href}\" target=\"_blank\"><div class=\"flip-entry-title\">{name}</div></a></div>\
              <div class=\"flip-entry-last-modified\"><div>{modified}</div></div></div>"
-        ));
+        );
     }
     page.push_str("</div></body></html>");
     page
