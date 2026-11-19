@@ -8,7 +8,7 @@ the Anthropic API. ChatGPT and Grok Projects have no API for projects, so they
 are run by hand with the protocol below.
 
 There are two question sets. `questions.json` (v1, 40 questions) saturated:
-Dancho and Claude both answered all of it. `questions-v2.json` (60 questions)
+Dancho and Claude both answered all of it. `questions-v2.json` (61 questions)
 is the one to run now; the v1 description further down still applies to the
 harness, except where this section says otherwise.
 
@@ -40,7 +40,7 @@ Volume 1, which is why it is two chapters.
 | drawn | 10 | a table value or formula that exists only as graphics in Volume 2 |
 | bg_paraphrase | 8 | Bulgarian questions that paraphrase English content without its words |
 | cross_doc | 8 | answers that need two documents |
-| long | 3 | a study guide, a comparison table and a quiz with an answer key, each scored item by item against a rubric |
+| long | 4 | two study guides (one must cover every section and subsection of Volume 1 chapter 4 with correct page ranges), a comparison table and a quiz with an answer key, each scored item by item against a rubric |
 | unanswerable | 8 | topics next to covered ones (Raabe's test, Stirling's formula, Darboux's theorem...) that no document contains |
 
 `verify.py --questions questions-v2.json` checks every evidence snippet on its

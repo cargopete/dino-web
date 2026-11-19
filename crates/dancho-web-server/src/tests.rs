@@ -12623,3 +12623,180 @@ async fn a_kimi_that_begins_in_time_is_never_raced() {
     assert!(trace.get("race").is_none_or(Value::is_null), "{trace}");
     assert_eq!(*lineup.scripted.models.lock().unwrap(), ["kimi-k3.1-pro"]);
 }
+
+/// A textbook marked as the reader marks a bookmarked PDF: chapters and
+/// sections from the bookmarks, subsections from the type size.
+fn outlined_textbook() -> String {
+    use std::fmt::Write as _;
+    let filler = "Cells divide and grow. ".repeat(4_000);
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "[page 9: p. 1]\n# Chapter 1. Cells\n## 1.1. Membranes*\n{filler}"
+    );
+    let _ = writeln!(text, "[page 10: p. 2]\n{filler}");
+    let _ = writeln!(
+        text,
+        "[page 11: p. 3]\n# Chapter 2. Energy\n## 2.1. Respiration*"
+    );
+    let _ = writeln!(text, "### Glycolysis\nGlucose splits into pyruvate.");
+    let _ = writeln!(text, "[page 12: p. 4]\nTwo ATP are made.");
+    let _ = writeln!(
+        text,
+        "[page 13: p. 5]\n## 2.2. Photosynthesis*\nLight is captured."
+    );
+    let _ = writeln!(
+        text,
+        "[page 14: p. 6]\n### The Calvin Cycle\nCarbon is fixed."
+    );
+    let _ = writeln!(
+        text,
+        "[page 15: p. 7]\n# Chapter 3. Heredity\n## 3.1. Genes*\n{filler}"
+    );
+    text
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_study_guide_to_one_chapter_reads_its_every_subsection_and_finishes_them_all() {
+    let text = outlined_textbook();
+    let factory = scripted(vec![
+        vec![
+            saying(
+                "## Chapter 2. Energy\n## 2.1 Respiration\n### Glycolysis\n## 2.2 Photosynthesis",
+            ),
+            saying("\n### The Calvin Cycle (printed pages 6, PDF page 14)\nCarbon fixation."),
+        ],
+        // One call for the chapter's five headings; it skips the fourth.
+        vec![saying(
+            "@1\nEnergy overview.\n@2\nRespiration note.\n@3\nGlycolysis note.\n@5\nCalvin note.",
+        )],
+        vec![saying("@1\nPhotosynthesis note.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Write a study guide for chapter 2 with key equations" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+    let content = done["content"].as_str().unwrap();
+    assert!(content.contains("The Calvin Cycle"), "{content}");
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let users: Vec<String> = inputs
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::User { content } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    let maps: Vec<&String> = users.iter().filter(|c| c.starts_with("Task: ")).collect();
+    assert_eq!(maps.len(), 2, "{maps:?}");
+    assert!(
+        maps[0].contains("@4 2.2. Photosynthesis* (printed pages 5–6, PDF pages 13–14)"),
+        "{}",
+        maps[0]
+    );
+    assert!(
+        maps[0].contains("@1 Chapter 2. Energy (printed pages 3–6, PDF pages 11–14)"),
+        "{}",
+        maps[0]
+    );
+    assert!(!maps[0].contains("Cells divide"), "only chapter 2 is read");
+    assert!(
+        maps[1].contains("@1 2.2. Photosynthesis*") && !maps[1].contains("@2"),
+        "{}",
+        maps[1]
+    );
+    let covered = users
+        .iter()
+        .find(|c| c.contains("The person's question"))
+        .unwrap();
+    assert!(
+        covered.contains(
+            "\"Учебник.pdf\", chapter 2: 5 of 5 headings, printed pages 3–6, PDF pages 11–14"
+        ),
+        "{covered}"
+    );
+    assert!(
+        covered.contains(
+            "### 2.1. Respiration* (printed pages 3–4, PDF pages 11–12)\nRespiration note."
+        ),
+        "{covered}"
+    );
+    assert!(
+        covered.contains("#### Glycolysis (printed pages 3–4, PDF pages 11–12)\nGlycolysis note."),
+        "{covered}"
+    );
+    assert!(covered.contains("Photosynthesis note."), "{covered}");
+    assert!(
+        covered.contains("a part on every heading above"),
+        "{covered}"
+    );
+    assert!(!covered.contains("1.1. Membranes"), "{covered}");
+    let asked_again = users
+        .iter()
+        .find(|c| c.starts_with("The reply has no part yet"))
+        .expect("the guide was continued for the heading it left out");
+    let listed = asked_again.split("The reply ends with").next().unwrap();
+    assert!(listed.contains("The Calvin Cycle"), "{asked_again}");
+    assert!(!listed.contains("Glycolysis"), "{asked_again}");
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        trace.contains("continued for 1 headings it had no part on"),
+        "{trace}"
+    );
+}
+
+#[tokio::test]
+async fn the_models_own_cover_call_can_be_limited_to_named_sections() {
+    let text = outlined_textbook();
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "c1",
+                "cover_project_file",
+                json!({ "name": "Учебник", "task": "revision notes", "sections": "2.2" }),
+            ),
+            saying("Notes on photosynthesis and the Calvin cycle."),
+        ],
+        vec![saying("@1\nLight.\n@2\nCarbon.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Revision notes on photosynthesis" })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let result = inputs
+        .iter()
+        .find_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => {
+                results.first().map(|r| r.output.content.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        result.contains("section 2.2: 2 of 2 headings, printed pages 5–6, PDF pages 13–14"),
+        "{result}"
+    );
+    assert!(
+        result.contains("### The Calvin Cycle (printed page 6, PDF page 14)\nCarbon."),
+        "{result}"
+    );
+    assert!(!result.contains("Glycolysis"), "{result}");
+}
