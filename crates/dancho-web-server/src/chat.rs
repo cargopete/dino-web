@@ -4600,7 +4600,8 @@ fn project_rule(project: &crate::projects::Context) -> String {
     if !project.has_ready() {
         rule.push_str(if project.pending.is_empty() {
             "\n\nThe project has no files yet. If asked about its files or documents, say \
-             that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files, and photos \
+             that none have been added, and that PDF, Word, PowerPoint, Excel, CSV, OpenDocument, EPUB, \
+             RTF, text, Markdown and HTML files, pasted text, and photos \
              of handouts or a whiteboard, can be added on the project's page, which opens from its name."
         } else {
             "\n\nThe project's files are not ready to read yet. If asked about them, say they \

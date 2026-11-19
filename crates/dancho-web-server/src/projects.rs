@@ -67,6 +67,8 @@ pub fn routes() -> Router<Engine> {
         .route("/api/projects/{id}", get(show).patch(update).delete(remove))
         .route("/api/projects/{id}/files", post(add_file))
         .route("/api/projects/{id}/answers", post(save_answer))
+        .route("/api/projects/{id}/notes", post(add_note))
+        .route("/api/projects/{id}/notes/{file}", put(edit_note))
         .route(
             "/api/projects/{id}/files/{file}",
             put(replace_file).patch(change_file).delete(remove_file),
@@ -1421,6 +1423,92 @@ struct Answer {
 }
 
 pub const MARKDOWN: &str = "text/markdown";
+/// A pasted note: a chapter of notes, an email, an article without its page.
+const MAX_NOTE_CHARS: usize = 1_000_000;
+
+#[derive(Deserialize)]
+struct Note {
+    #[serde(default)]
+    title: String,
+    text: String,
+}
+
+/// The note's text stored as a Markdown file of the person's, read like any other.
+async fn store_note(engine: &Engine, user: &str, note: &Note) -> ApiResult<String> {
+    let Some(files) = &engine.files else {
+        return Err(unavailable());
+    };
+    let text = note.text.trim();
+    if text.is_empty() {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "empty",
+            "a note needs some text",
+        ));
+    }
+    if text.chars().count() > MAX_NOTE_CHARS {
+        return Err(too_long(format!(
+            "a note is at most {MAX_NOTE_CHARS} characters"
+        )));
+    }
+    let title = note.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title: String = if title.is_empty() {
+        text.split_whitespace()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        title
+    }
+    .chars()
+    .take(MAX_NAME_CHARS)
+    .collect();
+    let saved = files
+        .save(user, "upload", MARKDOWN, text.as_bytes(), Some(&title))
+        .await?;
+    Ok(saved.id)
+}
+
+async fn add_note(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(note): Json<Note>,
+) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
+    allowed(&engine, &user, &id, Role::Editor).await?;
+    let file = store_note(&engine, &user, &note).await?;
+    add_file(
+        State(engine),
+        CurrentUser(user),
+        Path(id),
+        Json(NewFile {
+            file,
+            duplicate: true,
+        }),
+    )
+    .await
+}
+
+/// A note changed in place: its new text replaces the old as the file's next version.
+async fn edit_note(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, file)): Path<(String, String)>,
+    Json(note): Json<Note>,
+) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
+    allowed(&engine, &user, &id, Role::Editor).await?;
+    let new = store_note(&engine, &user, &note).await?;
+    replace_file(
+        State(engine),
+        CurrentUser(user),
+        Path((id, file)),
+        Json(NewFile {
+            file: new,
+            duplicate: true,
+        }),
+    )
+    .await
+}
 
 /// A reply kept as a source: the documents it made, or else its text.
 async fn save_answer(
