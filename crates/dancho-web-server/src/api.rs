@@ -70,6 +70,7 @@ pub fn router(engine: Engine) -> Router {
         .merge(auth::routes())
         .merge(crate::admin::routes())
         .merge(crate::projects::routes())
+        .merge(crate::filing::routes())
         .with_state(engine)
 }
 
@@ -146,9 +147,16 @@ async fn search_chats(
     CurrentUser(user): CurrentUser,
     Query(query): Query<Search>,
 ) -> ApiResult<Json<Vec<crate::search::Found>>> {
+    let q = checked_query(&query.q)?;
+    Ok(Json(
+        crate::search::chats(&engine.pool, &user, None, q).await?,
+    ))
+}
+
+pub fn checked_query(q: &str) -> ApiResult<&str> {
     use crate::search::MAX_QUERY_CHARS;
     use crate::search::MIN_QUERY_CHARS;
-    let q = query.q.trim();
+    let q = q.trim();
     if q.chars().filter(|c| c.is_alphanumeric()).count() < MIN_QUERY_CHARS {
         return Err(ApiError::coded(
             StatusCode::BAD_REQUEST,
@@ -163,7 +171,7 @@ async fn search_chats(
             format!("a search is at most {MAX_QUERY_CHARS} characters"),
         ));
     }
-    Ok(Json(crate::search::chats(&engine.pool, &user, q).await?))
+    Ok(q)
 }
 
 #[derive(Deserialize, Default)]

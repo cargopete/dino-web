@@ -22,12 +22,13 @@ type Props = {
   onSend?: (text: string) => void;
   onContinue?: () => void;
   onSplit?: (replyId: string) => void;
+  onBranch?: (replyId: string) => void;
 };
 
-export function TurnView({ turn, names, latest, ghost, restore, onSend, onContinue, onSplit }: Props) {
+export function TurnView({ turn, names, latest, ghost, restore, onSend, onContinue, onSplit, onBranch }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onContinue={onContinue} onSplit={onSplit} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -62,7 +63,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit, onBranch }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const last = turn.parts.at(-1);
@@ -127,6 +128,11 @@ function AssistantTurn({ turn, names, latest, ghost, onSend, onContinue, onSplit
             <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
               <SaveAsPdf turn={turn} article={article} />
               {turn.parts.some((p) => p.kind === "text" && p.text.trim()) && <SaveAsWord turn={turn} />}
+              {onBranch && (
+                <button type="button" onClick={() => onBranch(turn.messageId!)} title={t.branchHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
+                  {t.branch}
+                </button>
+              )}
             </div>
           )}
         </div>
