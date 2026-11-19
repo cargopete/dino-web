@@ -5,6 +5,8 @@ import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { useI18n } from "@/lib/i18n";
 import { normaliseMath, plugins } from "@/lib/markdown";
+import { STUDY_LANGUAGES, type StudyKind } from "@/lib/study";
+import { StudyBlock } from "./Study";
 
 const components: Components = {
   a({ href, title, children }) {
@@ -19,36 +21,43 @@ const components: Components = {
   },
 };
 
-export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+// A line of a quiz or a card: its paragraphs run on as one line.
+const inlineComponents: Components = { ...components, p: ({ children }) => <>{children}</> };
+
+export const Markdown = memo(function Markdown({ text, streaming = false, inline = false }: { text: string; streaming?: boolean; inline?: boolean }) {
   const { t } = useI18n();
   const prefix = useId().replace(/[^\w-]/g, "");
   const config = useMemo(() => plugins({ label: t.contents, prefix }), [t.contents, prefix]);
   const all = useMemo<Components>(
     () => ({
-      ...components,
+      ...(inline ? inlineComponents : components),
       pre({ node, children }) {
-        const source = mermaidSource(node);
-        if (source !== null && !streaming) return <Mermaid source={source} />;
+        const block = fenced(node);
+        if (block?.lang === "mermaid" && !streaming) return <Mermaid source={block.source} />;
+        if (block && (STUDY_LANGUAGES as readonly string[]).includes(block.lang))
+          return <StudyBlock kind={block.lang as StudyKind} source={block.source} streaming={streaming} />;
         return <pre>{children}</pre>;
       },
     }),
-    [streaming],
+    [streaming, inline],
   );
+  const Wrapper = inline ? "span" : "div";
   return (
-    <div className="md">
+    <Wrapper className={inline ? "md md-inline" : "md"}>
       <ReactMarkdown {...config} components={all}>
         {normaliseMath(text, streaming)}
       </ReactMarkdown>
-    </div>
+    </Wrapper>
   );
 });
 
-function mermaidSource(pre: Element | undefined): string | null {
+function fenced(pre: Element | undefined): { lang: string; source: string } | null {
   const code = pre?.children[0];
   if (code?.type !== "element" || code.tagName !== "code") return null;
   const className = code.properties.className;
-  if (!Array.isArray(className) || !className.includes("language-mermaid")) return null;
-  return code.children.map((c) => (c.type === "text" ? c.value : "")).join("");
+  const lang = Array.isArray(className) && className.map(String).find((c) => c.startsWith("language-"));
+  if (!lang) return null;
+  return { lang: lang.slice("language-".length), source: code.children.map((c) => (c.type === "text" ? c.value : "")).join("") };
 }
 
 let mermaidReady: Promise<typeof import("mermaid").default> | null = null;

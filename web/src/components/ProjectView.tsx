@@ -9,6 +9,7 @@ import type { ChatSummary, Model, Project, ProjectFile, ProjectSummary } from "@
 import { ChatItem, pinnedFirst } from "./ChatItem";
 import { ProjectSearch } from "./ProjectSearch";
 import { ProjectSettings } from "./ProjectSettings";
+import { StudyPanel } from "./StudyPanel";
 import { IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 12000;
@@ -295,6 +296,8 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
         )}
 
         <ProjectSearch project={id} onOpenChat={onOpenChat} />
+
+        <StudyPanel project={id} />
 
         <section aria-labelledby="project-instructions">
           <h2 id="project-instructions" className="kicker">

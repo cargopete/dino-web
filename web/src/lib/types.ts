@@ -186,3 +186,26 @@ export type PlanUsage = {
   quota_exhausted: { at: string; error: string } | null;
   console_url: string;
 };
+
+export type Grade = "again" | "hard" | "good" | "easy";
+
+export type NewCard = { front: string; back: string; source_title?: string; source_url?: string; page?: number };
+
+export type StudyCard = {
+  id: string;
+  deck: string;
+  front: string;
+  back: string;
+  source_title: string | null;
+  source_url: string | null;
+  page: number | null;
+  reps: number;
+  due_on: string;
+};
+
+export type StudyOverview = {
+  cards: number;
+  due: number;
+  next_due: string | null;
+  quizzes: { title: string; score: number; total: number; missed: string[]; taken_at: string }[];
+};
