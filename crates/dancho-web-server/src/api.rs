@@ -36,6 +36,7 @@ const MAX_TITLE_CHARS: usize = 120;
 
 pub fn router(engine: Engine) -> Router {
     crate::ingest::start(&engine);
+    crate::sources::start(&engine);
     Router::new()
         .route("/api/health", get(health))
         .route("/api/chats", get(list_chats).post(create_chat))
@@ -110,6 +111,10 @@ impl ApiError {
     /// With a stable `code` the frontend translates, as the message is English.
     pub fn coded(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self(status, message.into(), Some(code))
+    }
+
+    pub fn message(&self) -> &str {
+        &self.1
     }
 
     pub fn rate_limited() -> Self {

@@ -198,6 +198,12 @@ pub struct Engine {
     pub transcripts: Option<Arc<crate::sources::Transcripts>>,
     /// Cuts a recording into pieces short enough to transcribe.
     pub splitter: Arc<crate::recording::Splitter>,
+    /// Lists a Drive folder shared by link.
+    pub folder_view: crate::sources::FolderView,
+    /// One weekly refresh of link sources, shared by clones of this engine.
+    pub refresh_started: Arc<AtomicBool>,
+    /// Drive folders being synced now, as `project/folder`.
+    pub folder_syncs: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Clone)]
@@ -679,6 +685,9 @@ impl Engine {
             source_fetch: crate::sources::web(),
             transcripts: None,
             splitter: Arc::new(crate::recording::Splitter::system()),
+            folder_view: crate::sources::drive_folders(),
+            refresh_started: Arc::default(),
+            folder_syncs: Arc::default(),
         }
     }
 
@@ -740,6 +749,13 @@ impl Engine {
     #[must_use]
     pub fn with_source_fetch(mut self, fetch: crate::sources::Fetch) -> Self {
         self.source_fetch = fetch;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_folder_view(mut self, view: crate::sources::FolderView) -> Self {
+        self.folder_view = view;
         self
     }
 

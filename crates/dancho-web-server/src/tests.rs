@@ -8517,11 +8517,6 @@ printf '{"title":"Урок 3: Клетката","language":"bg","lines":[{"start
         (StatusCode::UNPROCESSABLE_ENTITY, Some("unreachable")),
         "{private}"
     );
-    let (status, folder) = add("https://drive.google.com/drive/folders/F1").await;
-    assert_eq!(
-        (status, folder["code"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("bad_link"))
-    );
 
     let (status, video) = add("https://youtu.be/dQw4w9WgXcQ").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{video}");
@@ -8548,6 +8543,257 @@ printf '{"title":"Урок 3: Клетката","language":"bg","lines":[{"start
         none["error"].as_str().unwrap().contains("no captions"),
         "{none}"
     );
+}
+
+/// A Drive folder as its embedded view shows it: entries of a link, a title
+/// and the time each was last modified.
+fn folder_page(title: &str, entries: &[(&str, &str, &str)]) -> String {
+    use std::fmt::Write as _;
+    let mut page =
+        format!("<html><head><title>{title}</title></head><body><div class=\"flip-entries\">");
+    for (href, name, modified) in entries {
+        let _ = write!(
+            page,
+            "<div class=\"flip-entry\" id=\"entry-x\" tabindex=\"0\"><div class=\"flip-entry-info\">\
+             <a href=\"{href}\" target=\"_blank\"><div class=\"flip-entry-title\">{name}</div></a></div>\
+             <div class=\"flip-entry-last-modified\"><div>{modified}</div></div></div>"
+        );
+    }
+    page.push_str("</div></body></html>");
+    page
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_shared_drive_folder_syncs_and_reads_a_changed_file_again() {
+    use crate::tools::fetch::Fetched;
+    let edits = Arc::new(AtomicUsize::new(0));
+    let fetched = Arc::new(Mutex::new(std::collections::HashMap::<String, usize>::new()));
+    let (e, f) = (edits.clone(), fetched.clone());
+    let fetch: crate::sources::Fetch = Arc::new(move |url: String| {
+        let (edits, fetched) = (e.clone(), f.clone());
+        Box::pin(async move {
+            let id = url.rsplit("id=").next().unwrap_or_default().to_owned();
+            *fetched.lock().unwrap().entry(id.clone()).or_default() += 1;
+            let edit = edits.load(Ordering::SeqCst);
+            let text = match id.as_str() {
+                "A" => format!("Лекция за клетката, версия {edit}."),
+                "B" if edit >= 2 => return Err("the server said 500".into()),
+                "B" => "Упражнения по генетика.".into(),
+                "C" => "Конспект за изпита.".into(),
+                "D" => "Стари бележки.".into(),
+                "E" => format!("Отделен файл, издание {edit}."),
+                _ => return Err(format!("no such file: {url}")),
+            };
+            Ok(Fetched::File {
+                url,
+                bytes: text.into_bytes(),
+                media_type: crate::projects::MARKDOWN,
+                filename: None,
+            })
+        })
+    });
+    let e = edits.clone();
+    let view: crate::sources::FolderView = Arc::new(move |folder: String| {
+        let edits = e.clone();
+        Box::pin(async move {
+            let file =
+                |id: &str| format!("https://drive.google.com/file/d/{id}/view?usp=drive_web");
+            let a_modified = if edits.load(Ordering::SeqCst) == 0 {
+                "1/19/26"
+            } else {
+                "11:02 AM"
+            };
+            let b_modified = if edits.load(Ordering::SeqCst) >= 2 {
+                "11:05 AM"
+            } else {
+                "1/2/26"
+            };
+            match folder.as_str() {
+                "FOLDER" => Ok(folder_page(
+                    "Биология &amp; генетика",
+                    &[
+                        (&file("A"), "Лекция 1.pdf", a_modified),
+                        (&file("B"), "Упражнения.docx", b_modified),
+                        (
+                            "https://drive.google.com/drive/folders/SUB",
+                            "Изпит",
+                            "1/1/26",
+                        ),
+                    ],
+                )),
+                "SUB" => Ok(folder_page(
+                    "Изпит",
+                    &[(&file("C"), "Конспект.pdf", "1/1/26")],
+                )),
+                "OTHER" => Ok(folder_page(
+                    "Стари",
+                    &[(&file("D"), "Бележки.pdf", "1/1/26")],
+                )),
+                _ => Ok("<html><title>Sign in</title></html>".into()),
+            }
+        })
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let engine = Engine::new(
+        pool.clone(),
+        Tools::new(None),
+        scripted(vec![vec![saying("ok")]]),
+    )
+    .with_files(crate::images::Store::new(dir, pool.clone(), None).unwrap())
+    .with_extractor(project_extractor())
+    .with_source_fetch(fetch)
+    .with_folder_view(view);
+    let app = api::router(engine.clone());
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Биология" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let settled = async || {
+        for _ in 0..200 {
+            let (_, _, body) =
+                call(&app, "GET", &format!("/api/projects/{project}"), None, None).await;
+            let shown = json(&body);
+            let busy = shown["folders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["syncing"] == true)
+                || shown["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| !matches!(f["status"].as_str(), Some("ready" | "failed")));
+            if !busy {
+                return shown;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the folder did not settle");
+    };
+    let add = async |link: &str| {
+        let (status, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/projects/{project}/sources"),
+            None,
+            Some(json!({ "url": link })),
+        )
+        .await;
+        (status, json(&body))
+    };
+
+    let (status, private) = add("https://drive.google.com/drive/folders/PRIVATE").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{private}");
+    let (status, folder) = add("https://drive.google.com/drive/folders/FOLDER?usp=sharing").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{folder}");
+    assert_eq!(folder["name"], "Биология & генетика");
+    let shown = settled().await;
+    let files = shown["files"].as_array().unwrap();
+    let mut names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Конспект.md", "Лекция 1.md", "Упражнения.md"],
+        "{shown}"
+    );
+    assert!(
+        files
+            .iter()
+            .all(|f| f["folder_id"] == "FOLDER" && f["origin"] == "drive")
+    );
+    assert!(shown["folders"][0]["synced_at"].is_string(), "{shown}");
+    assert_eq!(shown["folders"][0]["sync_error"], Value::Null);
+    let first = hits(&pool, &project, "версия").await;
+    assert_eq!(first.len(), 1);
+    let (status, again) = add("https://drive.google.com/drive/folders/FOLDER").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{again}");
+    let (status, alone) = add("https://drive.google.com/file/d/E/view").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{alone}");
+    settled().await;
+
+    // A week on, only the file the folder shows as modified is fetched again.
+    edits.store(1, Ordering::SeqCst);
+    crate::sources::sweep(&engine, 0).await.unwrap();
+    let shown = settled().await;
+    let now = hits(&pool, &project, "версия").await;
+    assert_eq!(now.len(), 1);
+    assert_ne!(now, first, "the changed file was read again");
+    assert!(
+        crate::projects::search(&pool, None, &project, &ask("версия 1"))
+            .await
+            .unwrap()
+            .iter()
+            .any(|found| found.text.contains("версия 1")),
+        "{shown}"
+    );
+    assert_eq!(fetched.lock().unwrap()["A"], 2);
+    assert_eq!(fetched.lock().unwrap()["B"], 1);
+    assert_eq!(fetched.lock().unwrap()["C"], 1);
+    assert_eq!(hits(&pool, &project, "издание").await.len(), 1);
+    assert!(
+        crate::projects::search(&pool, None, &project, &ask("издание"))
+            .await
+            .unwrap()
+            .iter()
+            .any(|found| found.text.contains("издание 1")),
+        "a link source is fetched again on schedule"
+    );
+
+    // A file that fails keeps its copy and says why, on itself and the folder.
+    edits.store(2, Ordering::SeqCst);
+    crate::sources::sweep(&engine, 0).await.unwrap();
+    let shown = settled().await;
+    let b = shown["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Упражнения.md")
+        .unwrap();
+    assert_eq!(b["status"], "ready");
+    assert!(b["sync_error"].as_str().unwrap().contains("500"), "{b}");
+    let error = shown["folders"][0]["sync_error"].as_str().unwrap();
+    assert!(error.contains("Упражнения.docx"), "{error}");
+
+    // Disconnected, a folder's copies are kept as plain files or removed.
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}/folders/FOLDER?keep=true"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let shown = settled().await;
+    assert!(shown["folders"].as_array().unwrap().is_empty());
+    assert_eq!(shown["files"].as_array().unwrap().len(), 4);
+    let plain = shown["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["origin"].is_null());
+    assert_eq!(plain.count(), 3);
+    let (status, _) = add("https://drive.google.com/drive/folders/OTHER").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(settled().await["files"].as_array().unwrap().len(), 5);
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}/folders/OTHER"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(settled().await["files"].as_array().unwrap().len(), 4);
 }
 
 #[tokio::test]

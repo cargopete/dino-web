@@ -60,3 +60,15 @@ dictation uses):
 ```sh
 sudo apt-get install -y ffmpeg
 ```
+
+## Project sources from links
+
+A link added to a project is fetched into a stored file and read like an
+upload: a web page, an online PDF or Office file, a Google Doc, Sheet, Slides
+or Drive file shared with anyone who has the link, or a YouTube video's
+captions. A Drive folder shared the same way is listed through Google's
+embedded folder view, subfolders three deep and up to 100 files, and each file
+is kept as its own source. The server fetches every link source again once a
+week, and syncs each folder: new files are added, a file the folder shows as
+modified is fetched and read again, and one that fails keeps its last copy and
+shows why on the project page.

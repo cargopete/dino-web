@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, Grade, Me, MemoryMode, Model, NewCard, PlanUsage, Project, ProjectFile, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, Grade, Me, MemoryMode, Model, NewCard, PlanUsage, Project, ProjectFile, ProjectFolder, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -133,6 +133,9 @@ export const api = {
     addSource: (id: string, url: string) =>
       call<ProjectFile>(`/projects/${id}/sources`, { method: "POST", body: JSON.stringify({ url }) }),
     refreshFile: (id: string, file: string) => call<ProjectFile>(`/projects/${id}/files/${file}/refresh`, { method: "POST" }),
+    syncFolder: (id: string, folder: string) => call<ProjectFolder>(`/projects/${id}/folders/${folder}/sync`, { method: "POST" }),
+    disconnectFolder: (id: string, folder: string, keep: boolean) =>
+      call<void>(`/projects/${id}/folders/${folder}?keep=${keep}`, { method: "DELETE" }),
     saveAnswer: (id: string, message: string) =>
       call<ProjectFile[]>(`/projects/${id}/answers`, { method: "POST", body: JSON.stringify({ message }) }),
     addMember: (id: string, username: string, role: ProjectRole) =>
