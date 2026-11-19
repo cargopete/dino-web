@@ -162,6 +162,8 @@ def structured_docx(path):
             table.cell(r, c).text = text
     doc.add_heading("Deposit", level=1)
     doc.add_paragraph("One month's rent.")
+    doc.sections[0].header.paragraphs[0].text = "Lease No. 7"
+    doc.sections[0].footer.paragraphs[0].text = "Confidential"
     doc.save(path)
 
 
@@ -300,12 +302,87 @@ def check_structure(tmp):
     table = next(i for i, line in enumerate(lines) if "Month" in line)
     assert lines.index("## Deposit") > table > lines.index("## Lease"), text
     assert lines[table] == "| Month | Rent |", text
+    assert lines[0] == "Header: Lease No. 7" and lines[-1] == "Footer: Confidential", text
 
     text = run_extract(pptx_path, PPTX, ocr=False)
     assert "## Rent in 2027" in text, text
     assert "Grouped note" in text, text
     assert "| Month | Rent |" in text, text
     assert "| Q2 | 520 |" in text, text
+
+
+def looked_pdf(path):
+    """A page of prose, a page with a chart, and a page with a fraction drawn as a line."""
+    import fitz
+
+    doc = fitz.open()
+    for number in range(1, 4):
+        page = doc.new_page()
+        fonted(page)
+        page.insert_text((72, 80), f"{ENGLISH} Prose on page {number}, long enough to be a real text layer.", fontname="dejavu", fontsize=11)
+        if number == 2:
+            chart = fitz.Pixmap(fitz.csRGB, 400, 300, bytes(400 * 300 * 3), False)
+            page.insert_image(fitz.Rect(72, 120, 472, 420), pixmap=chart)
+        if number == 3:
+            for x in (100, 200):
+                page.insert_text((x + 6, 196), "1", fontname="dejavu", fontsize=11)
+                page.draw_line((x, 200), (x + 24, 200), width=0.6)
+                page.insert_text((x, 214), "x+1", fontname="dejavu", fontsize=11)
+    doc.save(path)
+    doc.close()
+
+
+def check_look(tmp):
+    path = tmp / "looked.pdf"
+    looked_pdf(path)
+    text = run_extract(path)
+    # Whether a page is also OCR'd depends on tesseract, not on what is marked.
+    assert not re.search(r"\[page 1[^\]]*\]\n\[look", text), text
+    assert re.search(r"\[page 2[^\]]*\]\n\[look: figure\]\n", text), text
+    assert re.search(r"\[page 3[^\]]*\]\n\[look: maths\]\n", text), text
+    out = tmp / "pages"
+    out.mkdir()
+    proc = subprocess.run(
+        [sys.executable, str(EXTRACT), str(path), "application/pdf", "render", str(out), "2,3,9"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.split() == [str(out / "2.png"), str(out / "3.png")], proc.stdout
+    assert (out / "3.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    # A stored photo has no extension, and comes back as a JPEG.
+    import fitz
+
+    photo = tmp / "photo"
+    photo.write_bytes(fitz.Pixmap(fitz.csRGB, 3000, 2000, bytes(3000 * 2000 * 3), False).tobytes("png"))
+    proc = subprocess.run(
+        [sys.executable, str(EXTRACT), str(photo), "image/png", "render", str(out), "1"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.split() == [str(out / "1.jpg")], proc.stdout
+    assert (out / "1.jpg").read_bytes()[:3] == b"\xff\xd8\xff"
+
+
+def check_legacy(tmp):
+    """Word 97 and PowerPoint 97 files, made from the structured ones by LibreOffice."""
+    import shutil
+
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        print("skipped .doc and .ppt: LibreOffice is not installed")
+        return
+    for modern, old in (("structured.docx", "doc"), ("structured.pptx", "ppt")):
+        subprocess.run(
+            [soffice, f"-env:UserInstallation=file://{tmp}/profile", "--headless",
+             "--convert-to", old, "--outdir", str(tmp / "legacy"), str(tmp / modern)],
+            capture_output=True, check=True, timeout=120,
+        )
+    text = run_extract(tmp / "legacy" / "structured.doc", "application/msword", ocr=False)
+    assert "## Lease" in text and "| Month | Rent |" in text, text
+    text = run_extract(tmp / "legacy" / "structured.ppt", "application/vnd.ms-powerpoint")
+    assert text.startswith("[file pages=") and "Rent in 2027" in text, text
 
 
 def run_extract(path, media_type="application/pdf", ocr=True):
@@ -328,7 +405,8 @@ def pages_of(text):
             current = line
             found[current] = []
             continue
-        if current is not None:
+        # The server takes the vision marks off, as here.
+        if current is not None and not line.startswith("[look: "):
             found[current].append(line)
     return {key: "\n".join(body).strip() for key, body in found.items()}
 
@@ -369,6 +447,8 @@ def check():
         assert marks[29] == "[page 30: p. 20]", marks
 
         check_structure(tmp)
+        check_look(tmp)
+        check_legacy(tmp)
         check_formats(tmp)
         check_photo(tmp)
     print("extract.py: mixed PDF, OCR accuracy, 40-page textbook, printed page numbers and structure ok")

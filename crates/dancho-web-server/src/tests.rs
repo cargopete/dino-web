@@ -4756,6 +4756,7 @@ async fn pasted_text_is_a_project_source_and_can_be_edited() {
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(json(&body)["name"], "Бележки от срещата.md");
     let edited = json(&body)["id"].as_str().unwrap().to_owned();
     assert_eq!(await_file(&app, &id, &edited).await["status"], "ready");
     ask("А сега?").await;
@@ -4771,6 +4772,177 @@ async fn pasted_text_is_a_project_source_and_can_be_edited() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Stand-ins for ffprobe and ffmpeg: every recording is 21:40.5 long, and a
+/// piece is the text `piece-<start>`.
+fn fake_splitter() -> crate::recording::Splitter {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("dancho-ffmpeg-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let probe = dir.join("ffprobe");
+    let cut = dir.join("ffmpeg");
+    std::fs::write(&probe, "#!/bin/sh\nprintf '1300.5\\n'\n").unwrap();
+    std::fs::write(
+        &cut,
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -ss ] && printf 'piece-%s' \"$2\"; shift; done\n",
+    )
+    .unwrap();
+    for script in [&probe, &cut] {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    crate::recording::Splitter::new(cut.display().to_string(), probe.display().to_string())
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_lecture_recording_is_transcribed_with_times() {
+    let pieces = Arc::new(Mutex::new(Vec::<String>::new()));
+    let heard = pieces.clone();
+    let stt = Router::new().route(
+        "/stt",
+        axum::routing::post(move |body: axum::body::Bytes| {
+            let heard = heard.clone();
+            async move {
+                let body = String::from_utf8_lossy(&body).into_owned();
+                let piece = ["piece-0.000", "piece-600.000", "piece-1200.000"]
+                    .into_iter()
+                    .find(|p| body.contains(p))
+                    .unwrap_or("none");
+                heard.lock().unwrap().push(piece.to_owned());
+                let words = match piece {
+                    "piece-0.000" => json!([
+                        { "text": "Здравейте,", "start": 0.4, "type": "word" },
+                        { "text": " ", "start": 0.9, "type": "spacing" },
+                        { "text": "студенти.", "start": 1.0, "type": "word" },
+                        { "text": "(смях)", "start": 2.0, "type": "audio_event" },
+                    ]),
+                    "piece-600.000" => {
+                        json!([{ "text": "Митохондриите", "start": 5.2, "type": "word" }])
+                    }
+                    _ => json!([{ "text": "Край.", "start": 90.0, "type": "word" }]),
+                };
+                axum::Json(json!({ "language_code": "bul", "text": "", "words": words }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, stt).await.unwrap() });
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("At 10:05.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor())
+            .with_splitter(fake_splitter())
+            .with_voice(crate::voice::Transcriber::with_endpoint(
+                format!("http://{addr}/stt"),
+                "eleven-key".into(),
+            )),
+    );
+    let other = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let deaf = api::router(
+        Engine::new(other.clone(), Tools::new(None), factory.clone())
+            .with_files(crate::images::Store::new(dir, other, None).unwrap())
+            .with_extractor(project_extractor()),
+    );
+    let upload = |app: &Router, for_project: bool| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/uploads")
+            .header("content-type", "application/octet-stream")
+            .header("x-filename", "lecture.mp3");
+        if for_project {
+            request = request.header("x-for", "project");
+        }
+        let request = request
+            .body(Body::from(&b"ID3\x04\0\0\0\0\0\0 lecture"[..]))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+            )
+        }
+    };
+    let (status, _) = upload(&app, false).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, _) = upload(&deaf, true).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let (status, saved) = upload(&app, true).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(saved["media_type"], "audio/mpeg");
+    let file = saved["id"].as_str().unwrap().to_owned();
+
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Биология" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let read = await_file(&app, &id, &file).await;
+    assert_eq!(read["status"], "ready", "{read}");
+    assert_eq!(
+        *pieces.lock().unwrap(),
+        ["piece-0.000", "piece-600.000", "piece-1200.000"]
+    );
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Кога говори за митохондриите?" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("Transcript of a recording, 21:40 long, in bul."),
+        "{prompt}"
+    );
+    assert!(prompt.contains("[0:00] Здравейте, студенти."), "{prompt}");
+    assert!(prompt.contains("[10:05] Митохондриите"), "{prompt}");
+    assert!(prompt.contains("[21:30] Край."), "{prompt}");
+    assert!(!prompt.contains("(смях)"), "{prompt}");
+    assert!(prompt.contains("give the time of the passage"), "{prompt}");
 }
 
 #[tokio::test]
@@ -4924,7 +5096,7 @@ async fn a_photo_of_a_handout_is_a_project_file() {
         "{prompt}"
     );
     assert!(
-        prompt.contains("[figure] is a figure's caption"),
+        prompt.contains("A line marked [figure] is a caption"),
         "{prompt}"
     );
 }
@@ -8532,11 +8704,6 @@ printf '{"title":"Урок 3: Клетката","language":"bg","lines":[{"start
         (StatusCode::UNPROCESSABLE_ENTITY, Some("unreachable")),
         "{private}"
     );
-    let (status, folder) = add("https://drive.google.com/drive/folders/F1").await;
-    assert_eq!(
-        (status, folder["code"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("bad_link"))
-    );
 
     let (status, video) = add("https://youtu.be/dQw4w9WgXcQ").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{video}");
@@ -8563,6 +8730,257 @@ printf '{"title":"Урок 3: Клетката","language":"bg","lines":[{"start
         none["error"].as_str().unwrap().contains("no captions"),
         "{none}"
     );
+}
+
+/// A Drive folder as its embedded view shows it: entries of a link, a title
+/// and the time each was last modified.
+fn folder_page(title: &str, entries: &[(&str, &str, &str)]) -> String {
+    use std::fmt::Write as _;
+    let mut page =
+        format!("<html><head><title>{title}</title></head><body><div class=\"flip-entries\">");
+    for (href, name, modified) in entries {
+        let _ = write!(
+            page,
+            "<div class=\"flip-entry\" id=\"entry-x\" tabindex=\"0\"><div class=\"flip-entry-info\">\
+             <a href=\"{href}\" target=\"_blank\"><div class=\"flip-entry-title\">{name}</div></a></div>\
+             <div class=\"flip-entry-last-modified\"><div>{modified}</div></div></div>"
+        );
+    }
+    page.push_str("</div></body></html>");
+    page
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_shared_drive_folder_syncs_and_reads_a_changed_file_again() {
+    use crate::tools::fetch::Fetched;
+    let edits = Arc::new(AtomicUsize::new(0));
+    let fetched = Arc::new(Mutex::new(std::collections::HashMap::<String, usize>::new()));
+    let (e, f) = (edits.clone(), fetched.clone());
+    let fetch: crate::sources::Fetch = Arc::new(move |url: String| {
+        let (edits, fetched) = (e.clone(), f.clone());
+        Box::pin(async move {
+            let id = url.rsplit("id=").next().unwrap_or_default().to_owned();
+            *fetched.lock().unwrap().entry(id.clone()).or_default() += 1;
+            let edit = edits.load(Ordering::SeqCst);
+            let text = match id.as_str() {
+                "A" => format!("Лекция за клетката, версия {edit}."),
+                "B" if edit >= 2 => return Err("the server said 500".into()),
+                "B" => "Упражнения по генетика.".into(),
+                "C" => "Конспект за изпита.".into(),
+                "D" => "Стари бележки.".into(),
+                "E" => format!("Отделен файл, издание {edit}."),
+                _ => return Err(format!("no such file: {url}")),
+            };
+            Ok(Fetched::File {
+                url,
+                bytes: text.into_bytes(),
+                media_type: crate::projects::MARKDOWN,
+                filename: None,
+            })
+        })
+    });
+    let e = edits.clone();
+    let view: crate::sources::FolderView = Arc::new(move |folder: String| {
+        let edits = e.clone();
+        Box::pin(async move {
+            let file =
+                |id: &str| format!("https://drive.google.com/file/d/{id}/view?usp=drive_web");
+            let a_modified = if edits.load(Ordering::SeqCst) == 0 {
+                "1/19/26"
+            } else {
+                "11:02 AM"
+            };
+            let b_modified = if edits.load(Ordering::SeqCst) >= 2 {
+                "11:05 AM"
+            } else {
+                "1/2/26"
+            };
+            match folder.as_str() {
+                "FOLDER" => Ok(folder_page(
+                    "Биология &amp; генетика",
+                    &[
+                        (&file("A"), "Лекция 1.pdf", a_modified),
+                        (&file("B"), "Упражнения.docx", b_modified),
+                        (
+                            "https://drive.google.com/drive/folders/SUB",
+                            "Изпит",
+                            "1/1/26",
+                        ),
+                    ],
+                )),
+                "SUB" => Ok(folder_page(
+                    "Изпит",
+                    &[(&file("C"), "Конспект.pdf", "1/1/26")],
+                )),
+                "OTHER" => Ok(folder_page(
+                    "Стари",
+                    &[(&file("D"), "Бележки.pdf", "1/1/26")],
+                )),
+                _ => Ok("<html><title>Sign in</title></html>".into()),
+            }
+        })
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let engine = Engine::new(
+        pool.clone(),
+        Tools::new(None),
+        scripted(vec![vec![saying("ok")]]),
+    )
+    .with_files(crate::images::Store::new(dir, pool.clone(), None).unwrap())
+    .with_extractor(project_extractor())
+    .with_source_fetch(fetch)
+    .with_folder_view(view);
+    let app = api::router(engine.clone());
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Биология" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let settled = async || {
+        for _ in 0..200 {
+            let (_, _, body) =
+                call(&app, "GET", &format!("/api/projects/{project}"), None, None).await;
+            let shown = json(&body);
+            let busy = shown["folders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["syncing"] == true)
+                || shown["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| !matches!(f["status"].as_str(), Some("ready" | "failed")));
+            if !busy {
+                return shown;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the folder did not settle");
+    };
+    let add = async |link: &str| {
+        let (status, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/projects/{project}/sources"),
+            None,
+            Some(json!({ "url": link })),
+        )
+        .await;
+        (status, json(&body))
+    };
+
+    let (status, private) = add("https://drive.google.com/drive/folders/PRIVATE").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{private}");
+    let (status, folder) = add("https://drive.google.com/drive/folders/FOLDER?usp=sharing").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{folder}");
+    assert_eq!(folder["name"], "Биология & генетика");
+    let shown = settled().await;
+    let files = shown["files"].as_array().unwrap();
+    let mut names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Конспект.md", "Лекция 1.md", "Упражнения.md"],
+        "{shown}"
+    );
+    assert!(
+        files
+            .iter()
+            .all(|f| f["folder_id"] == "FOLDER" && f["origin"] == "drive")
+    );
+    assert!(shown["folders"][0]["synced_at"].is_string(), "{shown}");
+    assert_eq!(shown["folders"][0]["sync_error"], Value::Null);
+    let first = hits(&pool, &project, "версия").await;
+    assert_eq!(first.len(), 1);
+    let (status, again) = add("https://drive.google.com/drive/folders/FOLDER").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{again}");
+    let (status, alone) = add("https://drive.google.com/file/d/E/view").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{alone}");
+    settled().await;
+
+    // A week on, only the file the folder shows as modified is fetched again.
+    edits.store(1, Ordering::SeqCst);
+    crate::sources::sweep(&engine, 0).await.unwrap();
+    let shown = settled().await;
+    let now = hits(&pool, &project, "версия").await;
+    assert_eq!(now.len(), 1);
+    assert_ne!(now, first, "the changed file was read again");
+    assert!(
+        crate::projects::search(&pool, None, &project, &ask("версия 1"))
+            .await
+            .unwrap()
+            .iter()
+            .any(|found| found.text.contains("версия 1")),
+        "{shown}"
+    );
+    assert_eq!(fetched.lock().unwrap()["A"], 2);
+    assert_eq!(fetched.lock().unwrap()["B"], 1);
+    assert_eq!(fetched.lock().unwrap()["C"], 1);
+    assert_eq!(hits(&pool, &project, "издание").await.len(), 1);
+    assert!(
+        crate::projects::search(&pool, None, &project, &ask("издание"))
+            .await
+            .unwrap()
+            .iter()
+            .any(|found| found.text.contains("издание 1")),
+        "a link source is fetched again on schedule"
+    );
+
+    // A file that fails keeps its copy and says why, on itself and the folder.
+    edits.store(2, Ordering::SeqCst);
+    crate::sources::sweep(&engine, 0).await.unwrap();
+    let shown = settled().await;
+    let b = shown["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Упражнения.md")
+        .unwrap();
+    assert_eq!(b["status"], "ready");
+    assert!(b["sync_error"].as_str().unwrap().contains("500"), "{b}");
+    let error = shown["folders"][0]["sync_error"].as_str().unwrap();
+    assert!(error.contains("Упражнения.docx"), "{error}");
+
+    // Disconnected, a folder's copies are kept as plain files or removed.
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}/folders/FOLDER?keep=true"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let shown = settled().await;
+    assert!(shown["folders"].as_array().unwrap().is_empty());
+    assert_eq!(shown["files"].as_array().unwrap().len(), 4);
+    let plain = shown["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["origin"].is_null());
+    assert_eq!(plain.count(), 3);
+    let (status, _) = add("https://drive.google.com/drive/folders/OTHER").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(settled().await["files"].as_array().unwrap().len(), 5);
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/projects/{project}/folders/OTHER"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(settled().await["files"].as_array().unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -10244,6 +10662,264 @@ async fn a_reply_opens_as_a_document_edited_by_hand_and_by_selection() {
         StatusCode::NOT_FOUND,
         "the document goes with its chat"
     );
+}
+
+/// Marks page 2 for a vision model, and draws the pages it is asked for.
+fn looking_extractor() -> crate::docs::Extractor {
+    let script = std::env::temp_dir().join(format!("dancho-look-{}.sh", db::new_id()));
+    std::fs::write(
+        &script,
+        r#"if [ "$3" = render ]; then
+  for n in $(echo "$5" | tr ',' ' '); do printf 'PNG %s' "$n" > "$4/$n.png"; echo "$4/$n.png"; done
+  exit 0
+fi
+printf '[file pages=2]\n[page 1: p. 7]\nThe rent is paid monthly.\n\n[page 2: p. 8]\n[look: figure, maths]\n[figure] Figure 2.1 Rent by month\nThe deposit is shown below.\n'
+"#,
+    )
+    .unwrap();
+    crate::docs::Extractor::parse(&format!("sh {}", script.display())).unwrap()
+}
+
+/// An Anthropic-shaped vision model that keeps what it was asked: JSON for a
+/// page read at ingest, prose for a page looked at in a reply.
+async fn fake_vision() -> (crate::vision::Vision, Arc<Mutex<Vec<Value>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let app = Router::new().route(
+        "/v1/messages",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let seen = seen.clone();
+            async move {
+                let structured = body["output_config"]["format"].is_object();
+                seen.lock().unwrap().push(body);
+                let text = if structured {
+                    json!({
+                        "figures": [{ "label": "Figure 2.1", "description": "A bar chart: rent rises from 500 in May to 520 in June." }],
+                        "equations": [{ "label": "(2.1)", "latex": "\\frac{d}{2}" }]
+                    })
+                    .to_string()
+                } else {
+                    "The chart's bars read 500 for May and 520 for June.".to_owned()
+                };
+                axum::Json(json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 3000, "output_tokens": 1000 }
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let vision = crate::vision::Vision::new(
+        crate::vision::Provider::Anthropic,
+        &format!("http://{addr}"),
+        "test-key".into(),
+        crate::vision::ANTHROPIC_MODEL.into(),
+    );
+    (vision, asked)
+}
+
+fn looking_app(
+    pool: sqlx::SqlitePool,
+    factory: Arc<Factory>,
+    vision: Option<crate::vision::Vision>,
+) -> Router {
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory)
+        .with_files(store)
+        .with_extractor(looking_extractor());
+    api::router(match vision {
+        Some(vision) => engine.with_vision(vision),
+        None => engine,
+    })
+}
+
+async fn page_text(app: &Router, project: &str, file: &str, page: i64) -> String {
+    let (status, _, text) = call(
+        app,
+        "GET",
+        &format!("/api/projects/{project}/files/{file}/text?page={page}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    text
+}
+
+async fn project_chat(app: &Router, project: &str) -> String {
+    let (_, _, body) = call(
+        app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn marked_pages_get_their_figures_described_and_maths_written_once() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (vision, asked) = fake_vision().await;
+    let app = looking_app(pool.clone(), scripted(vec![]), Some(vision));
+    let (project, file) = project_with_file(&app).await;
+    assert_eq!(
+        asked.lock().unwrap().len(),
+        1,
+        "only the marked page is looked at"
+    );
+    let body = asked.lock().unwrap()[0].clone();
+    assert_eq!(body["model"], crate::vision::ANTHROPIC_MODEL);
+    assert_eq!(
+        body["messages"][0]["content"][0]["source"]["data"], "UE5HIDI=",
+        "page 2 is the one drawn"
+    );
+    // Both short pages are one passage, which starts on page 1.
+    let text = page_text(&app, &project, &file, 1).await;
+    let added = "The deposit is shown below.\n\
+        [figure description: Figure 2.1] A bar chart: rent rises from 500 in May to 520 in June.\n\
+        [maths, as LaTeX]\n(2.1) $\\frac{d}{2}$";
+    assert!(text.contains(added), "{text}");
+    assert_eq!(text.matches("[figure description").count(), 1, "{text}");
+    let spent: f64 = sqlx::query_scalar("SELECT usd FROM vision_spend")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!((spent - 0.0008).abs() < 1e-9, "{spent}");
+
+    // Read again, the page is not paid for twice.
+    sqlx::query("DELETE FROM project_passages WHERE file_id = ?")
+        .bind(&file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE project_files SET status = 'queued' WHERE file_id = ?")
+        .bind(&file)
+        .execute(&pool)
+        .await
+        .unwrap();
+    crate::ingest::poke();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let ready = await_file(&app, &project, &file).await;
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    let again = page_text(&app, &project, &file, 1).await;
+    assert!(
+        again.contains("[figure description: Figure 2.1]"),
+        "{again}"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_looked_at_past_the_days_cap() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (vision, asked) = fake_vision().await;
+    let vision = vision.with_limits(crate::vision::Limits {
+        daily_usd: 0.5,
+        ..crate::vision::Limits::default()
+    });
+    sqlx::query("INSERT INTO vision_spend (day, usd, pages) VALUES (date('now'), 0.5, 500)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = looking_app(pool, scripted(vec![]), Some(vision));
+    let (project, file) = project_with_file(&app).await;
+    assert!(asked.lock().unwrap().is_empty());
+    let text = page_text(&app, &project, &file, 1).await;
+    assert!(text.contains("[figure] Figure 2.1"), "{text}");
+    assert!(!text.contains("[figure description"), "{text}");
+}
+
+#[tokio::test]
+async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let (vision, asked) = fake_vision().await;
+    let factory = scripted(vec![vec![
+        calling(
+            "v1",
+            "view_project_page",
+            json!({ "name": "contract.pdf", "page": 8, "question": "What does the chart show?" }),
+        ),
+        saying("May is 500 and June 520 [1]."),
+    ]]);
+    let app = looking_app(pool, factory.clone(), Some(vision));
+    let (project, file) = project_with_file(&app).await;
+    let chat = project_chat(&app, &project).await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Explain the chart on page 8" })),
+    )
+    .await;
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "view_project_page")
+    );
+    let looked = asked.lock().unwrap().last().cloned().unwrap();
+    let prompt = looked["messages"][0]["content"][1]["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("What does the chart show?"), "{prompt}");
+    assert!(prompt.contains("The deposit is shown below."), "{prompt}");
+    assert_eq!(
+        looked["messages"][0]["content"][0]["source"]["data"],
+        "UE5HIDI="
+    );
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("no tool results: {inputs:?}");
+    };
+    let output = &results[0].output.content;
+    assert!(!results[0].output.is_error, "{output}");
+    assert!(output.contains("[page 2: p. 8]"), "{output}");
+    assert!(output.contains("520 for June"), "{output}");
+    let events = sse_events(&body);
+    let sources = &events.iter().find(|(n, _)| n == "sources").unwrap().1["sources"];
+    assert_eq!(sources[0]["title"], "contract.pdf, p. 8", "{sources}");
+    assert_eq!(sources[0]["url"], format!("/api/files/{file}#page=2"));
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("call view_project_page"), "{prompt}");
+}
+
+#[tokio::test]
+async fn without_a_vision_model_pages_are_not_offered_to_look_at() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let factory = scripted(vec![vec![saying("Only the caption.")]]);
+    let app = looking_app(pool, factory.clone(), None);
+    let (project, _) = project_with_file(&app).await;
+    let chat = project_chat(&app, &project).await;
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Explain the chart on page 8" })),
+    )
+    .await;
+    assert!(
+        !factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "view_project_page")
+    );
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("cannot see the figure itself"), "{prompt}");
 }
 
 #[tokio::test]

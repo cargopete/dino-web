@@ -14,9 +14,12 @@ use axum::Router;
 use axum::extract::Path;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::routing::delete;
 use axum::routing::post;
 use reqwest::Url;
 use serde::Deserialize;
+use serde::Serialize;
+use std::sync::atomic::Ordering;
 
 use crate::api::ApiError;
 use crate::auth::CurrentUser;
@@ -45,6 +48,11 @@ pub fn routes() -> Router<Engine> {
     Router::new()
         .route("/api/projects/{id}/sources", post(add))
         .route("/api/projects/{id}/files/{file}/refresh", post(refresh))
+        .route(
+            "/api/projects/{id}/folders/{folder}/sync",
+            post(sync_folder),
+        )
+        .route("/api/projects/{id}/folders/{folder}", delete(disconnect))
 }
 
 /// Where a link leads, and what to fetch for it.
@@ -53,13 +61,14 @@ enum Origin {
     Page { fetch: String },
     Drive { fetch: String, what: &'static str },
     YouTube { video: String },
+    Folder { folder: String },
 }
 
 impl Origin {
     fn kind(&self) -> &'static str {
         match self {
             Self::Page { .. } => "url",
-            Self::Drive { .. } => "drive",
+            Self::Drive { .. } | Self::Folder { .. } => "drive",
             Self::YouTube { .. } => "youtube",
         }
     }
@@ -69,8 +78,7 @@ fn refused(message: impl Into<String>) -> ApiError {
     ApiError::coded(StatusCode::BAD_REQUEST, "bad_link", message)
 }
 
-/// Google's own links are turned into their download or export address; a
-/// folder needs a signed-in Drive, which is not here yet.
+/// Google's own links are turned into their download or export address.
 fn classify(raw: &str) -> ApiResult<Origin> {
     let url = Url::parse(raw.trim()).map_err(|_| refused("that is not a web address"))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -121,9 +129,16 @@ fn classify(raw: &str) -> ApiResult<Origin> {
             format!("https://docs.google.com/presentation/d/{id}/export/pptx"),
             "Google Slides",
         ),
-        ("drive.google.com", ["drive", .., "folders", _] | ["folders", ..]) => Err(refused(
-            "a Drive folder cannot be added yet; add its files one by one, each shared by link",
-        )),
+        ("drive.google.com", ["drive", .., "folders", id] | ["folders", id, ..])
+            if !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            Ok(Origin::Folder {
+                folder: (*id).to_owned(),
+            })
+        }
         ("drive.google.com", ["file", "d", id, ..]) => drive(
             format!("https://drive.google.com/uc?export=download&id={id}"),
             "Drive file",
@@ -174,6 +189,7 @@ async fn obtain(engine: &Engine, link: &str, origin: &Origin) -> ApiResult<Got> 
                 bytes: transcript.markdown(&title, link).into_bytes(),
             })
         }
+        Origin::Folder { .. } => Err(refused("a folder is synced, not fetched")),
         Origin::Page { fetch } | Origin::Drive { fetch, .. } => {
             let fetched = (engine.source_fetch)(fetch.clone())
                 .await
@@ -273,10 +289,17 @@ async fn add(
     CurrentUser(user): CurrentUser,
     Path(id): Path<String>,
     Json(body): Json<NewSource>,
-) -> ApiResult<(StatusCode, Json<crate::projects::ProjectFile>)> {
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     crate::projects::allowed(&engine, &user, &id, Role::Editor).await?;
     let link = body.url.trim().to_owned();
     let origin = classify(&link)?;
+    if let Origin::Folder { folder } = &origin {
+        let added = add_folder(&engine, &user, &id, &link, folder).await?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(serde_json::to_value(added).unwrap_or_default()),
+        ));
+    }
     if crate::projects::has_origin(&engine.pool, &id, &link).await? {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
@@ -288,34 +311,578 @@ async fn add(
     let upload = keep(&engine, &user, &got).await?;
     let file =
         crate::projects::add_fetched(&engine, &user, &id, &upload, origin.kind(), &link).await?;
-    Ok((StatusCode::ACCEPTED, Json(file)))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::to_value(file).unwrap_or_default()),
+    ))
 }
 
-/// Fetches the link again. Changed content replaces the file, keeping the
-/// old one as a version; the same content only notes the time.
 async fn refresh(
     State(engine): State<Engine>,
     CurrentUser(user): CurrentUser,
     Path((id, file)): Path<(String, String)>,
 ) -> ApiResult<(StatusCode, Json<crate::projects::ProjectFile>)> {
     crate::projects::allowed(&engine, &user, &id, Role::Editor).await?;
-    let Some((link, sha256)) = crate::projects::origin_of(&engine.pool, &id, &file).await? else {
+    let (status, file) = refetch(&engine, &user, &id, &file).await?;
+    Ok((status, Json(file)))
+}
+
+/// Fetches the link again. Changed content replaces the file, keeping the
+/// old one as a version; the same content only notes the time. A failure is
+/// kept on the file, which keeps its last good copy.
+async fn refetch(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    file: &str,
+) -> ApiResult<(StatusCode, crate::projects::ProjectFile)> {
+    let Some((link, sha256)) = crate::projects::origin_of(&engine.pool, project, file).await?
+    else {
         return Err(ApiError::coded(
             StatusCode::BAD_REQUEST,
             "not_a_link",
             "only a file added from a link can be fetched again",
         ));
     };
-    let origin = classify(&link)?;
-    let got = obtain(&engine, &link, &origin).await?;
-    let fresh = crate::projects::sha256_bytes(&got.bytes);
-    if sha256.as_deref() == Some(fresh.as_str()) {
-        let same = crate::projects::fetched_again(&engine, &id, &file).await?;
-        return Ok((StatusCode::OK, Json(same)));
+    let fetched = async {
+        let origin = classify(&link)?;
+        let got = obtain(engine, &link, &origin).await?;
+        let fresh = crate::projects::sha256_bytes(&got.bytes);
+        if sha256.as_deref() == Some(fresh.as_str()) {
+            let same = crate::projects::fetched_again(engine, project, file).await?;
+            return Ok((StatusCode::OK, same));
+        }
+        let upload = keep(engine, user, &got).await?;
+        let replaced = crate::projects::refetched(engine, project, file, &upload, &fresh).await?;
+        Ok::<_, ApiError>((StatusCode::ACCEPTED, replaced))
     }
-    let upload = keep(&engine, &user, &got).await?;
-    let replaced = crate::projects::refetched(&engine, &id, &file, &upload, &fresh).await?;
-    Ok((StatusCode::ACCEPTED, Json(replaced)))
+    .await;
+    if let Err(error) = &fetched {
+        note_failure(&engine.pool, project, file, error.message()).await;
+    }
+    fetched
+}
+
+async fn note_failure(pool: &sqlx::SqlitePool, project: &str, file: &str, why: &str) {
+    let why: String = why.chars().take(300).collect();
+    let _ =
+        sqlx::query("UPDATE project_files SET sync_error = ? WHERE project_id = ? AND file_id = ?")
+            .bind(why)
+            .bind(project)
+            .bind(file)
+            .execute(pool)
+            .await;
+}
+
+/// A shared Drive folder of a project, as the page lists it.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Folder {
+    id: String,
+    url: String,
+    name: String,
+    synced_at: Option<String>,
+    sync_error: Option<String>,
+    #[sqlx(skip)]
+    syncing: bool,
+}
+
+const FOLDER_COLUMNS: &str = "folder_id AS id, url, name, synced_at, sync_error";
+
+fn sync_key(project: &str, folder: &str) -> String {
+    format!("{project}/{folder}")
+}
+
+fn syncing(engine: &Engine, project: &str, folder: &str) -> bool {
+    engine
+        .folder_syncs
+        .lock()
+        .expect("folder syncs")
+        .contains(&sync_key(project, folder))
+}
+
+pub async fn folders(engine: &Engine, project: &str) -> anyhow::Result<Vec<Folder>> {
+    let mut found: Vec<Folder> = sqlx::query_as(&format!(
+        "SELECT {FOLDER_COLUMNS} FROM project_folders WHERE project_id = ? ORDER BY added_at"
+    ))
+    .bind(project)
+    .fetch_all(&engine.pool)
+    .await?;
+    for folder in &mut found {
+        folder.syncing = syncing(engine, project, &folder.id);
+    }
+    Ok(found)
+}
+
+async fn folder(engine: &Engine, project: &str, id: &str) -> ApiResult<Folder> {
+    let found: Option<Folder> = sqlx::query_as(&format!(
+        "SELECT {FOLDER_COLUMNS} FROM project_folders WHERE project_id = ? AND folder_id = ?"
+    ))
+    .bind(project)
+    .bind(id)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let mut found = found
+        .ok_or_else(|| ApiError::coded(StatusCode::NOT_FOUND, "not_found", "no such folder"))?;
+    found.syncing = syncing(engine, project, id);
+    Ok(found)
+}
+
+/// Lists the folder before keeping it, so a private or mistyped one is
+/// refused at once; its files are then fetched in the background.
+async fn add_folder(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    link: &str,
+    id: &str,
+) -> ApiResult<Folder> {
+    let listing = list_folder(engine, id).await.map_err(unreachable)?;
+    let added = sqlx::query(
+        "INSERT INTO project_folders (project_id, folder_id, url, name, user_id) \
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+    )
+    .bind(project)
+    .bind(id)
+    .bind(link)
+    .bind(&listing.name)
+    .bind(user)
+    .execute(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if added.rows_affected() == 0 {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "duplicate",
+            "that folder is already in the project",
+        ));
+    }
+    claim(engine, project, id);
+    let shown = folder(engine, project, id).await?;
+    let (engine, project, id) = (engine.clone(), project.to_owned(), id.to_owned());
+    tokio::spawn(async move { sync_claimed(&engine, &project, &id, Some(listing)).await });
+    Ok(shown)
+}
+
+async fn sync_folder(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, folder_id)): Path<(String, String)>,
+) -> ApiResult<(StatusCode, Json<Folder>)> {
+    crate::projects::allowed(&engine, &user, &id, Role::Editor).await?;
+    folder(&engine, &id, &folder_id).await?;
+    if claim(&engine, &id, &folder_id) {
+        let (engine, id, folder_id) = (engine.clone(), id.clone(), folder_id.clone());
+        tokio::spawn(async move { sync_claimed(&engine, &id, &folder_id, None).await });
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(folder(&engine, &id, &folder_id).await?),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Disconnect {
+    /// Keep the synced copies as ordinary files, or remove them with it.
+    #[serde(default)]
+    keep: bool,
+}
+
+async fn disconnect(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path((id, folder_id)): Path<(String, String)>,
+    axum::extract::Query(how): axum::extract::Query<Disconnect>,
+) -> ApiResult<StatusCode> {
+    crate::projects::allowed(&engine, &user, &id, Role::Editor).await?;
+    let gone = sqlx::query("DELETE FROM project_folders WHERE project_id = ? AND folder_id = ?")
+        .bind(&id)
+        .bind(&folder_id)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    if gone.rows_affected() == 0 {
+        return Err(ApiError::coded(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such folder",
+        ));
+    }
+    if how.keep {
+        sqlx::query(
+            "UPDATE project_files SET folder_id = NULL, remote_modified = NULL, origin = NULL, \
+             origin_url = NULL, fetched_at = NULL, sync_error = NULL \
+             WHERE project_id = ? AND folder_id = ?",
+        )
+        .bind(&id)
+        .bind(&folder_id)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    } else {
+        let synced: Vec<String> = sqlx::query_scalar(
+            "SELECT file_id FROM project_files WHERE project_id = ? AND folder_id = ?",
+        )
+        .bind(&id)
+        .bind(&folder_id)
+        .fetch_all(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+        crate::projects::remove_files(&engine, &id, &synced).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Marks the folder as syncing unless it already is, so two syncs never
+/// fetch the same files at once. Held in memory, so a restart leaves none stuck.
+fn claim(engine: &Engine, project: &str, folder: &str) -> bool {
+    engine
+        .folder_syncs
+        .lock()
+        .expect("folder syncs")
+        .insert(sync_key(project, folder))
+}
+
+async fn sync_claimed(engine: &Engine, project: &str, folder: &str, listing: Option<Listing>) {
+    let outcome = sync(engine, project, folder, listing).await;
+    let error = match outcome {
+        Ok(failures) if failures.is_empty() => None,
+        Ok(failures) => Some(format!(
+            "{} could not be fetched: {}",
+            if failures.len() == 1 {
+                "1 file"
+            } else {
+                "some files"
+            },
+            failures.join("; ")
+        )),
+        Err(error) => Some(error),
+    };
+    let error = error.map(|e| e.chars().take(500).collect::<String>());
+    let _ = sqlx::query(
+        "UPDATE project_folders SET sync_error = ?, \
+         synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE project_id = ? AND folder_id = ?",
+    )
+    .bind(error)
+    .bind(project)
+    .bind(folder)
+    .execute(&engine.pool)
+    .await;
+    engine
+        .folder_syncs
+        .lock()
+        .expect("folder syncs")
+        .remove(&sync_key(project, folder));
+}
+
+/// Adds the folder's new files, fetches those whose modified time changed,
+/// and marks the ones no longer in it. Returns what could not be fetched.
+async fn sync(
+    engine: &Engine,
+    project: &str,
+    folder: &str,
+    listing: Option<Listing>,
+) -> Result<Vec<String>, String> {
+    let listing = match listing {
+        Some(listing) => listing,
+        None => list_folder(engine, folder).await?,
+    };
+    let user: Option<String> = sqlx::query_scalar(
+        "SELECT user_id FROM project_folders WHERE project_id = ? AND folder_id = ?",
+    )
+    .bind(project)
+    .bind(folder)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(user) = user else {
+        return Ok(Vec::new());
+    };
+    let held: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT file_id, origin_url, remote_modified FROM project_files \
+         WHERE project_id = ? AND folder_id = ?",
+    )
+    .bind(project)
+    .bind(folder)
+    .fetch_all(&engine.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut failures = Vec::new();
+    for entry in &listing.files {
+        let known = held.iter().find(|(_, link, _)| *link == entry.link);
+        let outcome = match known {
+            Some((_, _, modified)) if modified.as_deref() == Some(entry.modified.as_str()) => {
+                continue;
+            }
+            Some((file, _, _)) => refetch(engine, &user, project, file)
+                .await
+                .map(|(_, file)| file),
+            None => add_entry(engine, &user, project, entry).await,
+        };
+        match outcome {
+            Ok(file) => {
+                let _ = sqlx::query(
+                    "UPDATE project_files SET folder_id = ?, remote_modified = ? \
+                     WHERE project_id = ? AND file_id = ?",
+                )
+                .bind(folder)
+                .bind(&entry.modified)
+                .bind(project)
+                .bind(file.id())
+                .execute(&engine.pool)
+                .await;
+            }
+            Err(error) => failures.push(format!("{}: {}", entry.name, error.message())),
+        }
+    }
+    for (file, link, _) in &held {
+        if !listing.files.iter().any(|e| e.link == *link) {
+            note_failure(&engine.pool, project, file, "no longer in the Drive folder").await;
+        }
+    }
+    Ok(failures)
+}
+
+async fn add_entry(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    entry: &Entry,
+) -> ApiResult<crate::projects::ProjectFile> {
+    // Added by its own link before; the folder takes it over.
+    let alone: Option<String> = sqlx::query_scalar(
+        "SELECT file_id FROM project_files WHERE project_id = ? AND origin_url = ?",
+    )
+    .bind(project)
+    .bind(&entry.link)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    if let Some(file) = alone {
+        return refetch(engine, user, project, &file).await.map(|(_, f)| f);
+    }
+    let origin = classify(&entry.link)?;
+    let mut got = obtain(engine, &entry.link, &origin).await?;
+    if !entry.name.is_empty() {
+        got.name = match entry.name.rsplit_once('.') {
+            Some((stem, ext))
+                if ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
+            {
+                stem.to_owned()
+            }
+            _ => entry.name.clone(),
+        };
+    }
+    let upload = keep(engine, user, &got).await?;
+    crate::projects::add_fetched(engine, user, project, &upload, "drive", &entry.link).await
+}
+
+/// Lists a folder shared by link, as the page Google embeds in sites shows it.
+pub type FolderView = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> + Send + Sync,
+>;
+
+#[must_use]
+pub fn drive_folders() -> FolderView {
+    Arc::new(|folder: String| {
+        Box::pin(async move {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .user_agent("Mozilla/5.0 (compatible; dancho-web)")
+                .build()
+                .map_err(|e| e.to_string())?;
+            let response = client
+                .get(format!(
+                    "https://drive.google.com/embeddedfolderview?id={folder}"
+                ))
+                .send()
+                .await
+                .map_err(|_| "Google Drive could not be reached".to_owned())?;
+            if !response.status().is_success() {
+                return Err(
+                    "Google did not show the folder; share it with anyone who has the link".into(),
+                );
+            }
+            response.text().await.map_err(|e| e.to_string())
+        })
+    })
+}
+
+/// A folder's files, subfolders' included, up to this many.
+const MAX_FOLDER_FILES: usize = 100;
+const MAX_FOLDER_DEPTH: usize = 3;
+
+struct Listing {
+    name: String,
+    files: Vec<Entry>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Entry {
+    link: String,
+    name: String,
+    modified: String,
+}
+
+async fn list_folder(engine: &Engine, folder: &str) -> Result<Listing, String> {
+    let mut name = None;
+    let mut files = Vec::new();
+    let mut seen = vec![folder.to_owned()];
+    let mut waiting = vec![(folder.to_owned(), 0)];
+    while let Some((id, depth)) = waiting.pop() {
+        let page = (engine.folder_view)(id.clone()).await?;
+        let (title, entries) = parse_folder(&page);
+        if name.is_none() {
+            if !page.contains("flip-entries") {
+                return Err(
+                    "Google did not show the folder; share it with anyone who has the link".into(),
+                );
+            }
+            name = Some(title.unwrap_or_else(|| "Drive folder".to_owned()));
+        }
+        for entry in entries {
+            match entry {
+                Listed::Folder(sub) if depth + 1 < MAX_FOLDER_DEPTH && !seen.contains(&sub) => {
+                    seen.push(sub.clone());
+                    waiting.push((sub, depth + 1));
+                }
+                Listed::File(entry) if files.len() < MAX_FOLDER_FILES => files.push(entry),
+                Listed::Folder(_) | Listed::File(_) => {}
+            }
+        }
+    }
+    Ok(Listing {
+        name: name.unwrap_or_default(),
+        files,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Listed {
+    File(Entry),
+    Folder(String),
+}
+
+/// The entries of an embedded folder view: each is a `flip-entry` holding a
+/// link, a title and the date or time it was last modified.
+fn parse_folder(page: &str) -> (Option<String>, Vec<Listed>) {
+    let between = |text: &str, start: &str, end: &str| -> Option<String> {
+        let from = text.find(start)? + start.len();
+        let to = text[from..].find(end)? + from;
+        Some(unescape(&text[from..to]))
+    };
+    let title = between(page, "<title>", "</title>").filter(|t| !t.trim().is_empty());
+    let mut entries = Vec::new();
+    for chunk in page.split("class=\"flip-entry\"").skip(1) {
+        let Some(href) = between(chunk, "<a href=\"", "\"") else {
+            continue;
+        };
+        let name = between(chunk, "class=\"flip-entry-title\">", "<").unwrap_or_default();
+        let modified =
+            between(chunk, "class=\"flip-entry-last-modified\"><div>", "<").unwrap_or_default();
+        let Ok(url) = Url::parse(&href) else {
+            continue;
+        };
+        let segments: Vec<&str> = url
+            .path_segments()
+            .map(Iterator::collect)
+            .unwrap_or_default();
+        if let Some(i) = segments.iter().position(|s| *s == "folders")
+            && let Some(id) = segments.get(i + 1)
+        {
+            entries.push(Listed::Folder((*id).to_owned()));
+            continue;
+        }
+        // The link without its tracking query, so the same file is always the same link.
+        let mut link = url.clone();
+        link.set_query(None);
+        entries.push(Listed::File(Entry {
+            link: link.to_string(),
+            name: name.trim().to_owned(),
+            modified: modified.trim().to_owned(),
+        }));
+    }
+    (title, entries)
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// How long a link source goes before it is fetched again by itself.
+const REFRESH_AFTER_DAYS: i64 = 7;
+/// Sources looked at in one pass; the rest wait for the next.
+const SWEEP_BATCH: i64 = 20;
+
+/// Starts the weekly refresh of link sources and Drive folders, once per engine.
+pub fn start(engine: &Engine) {
+    if engine.files.is_none() || engine.refresh_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let engine = engine.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            if let Err(error) = sweep(&engine, REFRESH_AFTER_DAYS).await {
+                tracing::warn!("refreshing project sources failed: {error:#}");
+            }
+        }
+    });
+}
+
+/// Fetches again the link sources and folders last fetched at least `days` ago.
+pub async fn sweep(engine: &Engine, days: i64) -> anyhow::Result<()> {
+    let since = format!("-{days} days");
+    let due: Vec<(String, String)> = sqlx::query_as(
+        "SELECT project_id, folder_id FROM project_folders \
+         WHERE (synced_at IS NULL OR synced_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)) \
+         ORDER BY synced_at LIMIT ?",
+    )
+    .bind(&since)
+    .bind(SWEEP_BATCH)
+    .fetch_all(&engine.pool)
+    .await?;
+    for (project, folder) in due {
+        if claim(engine, &project, &folder) {
+            sync_claimed(engine, &project, &folder, None).await;
+        }
+    }
+    let due: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT pf.project_id, pf.file_id, f.user_id FROM project_files pf \
+         JOIN files f ON f.id = pf.file_id \
+         WHERE pf.origin IS NOT NULL AND pf.folder_id IS NULL \
+         AND pf.status IN ('ready', 'failed') \
+         AND (pf.fetched_at IS NULL OR pf.fetched_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)) \
+         ORDER BY pf.fetched_at LIMIT ?",
+    )
+    .bind(&since)
+    .bind(SWEEP_BATCH)
+    .fetch_all(&engine.pool)
+    .await?;
+    for (project, file, user) in due {
+        if let Err(error) = refetch(engine, &user, &project, &file).await {
+            tracing::info!(
+                project,
+                file,
+                "a link source could not be fetched again: {}",
+                error.message()
+            );
+            // Not tried again for another week, so a dead link is not fetched every hour.
+            let _ = sqlx::query(
+                "UPDATE project_files SET fetched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE project_id = ? AND file_id = ?",
+            )
+            .bind(&project)
+            .bind(&file)
+            .execute(&engine.pool)
+            .await;
+        }
+    }
+    Ok(())
 }
 
 /// Runs the command that fetches a `YouTube` video's captions, given the
@@ -381,43 +948,10 @@ impl Transcript {
         if let Some(language) = &self.language {
             let _ = writeln!(out, "Captions: {language}");
         }
-        let mut stamped = f64::NEG_INFINITY;
-        let mut paragraph = String::new();
-        for line in &self.lines {
-            let text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if text.is_empty() {
-                continue;
-            }
-            if line.start - stamped >= 60.0 {
-                if !paragraph.is_empty() {
-                    out.push('\n');
-                    out.push_str(paragraph.trim_end());
-                    out.push('\n');
-                    paragraph.clear();
-                }
-                stamped = line.start;
-                let _ = write!(paragraph, "[{}] ", clock(line.start));
-            }
-            paragraph.push_str(&text);
-            paragraph.push(' ');
-        }
-        if !paragraph.is_empty() {
-            out.push('\n');
-            out.push_str(paragraph.trim_end());
-            out.push('\n');
-        }
+        out.push_str(&crate::recording::stamped(
+            self.lines.iter().map(|l| (l.start, l.text.as_str())),
+        ));
         out
-    }
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn clock(seconds: f64) -> String {
-    let total = seconds.max(0.0) as u64;
-    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
     }
 }
 
@@ -450,7 +984,12 @@ mod tests {
                 what: "Drive file",
             }
         );
-        assert!(classify("https://drive.google.com/drive/folders/F00").is_err());
+        assert_eq!(
+            classify("https://drive.google.com/drive/u/0/folders/F00?usp=sharing").unwrap(),
+            Origin::Folder {
+                folder: "F00".into()
+            }
+        );
         assert!(classify("ftp://example.com/a.pdf").is_err());
         assert_eq!(
             classify("https://example.com/course/syllabus").unwrap(),

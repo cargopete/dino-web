@@ -87,6 +87,10 @@ export type ProjectFile = {
   origin: "url" | "drive" | "youtube" | null;
   origin_url: string | null;
   fetched_at: string | null;
+  // Why the last fetch failed; the copy before it is kept.
+  sync_error: string | null;
+  // The shared Drive folder it is synced from.
+  folder_id: string | null;
   // Ready files only: given to the model in full rather than searched.
   in_context?: boolean;
 };
@@ -109,6 +113,17 @@ export type Project = ProjectSummary & ProjectSettings & {
   role: ProjectRole;
   owner: ProjectMember;
   members: ProjectMember[];
+  folders: ProjectFolder[];
+};
+
+// A Drive folder shared by link, whose files the project keeps in sync.
+export type ProjectFolder = {
+  id: string;
+  url: string;
+  name: string;
+  synced_at: string | null;
+  sync_error: string | null;
+  syncing: boolean;
 };
 
 // `answering` is true while a reply is being written, perhaps from another tab.
