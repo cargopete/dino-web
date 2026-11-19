@@ -9993,8 +9993,8 @@ async fn a_reranked_project_search_puts_its_time_and_cost_in_the_trace() {
     )
     .await;
     assert!(body.contains("event: done"), "{body}");
-    // The same search twice in one reply is graded once.
-    assert_eq!(graded.load(Ordering::SeqCst), 1);
+    // The same search twice in one reply is graded once, besides the question searched first.
+    assert_eq!(graded.load(Ordering::SeqCst), 2);
     let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
         .fetch_one(&pool)
         .await
@@ -10007,11 +10007,62 @@ async fn a_reranked_project_search_puts_its_time_and_cost_in_the_trace() {
         .filter_map(Value::as_str)
         .filter(|note| note.starts_with("rerank"))
         .collect();
-    assert_eq!(notes.len(), 1, "{trace}");
+    assert_eq!(notes.len(), 2, "{trace}");
     assert!(
         notes[0].starts_with("rerank on script: ") && notes[0].ends_with(", about $0.0000"),
         "{notes:?}"
     );
+}
+
+#[tokio::test]
+async fn a_project_question_reaches_the_model_with_its_search_already_run() {
+    let factory = scripted(vec![vec![saying("Депозитът е 1000 евро [1].")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = grounding_app(pool.clone(), factory.clone());
+    let (chat, file) = searched_project_chat(&app).await;
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какъв е депозитът?" })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap().clone();
+    // One request answers: the search the model would open with is in it.
+    assert_eq!(inputs.len(), 1);
+    let TurnInput::User { content } = &inputs[0] else {
+        panic!("{:?}", inputs[0]);
+    };
+    assert!(
+        content.starts_with("[What search_project found in the project's files"),
+        "{content}"
+    );
+    assert!(
+        content.contains(&format!("[1] big.pdf, p. 42\n/api/files/{file}#page=42\n"))
+            && content.ends_with("[The person's question:]\nКакъв е депозитът?"),
+        "{content}"
+    );
+    let events = sse_events(&body);
+    let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+    let sources = names.iter().position(|n| *n == "sources").unwrap();
+    let text = names.iter().position(|n| *n == "text").unwrap();
+    assert!(sources < text, "{names:?}");
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert!(
+        done["content"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("[1](/api/files/{file}#page=42)")),
+        "{done}"
+    );
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let trace: Value = serde_json::from_str(&trace).unwrap();
+    assert_eq!(trace["tools"][0]["name"], "search_project", "{trace}");
+    assert_eq!(trace["tools"][0]["input"]["query"], "Какъв е депозитът?");
 }
 
 #[tokio::test]

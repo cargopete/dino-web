@@ -45,6 +45,7 @@ pub enum Raw {
     Failed(String),
 }
 
+#[derive(Clone)]
 pub struct Passage {
     pub source: Source,
     pub text: String,
