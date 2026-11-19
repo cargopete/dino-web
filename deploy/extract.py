@@ -11,7 +11,7 @@ a vision model, for its figures or for maths drawn rather than written, is
 followed by `[look: figure, maths]`, which the server takes off.
 
 `extract.py FILE TYPE render DIR 3,7,12` writes those pages (or slides) as
-`DIR/3.png` and so on, for the server to show to that model.
+`DIR/3.png` and so on (a photo as `DIR/1.jpg`), for the server to show to that model.
 """
 
 import re
@@ -920,24 +920,35 @@ def render(path, media_type, out_dir, pages):
     """The pages (slides for a deck, the photo itself for an image) as PNGs
     for a vision model, each `out_dir/N.png`, and their paths printed."""
     import os
+    import shutil
     import tempfile
 
     import fitz
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(prefix="dancho-look-") as tmp:
         source = path
         if media_type == PPTX:
+            soffice = shutil.which("soffice") or shutil.which("libreoffice")
+            if not soffice:
+                sys.exit("LibreOffice is not installed, so slides cannot be drawn")
+            # LibreOffice picks its import filter by extension, and a stored file has none.
+            deck = os.path.join(tmp, "in.pptx")
+            shutil.copyfile(path, deck)
             subprocess.run(
-                ["soffice", "--headless", f"-env:UserInstallation=file://{tmp}/profile", "--convert-to", "pdf", "--outdir", tmp, path],
+                [soffice, "-env:UserInstallation=file://" + os.path.join(tmp, "profile"), "--headless", "--convert-to", "pdf", "--outdir", tmp, deck],
                 capture_output=True,
-                timeout=300,
-                check=True,
+                timeout=240,
+                check=False,
             )
-            made = [name for name in os.listdir(tmp) if name.endswith(".pdf")]
-            if not made:
+            source = os.path.join(tmp, "in.pdf")
+            if not os.path.exists(source):
                 sys.exit("the deck could not be turned into pages")
-            source = os.path.join(tmp, made[0])
-        doc = fitz.open(source)
+        if media_type in IMAGES:
+            # A stored photo has no extension to tell PyMuPDF what it is.
+            with open(path, "rb") as f:
+                doc = fitz.open(stream=f.read(), filetype=media_type.split("/")[1])
+        else:
+            doc = fitz.open(source)
         try:
             for number in pages:
                 if not 1 <= number <= doc.page_count:
@@ -945,8 +956,14 @@ def render(path, media_type, out_dir, pages):
                 page = doc[number - 1]
                 zoom = LOOK_PIXELS / max(page.rect.width, page.rect.height, 1)
                 pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-                target = os.path.join(out_dir, f"{number}.png")
-                pix.save(target)
+                # A photo as PNG can pass the 5 MB a vision model takes.
+                if media_type in IMAGES:
+                    target = os.path.join(out_dir, f"{number}.jpg")
+                    with open(target, "wb") as f:
+                        f.write(pix.tobytes("jpg", jpg_quality=85))
+                else:
+                    target = os.path.join(out_dir, f"{number}.png")
+                    pix.save(target)
                 sys.stdout.write(target + "\n")
         finally:
             doc.close()

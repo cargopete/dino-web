@@ -267,6 +267,19 @@ def check_look(tmp):
     )
     assert proc.stdout.split() == [str(out / "2.png"), str(out / "3.png")], proc.stdout
     assert (out / "3.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    # A stored photo has no extension, and comes back as a JPEG.
+    import fitz
+
+    photo = tmp / "photo"
+    photo.write_bytes(fitz.Pixmap(fitz.csRGB, 3000, 2000, bytes(3000 * 2000 * 3), False).tobytes("png"))
+    proc = subprocess.run(
+        [sys.executable, str(EXTRACT), str(photo), "image/png", "render", str(out), "1"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.split() == [str(out / "1.jpg")], proc.stdout
+    assert (out / "1.jpg").read_bytes()[:3] == b"\xff\xd8\xff"
 
 
 def run_extract(path, media_type="application/pdf", ocr=True):

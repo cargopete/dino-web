@@ -157,7 +157,7 @@ impl Extractor {
         Ok((text.chars().take(limit).collect(), cut))
     }
 
-    /// The given pages (or slides) as PNGs, for a vision model. Pages the file
+    /// The given pages (or slides) as PNGs (a photo as a JPEG), for a vision model. Pages the file
     /// does not have are left out.
     pub async fn render(
         &self,
@@ -200,8 +200,13 @@ impl Extractor {
             }
             let mut drawn = Vec::new();
             for &page in pages {
-                if let Ok(png) = tokio::fs::read(dir.join(format!("{page}.png"))).await {
-                    drawn.push((page, png));
+                for extension in ["png", "jpg"] {
+                    if let Ok(image) =
+                        tokio::fs::read(dir.join(format!("{page}.{extension}"))).await
+                    {
+                        drawn.push((page, image));
+                        break;
+                    }
                 }
             }
             Ok(drawn)

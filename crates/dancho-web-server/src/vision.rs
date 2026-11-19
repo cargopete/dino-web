@@ -174,6 +174,7 @@ impl Vision {
         schema: Option<&Value>,
         max_tokens: u32,
     ) -> anyhow::Result<(String, f64)> {
+        let media_type = crate::images::sniff(png).unwrap_or("image/png");
         let data = STANDARD.encode(png);
         let (url, body) = match self.provider {
             Provider::Anthropic => {
@@ -189,7 +190,7 @@ impl Vision {
                         "thinking": { "type": "disabled" },
                         "output_config": output,
                         "messages": [{ "role": "user", "content": [
-                            { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": data } },
+                            { "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } },
                             { "type": "text", "text": prompt }
                         ]}]
                     }),
@@ -205,7 +206,7 @@ impl Vision {
                     format!("{}/models/{}:generateContent", self.base, self.model),
                     json!({
                         "contents": [{ "role": "user", "parts": [
-                            { "inline_data": { "mime_type": "image/png", "data": data } },
+                            { "inline_data": { "mime_type": media_type, "data": data } },
                             { "text": prompt }
                         ]}],
                         "generationConfig": config
