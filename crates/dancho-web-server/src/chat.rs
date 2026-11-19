@@ -196,6 +196,8 @@ pub struct Engine {
     /// Fetches a link added as a project source.
     pub source_fetch: crate::sources::Fetch,
     pub transcripts: Option<Arc<crate::sources::Transcripts>>,
+    /// Cuts a recording into pieces short enough to transcribe.
+    pub splitter: Arc<crate::recording::Splitter>,
 }
 
 #[derive(Clone)]
@@ -676,6 +678,7 @@ impl Engine {
             vision: None,
             source_fetch: crate::sources::web(),
             transcripts: None,
+            splitter: Arc::new(crate::recording::Splitter::system()),
         }
     }
 
@@ -737,6 +740,13 @@ impl Engine {
     #[must_use]
     pub fn with_source_fetch(mut self, fetch: crate::sources::Fetch) -> Self {
         self.source_fetch = fetch;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_splitter(mut self, splitter: crate::recording::Splitter) -> Self {
+        self.splitter = Arc::new(splitter);
         self
     }
 
@@ -4990,8 +5000,9 @@ fn project_rule(project: &crate::projects::Context) -> String {
         rule.push_str(if project.pending.is_empty() {
             "\n\nThe project has no files yet. If asked about its files or documents, say \
              that none have been added, and that PDF, Word, PowerPoint, Excel, CSV, OpenDocument, EPUB, \
-             RTF, text, Markdown and HTML files, pasted text, and photos \
-             of handouts or a whiteboard, can be added on the project's page, which opens from its name."
+             RTF, text, Markdown and HTML files, older .doc and .ppt files, \
+             pasted text, lecture recordings, which are transcribed, and photos of handouts or a \
+             whiteboard, can be added on the project's page, which opens from its name."
         } else {
             "\n\nThe project's files are not ready to read yet. If asked about them, say they \
              are still being read, and do not treat them as empty."
@@ -5077,7 +5088,9 @@ fn project_rule(project: &crate::projects::Context) -> String {
 const PAGES_RULE: &str = "\n\nA page marked like [page 55: p. 35] is page 35 as the book \
     prints it, which is the number people use: give pages by that number and ask for them by it. \
     Lines under [maths, as LaTeX] are the page's formulas, read from its image because its text \
-    loses their layout; quote them in LaTeX between $ signs. ";
+    loses their layout; quote them in LaTeX between $ signs. A recording or video transcript \
+    marks the time every minute or so, like [12:34]: when citing it, give the time of the \
+    passage, as in (at 12:34), so the person can find the place. ";
 
 const VIEW_RULE: &str = "A line marked [figure description] (with the figure's label, as in \
     [figure description: Figure 1.23]) was written by looking at the page's image when the file \

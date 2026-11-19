@@ -188,6 +188,9 @@ async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
     if !tokio::fs::try_exists(&path).await? {
         anyhow::bail!("the file is no longer stored");
     }
+    if crate::images::is_recording(&job.media_type) {
+        return transcribe(engine, job, &path).await;
+    }
     // A saved answer is already text.
     if job.media_type == projects::MARKDOWN {
         let raw = tokio::fs::read(&path).await?;
@@ -286,6 +289,39 @@ async fn process(engine: &Engine, job: &Job) -> anyhow::Result<()> {
         ocr,
     )
     .await
+}
+
+/// A recording heard piece by piece, each piece counted as a page read. Its
+/// failure keeps the reason, which says more than that it was unreadable.
+async fn transcribe(engine: &Engine, job: &Job, path: &std::path::Path) -> anyhow::Result<()> {
+    let Some(voice) = &engine.voice else {
+        anyhow::bail!("recordings cannot be transcribed here: speech to text is not set up");
+    };
+    let heard = crate::recording::transcribe(&engine.splitter, voice, path, |done, total| {
+        progress(
+            &engine.pool,
+            &job.project,
+            &job.file,
+            (Some(total), done, 100),
+            0,
+            0,
+        )
+    })
+    .await;
+    match heard {
+        Ok(Some(text)) => commit(engine, job, &projects::tidy(&text), None, 0, 0).await,
+        Ok(None) => Ok(()),
+        Err(error) => {
+            fail(
+                &engine.pool,
+                &job.project,
+                &job.file,
+                "transcription",
+                &format!("{error:#}"),
+            )
+            .await
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

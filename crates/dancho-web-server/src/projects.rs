@@ -1527,6 +1527,32 @@ async fn edit_note(
     Json(note): Json<Note>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
     allowed(&engine, &user, &id, Role::Editor).await?;
+    let held: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT coalesce(f.prompt, ''), f.media_type, pf.origin IS NOT NULL \
+         FROM project_files pf JOIN files f ON f.id = pf.file_id \
+         WHERE pf.project_id = ? AND pf.file_id = ?",
+    )
+    .bind(&id)
+    .bind(&file)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let Some((name, media_type, fetched)) = held else {
+        return Err(no_file());
+    };
+    // A page fetched from a link is fetched again, not edited.
+    if media_type != MARKDOWN || fetched {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "not_a_note",
+            "only pasted text and Markdown files can be edited",
+        ));
+    }
+    let mut note = note;
+    // Text sent alone keeps the note's name rather than taking its first words.
+    if note.title.trim().is_empty() {
+        note.title = name;
+    }
     let new = store_note(&engine, &user, &note).await?;
     replace_file(
         State(engine),
@@ -3006,7 +3032,7 @@ pub(crate) async fn page_to_view(
         "application/pdf" => page_at(pool, project, &file_id, printed)
             .await
             .map_err(|e| e.to_string())?,
-        crate::docs::PPTX => printed,
+        crate::docs::PPTX | crate::docs::PPT => printed,
         "image/jpeg" | "image/png" | "image/webp" => 1,
         _ => {
             return Err(format!(
