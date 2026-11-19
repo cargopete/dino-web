@@ -3667,6 +3667,10 @@ fn project_rule(project: &crate::projects::Context) -> String {
             );
         }
     }
+    if !project.files.is_empty() {
+        rule.push_str("\n\n");
+        rule.push_str(STUDY_RULE);
+    }
     if !project.gaps.is_empty() {
         let _ = write!(
             rule,
@@ -3699,6 +3703,30 @@ fn project_rule(project: &crate::projects::Context) -> String {
     }
     rule
 }
+
+/// The page draws these blocks as a quiz it grades and as cards to flip and keep.
+const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz block; asked \
+     for flashcards, a ```flashcards block. Each holds one JSON object and nothing else, and \
+     the reply around it is a line or two at most: the page draws the block as a quiz that \
+     grades each choice, or as cards to flip and keep, so never repeat the questions, answers \
+     or cards outside it. Build every question and card from the project's files, from \
+     passages you searched or read in this reply (for a chapter or a page range, search or \
+     read that part first), and give each the number of the passage it came from as source, \
+     when it has one, and its page. Write them in the person's language even when the file \
+     is in another. A quiz is {\"title\": \"...\", \"questions\": [{\"q\": \"...\", \
+     \"options\": [\"...\", \"...\", \"...\", \"...\"], \"answer\": 2, \"explain\": \"...\", \
+     \"source\": 3, \"page\": 41}]}, where answer is the index of the right option, counted \
+     from 0; for a short-answer question leave out options and give answer as the model \
+     answer's text. Ask ten questions unless told otherwise, mostly multiple choice with four \
+     plausible options and the right one in varying places, and test understanding, not \
+     wording. The explanation says in a sentence or two why the answer is right. Flashcards \
+     are {\"title\": \"...\", \"cards\": [{\"front\": \"...\", \"back\": \"...\", \"source\": 3, \
+     \"page\": 41}]}, fifteen unless told otherwise, one fact, term or idea each, with a short \
+     back. Maths in either is LaTeX between $ signs, each backslash doubled for JSON. When \
+     the person sends their quiz results, grade any short answers, explain each mistake with \
+     its page, and name the topics to go over again. A study guide is an ordinary reply in \
+     Markdown: the key ideas, terms with their definitions, a worked example where the file \
+     has one, and a short summary, each point citing its page.";
 
 /// Word stems that mark a health detail; the short ones must match whole.
 const HEALTH_STEMS: &[&str] = &[
