@@ -7808,3 +7808,140 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
     .await;
     assert_eq!(json(&body)["project_id"], project.as_str());
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn project_settings_pick_the_model_and_turn_the_web_off() {
+    let factory = scripted(vec![
+        vec![saying("На Ultra.")],
+        vec![saying("Без уеб.")],
+        vec![saying("Само от файловете.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor())
+            .with_offer(crate::models::Offer {
+                claude: true,
+                qwen: true,
+            }),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (project, _) = project_with_file(&app).await;
+    let uri = format!("/api/projects/{project}");
+    let patch = |body: Value| {
+        let app = app.clone();
+        let uri = uri.clone();
+        async move { call(&app, "PATCH", &uri, None, Some(body)).await }
+    };
+
+    let (status, _, body) = patch(json!({ "default_model": "nope" })).await;
+    assert_eq!(
+        (status, json(&body)["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("unknown_model"))
+    );
+    let (status, _, body) = patch(json!({ "instructions": "а".repeat(12_001) })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _, body) = patch(json!({
+        "instructions": "а".repeat(12_000),
+        "default_model": "claude-opus-5.5",
+        "description": " Курсова по история ",
+        "starters": ["  Изпитай ме  по глава 1 ", "", "Напиши доклад"]
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = json(&body);
+    assert_eq!(saved["default_model"], "claude-opus-5.5");
+    assert_eq!(saved["description"], "Курсова по история");
+    assert_eq!(
+        saved["starters"],
+        json!(["Изпитай ме по глава 1", "Напиши доклад"])
+    );
+    assert_eq!(saved["web_search"], true);
+    let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
+    assert_eq!(json(&body)[0]["default_model"], "claude-opus-5.5");
+
+    // A chat in the project, sent with no model picked, is answered on the project's.
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let messages = format!("/api/chats/{chat}/messages");
+    call(
+        &app,
+        "POST",
+        &messages,
+        None,
+        Some(json!({ "content": "Здравей" })),
+    )
+    .await;
+    assert_eq!(
+        factory.models.lock().unwrap().last().map(String::as_str),
+        Some("claude-opus-5.5")
+    );
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "web_fetch")
+    );
+
+    let (status, _, _) = patch(json!({ "web_search": false, "default_model": "" })).await;
+    assert_eq!(status, StatusCode::OK);
+    call(
+        &app,
+        "POST",
+        &messages,
+        None,
+        Some(json!({ "content": "А сега?" })),
+    )
+    .await;
+    assert_eq!(
+        factory.models.lock().unwrap().last().map(String::as_str),
+        Some(crate::models::DEFAULT)
+    );
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(
+        !offered
+            .iter()
+            .any(|t| matches!(t.as_str(), "web_search" | "web_fetch" | "weather" | "news")),
+        "{offered:?}"
+    );
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("Web search and page reads are off in this project."),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("answer from the web or what"), "{prompt}");
+
+    let (status, _, _) = patch(json!({ "web_search": true, "strict_grounding": true })).await;
+    assert_eq!(status, StatusCode::OK);
+    call(
+        &app,
+        "POST",
+        &messages,
+        None,
+        Some(json!({ "content": "Кой е президентът?" })),
+    )
+    .await;
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(!offered.iter().any(|t| t == "web_fetch"), "{offered:?}");
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains(
+            "Answer only from the files. If they do not cover the question, say plainly that \
+             the project's files do not cover it"
+        ),
+        "{prompt}"
+    );
+}
