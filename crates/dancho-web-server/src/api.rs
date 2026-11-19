@@ -207,7 +207,10 @@ async fn create_chat(
             db::create_ghost_chat(&place.pool, &user).await?
         }
         (false, Some(project)) => {
-            if !crate::projects::owns(&engine.pool, &user, project).await? {
+            if crate::projects::role(&engine.pool, &user, project)
+                .await?
+                .is_none()
+            {
                 return Err(ApiError::coded(
                     StatusCode::NOT_FOUND,
                     "not_found",
@@ -1348,6 +1351,7 @@ async fn file(
     }
     let allowed = match &located {
         Some((file, _)) if file.user_id == user => true,
+        Some(_) if !ghost && crate::projects::shares_file(&engine.pool, &user, &id).await? => true,
         // The operator sees saved chats' files, never a ghost chat's.
         Some(_) if !ghost => crate::admin::is_admin(&engine, &user).await?,
         _ => false,

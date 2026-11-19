@@ -209,6 +209,7 @@ export function Sidebar({
                       }`}
                     >
                       {p.name}
+                      {p.shared_by && <span className="label ml-1.5 normal-case tracking-normal text-faint">{t.sharedProject(p.shared_by)}</span>}
                     </button>
                     {p.id === activeProject && chats.some((c) => c.project_id === p.id) && (
                       <ul className="mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-line pl-1.5">

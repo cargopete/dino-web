@@ -82,7 +82,9 @@ async fn move_chat(
     kept_only(&id)?;
     not_busy(&engine, &id)?;
     if let Some(project) = &body.project_id
-        && !crate::projects::owns(&engine.pool, &user, project).await?
+        && crate::projects::role(&engine.pool, &user, project)
+            .await?
+            .is_none()
     {
         return Err(no_project());
     }
@@ -271,7 +273,10 @@ async fn search_project(
     Query(query): Query<Search>,
 ) -> ApiResult<Json<Found>> {
     let q = crate::api::checked_query(&query.q)?;
-    if !crate::projects::owns(&engine.pool, &user, &id).await? {
+    if crate::projects::role(&engine.pool, &user, &id)
+        .await?
+        .is_none()
+    {
         return Err(no_project());
     }
     let chats = crate::search::chats(&engine.pool, &user, Some(&id), q).await?;

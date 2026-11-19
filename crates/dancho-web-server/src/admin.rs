@@ -202,6 +202,20 @@ async fn merge_accounts(
     move_rows("feedback", &mut tx).await?;
     // Before the old row goes, or its projects take their chats with them.
     move_rows("projects", &mut tx).await?;
+    // Memberships move too, except in a project the kept account now owns.
+    sqlx::query("UPDATE OR IGNORE project_members SET user_id = ? WHERE user_id = ?")
+        .bind(into)
+        .bind(from)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM project_members WHERE user_id = ? \
+         AND project_id IN (SELECT id FROM projects WHERE user_id = ?)",
+    )
+    .bind(into)
+    .bind(into)
+    .execute(&mut *tx)
+    .await?;
     move_rows("study_cards", &mut tx).await?;
     move_rows("study_quizzes", &mut tx).await?;
     move_rows("documents", &mut tx).await?;

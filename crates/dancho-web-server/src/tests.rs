@@ -1332,6 +1332,19 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
+    // vania is an editor in someone else's project; vania05 a viewer in vania's.
+    for statement in [
+        format!(
+            "INSERT INTO projects (id, user_id, name) SELECT 'shared', id, 'Shared' FROM users \
+             WHERE id NOT IN ('{vania_id}', '{vania05_id}') LIMIT 1"
+        ),
+        format!(
+            "INSERT INTO project_members (project_id, user_id, role) VALUES \
+             ('shared', '{vania_id}', 'editor'), ('{project}', '{vania05_id}', 'viewer')"
+        ),
+    ] {
+        sqlx::query(&statement).execute(&pool).await.unwrap();
+    }
     let merge = |who: &str, from: &str, into: &str| {
         let app = app.clone();
         let (who, uri) = (who.to_owned(), format!("/api/admin/users/{from}/merge"));
@@ -1372,6 +1385,16 @@ async fn an_admin_resets_a_password_and_merges_two_accounts() {
     .await
     .unwrap();
     assert_eq!(kept, (1, 1), "the project and its chat moved, not deleted");
+    let members: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT project_id, user_id, role FROM project_members")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        members,
+        [("shared".to_owned(), vania05_id.clone(), "editor".to_owned())],
+        "the membership moved, and none is left in a project the account owns"
+    );
 
     let (status, _, _) = call(&app, "GET", "/api/me", Some(vania), None).await;
     assert_eq!(
@@ -7152,6 +7175,375 @@ async fn project_search_skips_a_file_that_is_not_ready() {
             "{query} found a file that is still being read"
         );
     }
+}
+
+/// Adds an upload as `cookie` and waits until it is read.
+async fn add_project_file(
+    app: &Router,
+    cookie: &str,
+    project: &str,
+    name: &str,
+    bytes: &[u8],
+) -> String {
+    let (status, upload, _) = post_bytes(
+        app,
+        bytes.to_vec(),
+        &[
+            ("content-type", "application/octet-stream"),
+            ("x-filename", name),
+            ("cookie", cookie),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{upload}");
+    let file = upload["id"].as_str().unwrap().to_owned();
+    let (status, _, body) = call(
+        app,
+        "POST",
+        &format!("/api/projects/{project}/files"),
+        Some(cookie),
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    for _ in 0..160 {
+        let (_, _, body) = call(
+            app,
+            "GET",
+            &format!("/api/projects/{project}"),
+            Some(cookie),
+            None,
+        )
+        .await;
+        let json: Value = serde_json::from_str(&body).unwrap();
+        if json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == file.as_str() && f["status"] == "ready")
+        {
+            return file;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{name} was not read");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_shared_project_lets_each_role_do_only_its_part() {
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "n1",
+                "update_project_memory",
+                json!({ "memory": "Боб е тук." }),
+            ),
+            saying("ok"),
+        ],
+        vec![saying("ok")],
+    ]);
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_auth(auth, 10)
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let mut sessions = Vec::new();
+    for name in ["alice", "bob", "carol"] {
+        let (_, session, _) = account(&app, "register", name, "a long password").await;
+        let session = session.unwrap();
+        call(
+            &app,
+            "POST",
+            "/api/consent",
+            Some(&session),
+            Some(json!({ "accept": true })),
+        )
+        .await;
+        sessions.push(session);
+    }
+    let [alice, bob, carol] = [&sessions[0], &sessions[1], &sessions[2]];
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(alice),
+        Some(json!({ "name": "Биология" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let base = format!("/api/projects/{project}");
+    let contract = add_project_file(&app, alice, &project, "a.pdf", b"%PDF-1.7 contract").await;
+    let file = format!("{base}/files/{contract}");
+
+    // Every route a viewer may not use, and each one a stranger may not see.
+    let writes = [
+        ("PATCH", base.clone(), json!({ "instructions": "Кратко." })),
+        ("PATCH", base.clone(), json!({ "name": "Друго" })),
+        ("DELETE", base.clone(), Value::Null),
+        ("POST", format!("{base}/files"), json!({ "file": contract })),
+        ("PUT", file.clone(), json!({ "file": contract })),
+        ("PATCH", file.clone(), json!({ "enabled": false })),
+        ("DELETE", file.clone(), Value::Null),
+        ("POST", format!("{file}/retry"), Value::Null),
+        (
+            "POST",
+            format!("{file}/restore"),
+            json!({ "version": contract }),
+        ),
+        ("POST", format!("{base}/answers"), json!({ "message": "x" })),
+        (
+            "POST",
+            format!("{base}/members"),
+            json!({ "username": "carol", "role": "viewer" }),
+        ),
+    ];
+    let reads = [
+        ("GET", base.clone()),
+        ("GET", format!("{file}/preview")),
+        ("GET", format!("/api/files/{contract}")),
+    ];
+    let attempt = async |cookie: &str, method: &str, uri: &str, body: &Value| {
+        let body = (!body.is_null()).then(|| body.clone());
+        call(&app, method, uri, Some(cookie), body).await.0
+    };
+    for (method, uri, body) in &writes {
+        assert_eq!(
+            attempt(carol, method, uri, body).await,
+            StatusCode::NOT_FOUND,
+            "{method} {uri}"
+        );
+    }
+    for (method, uri) in &reads {
+        assert_eq!(
+            attempt(bob, method, uri, &Value::Null).await,
+            StatusCode::NOT_FOUND,
+            "{method} {uri}"
+        );
+    }
+    let (_, _, body) = call(&app, "GET", "/api/projects", Some(bob), None).await;
+    assert_eq!(json(&body), json!([]));
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("{base}/members"),
+        Some(alice),
+        Some(json!({ "username": " @Bob ", "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(json(&body)["members"][0]["name"], "bob");
+    let bob_id = json(&body)["members"][0]["id"].as_str().unwrap().to_owned();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("{base}/members"),
+        Some(alice),
+        Some(json!({ "username": "nobody", "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, _, body) = call(&app, "GET", "/api/projects", Some(bob), None).await;
+    assert_eq!(
+        (
+            json(&body)[0]["role"].as_str(),
+            json(&body)[0]["shared_by"].as_str()
+        ),
+        (Some("viewer"), Some("alice"))
+    );
+    for (method, uri) in &reads {
+        assert_eq!(
+            attempt(bob, method, uri, &Value::Null).await,
+            StatusCode::OK,
+            "{method} {uri}"
+        );
+    }
+    for (method, uri, body) in &writes {
+        assert_eq!(
+            attempt(bob, method, uri, body).await,
+            StatusCode::FORBIDDEN,
+            "{method} {uri}"
+        );
+    }
+    for (method, uri, body) in &writes {
+        assert_eq!(
+            attempt(carol, method, uri, body).await,
+            StatusCode::NOT_FOUND,
+            "{method} {uri}"
+        );
+    }
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(carol),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A viewer's own chat cannot write the project's note either.
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(bob),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let viewing = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{viewing}/messages"),
+        Some(bob),
+        Some(json!({ "content": "Запомни, че съм тук." })),
+    )
+    .await;
+    assert_eq!(
+        crate::projects::memory(&pool, &project).await.unwrap(),
+        "",
+        "a viewer changed the project's note"
+    );
+
+    // An editor adds a file both can search, and changes the instructions,
+    // but neither renames nor shares the project.
+    let (status, _, _) = call(
+        &app,
+        "PATCH",
+        &format!("{base}/members/{bob_id}"),
+        Some(alice),
+        Some(json!({ "role": "editor" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let scan = add_project_file(&app, bob, &project, "scan.pdf", b"%PDF-1.4 scan").await;
+    assert_eq!(hits(&pool, &project, "Сканиран").await, [scan.as_str()]);
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/files/{scan}"),
+        Some(alice),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the owner reads a member's file");
+    let (status, _, _) = call(
+        &app,
+        "PATCH",
+        &base,
+        Some(bob),
+        Some(json!({ "instructions": "Кратко." })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for (method, uri, body) in [&writes[1], &writes[2], &writes[10]] {
+        assert_eq!(
+            attempt(bob, method, uri, body).await,
+            StatusCode::FORBIDDEN,
+            "{method} {uri}"
+        );
+    }
+
+    // Neither member's own note comes into a shared project's chat.
+    for (cookie, note) in [
+        (alice, "Алиса е алергична към фъстъци."),
+        (bob, "Боб играе шах."),
+    ] {
+        call(
+            &app,
+            "PUT",
+            "/api/me/memory",
+            Some(cookie),
+            Some(json!({ "memory": note })),
+        )
+        .await;
+    }
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(bob),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(bob),
+        Some(json!({ "content": "Какво пише?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("Сканиран") && prompt.contains("Кратко."));
+    assert!(
+        !prompt.contains("фъстъци") && !prompt.contains("шах"),
+        "{prompt}"
+    );
+    assert!(
+        !factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "update_memory")
+    );
+
+    // Leaving takes the member's chats out of the project, not away from them.
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("{base}/members/me"),
+        Some(bob),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&app, "GET", &base, Some(bob), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), Some(bob), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["project_id"], Value::Null);
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/api/files/{contract}"),
+            Some(bob),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    let (status, _, _) = call(&app, "DELETE", &base, Some(alice), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = call(&app, "GET", &format!("/api/chats/{chat}"), Some(bob), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a member's chat outlives the project"
+    );
 }
 
 async fn hits(pool: &sqlx::SqlitePool, project: &str, query: &str) -> Vec<String> {

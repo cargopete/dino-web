@@ -109,7 +109,10 @@ pub fn next(schedule: Schedule, grade: Grade) -> Schedule {
 }
 
 async fn owned(engine: &Engine, user: &str, project: &str) -> ApiResult<()> {
-    if crate::projects::owns(&engine.pool, user, project).await? {
+    if crate::projects::role(&engine.pool, user, project)
+        .await?
+        .is_some()
+    {
         Ok(())
     } else {
         Err(ApiError::coded(

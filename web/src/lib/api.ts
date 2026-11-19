@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, Grade, Me, MemoryMode, Model, NewCard, PlanUsage, Project, ProjectFile, ProjectFound, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, Grade, Me, MemoryMode, Model, NewCard, PlanUsage, Project, ProjectFile, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -127,6 +127,11 @@ export const api = {
       call<FilePreview>(`/projects/${id}/files/${file}/preview?part=${part}`),
     saveAnswer: (id: string, message: string) =>
       call<ProjectFile[]>(`/projects/${id}/answers`, { method: "POST", body: JSON.stringify({ message }) }),
+    addMember: (id: string, username: string, role: ProjectRole) =>
+      call<Project>(`/projects/${id}/members`, { method: "POST", body: JSON.stringify({ username, role }) }),
+    changeMember: (id: string, member: string, role: ProjectRole) =>
+      call<Project>(`/projects/${id}/members/${member}`, { method: "PATCH", body: JSON.stringify({ role }) }),
+    removeMember: (id: string, member: string) => call<void>(`/projects/${id}/members/${member}`, { method: "DELETE" }),
     retryFile: (id: string, file: string) =>
       call<ProjectFile>(`/projects/${id}/files/${file}/retry`, { method: "POST" }),
     removeFile: (id: string, file: string) => call<void>(`/projects/${id}/files/${file}`, { method: "DELETE" }),
