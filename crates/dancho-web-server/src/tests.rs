@@ -3833,6 +3833,107 @@ async fn a_model_that_goes_quiet_mid_reply_is_given_up_with_what_it_wrote() {
     assert_eq!(saved["answering"], false, "the chat is free again");
 }
 
+/// The scripted model, except that its request after the first search never
+/// says a word, as Kimi's did for 23 minutes.
+struct SilentAfterSearch(Arc<Factory>, Arc<Mutex<Vec<TurnInput>>>);
+
+struct SilentAfterSearchSession {
+    inner: Box<dyn ModelSession>,
+    asked: Arc<Mutex<Vec<TurnInput>>>,
+}
+
+impl SessionFactory for SilentAfterSearch {
+    fn create(
+        &self,
+        model: &str,
+        system_prompt: SystemPrompt,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        Ok(Box::new(SilentAfterSearchSession {
+            inner: self.0.create(model, system_prompt, tools)?,
+            asked: self.1.clone(),
+        }))
+    }
+}
+
+impl ModelSession for SilentAfterSearchSession {
+    fn profile(&self) -> &ModelProfile {
+        self.inner.profile()
+    }
+
+    fn next(&mut self, input: TurnInput) -> ModelFuture<'_, ModelEventStream> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(input.clone());
+        if asked.len() == 2 {
+            return Box::pin(async {
+                let stream: ModelEventStream = Box::pin(futures_util::stream::pending());
+                Ok(stream)
+            });
+        }
+        drop(asked);
+        self.inner.next(input)
+    }
+
+    fn export_state(&self) -> Result<SessionState, ModelError> {
+        self.inner.export_state()
+    }
+
+    fn restore_state(&mut self, state: &SessionState) -> Result<(), ModelError> {
+        self.inner.restore_state(state)
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_stays_silent_after_a_search_is_sent_again() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits, Arc::default()).await;
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            searching("call-1"),
+            saying("Sunny."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(
+        Engine::new(
+            pool,
+            tools,
+            Arc::new(SilentAfterSearch(factory, asked.clone())),
+        )
+        .with_first_event_wait(std::time::Duration::from_millis(200)),
+    );
+    let chat = new_chat(&app).await;
+    let started = std::time::Instant::now();
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Weather in Sofia today?" })),
+    )
+    .await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let events = sse_events(&body);
+    assert!(!events.iter().any(|(n, _)| n == "error"), "{events:?}");
+    let done = events.iter().find(|(n, _)| n == "done").unwrap();
+    assert_eq!(done.1["content"], "Sunny.");
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(matches!(asked[1], TurnInput::ToolResults { .. }));
+    assert_eq!(asked[1], asked[2], "the same results were sent again");
+
+    let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
+    assert!(body.contains("asked again after 0 s of silence"), "{body}");
+}
+
 async fn read_until(body: &mut Body, what: &str) -> String {
     let mut seen = String::new();
     while !seen.contains(what) {
