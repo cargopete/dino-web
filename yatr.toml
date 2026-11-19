@@ -74,6 +74,13 @@ depends = ["web-install"]
 run = ["npm run lint"]
 sources = ["src/**", "eslint.config.mjs", "package-lock.json", "tsconfig.json"]
 
+[tasks.web-test]
+desc = "Unit tests for web/src/lib (CI: web)"
+cwd = "web"
+depends = ["web-install"]
+run = ["npm test"]
+sources = ["src/lib/**", "package-lock.json"]
+
 [tasks.web-build]
 desc = "Next.js production build (CI: web)"
 cwd = "web"
@@ -93,7 +100,7 @@ run = []
 
 [tasks.web-ci]
 desc = "What the CI web job runs"
-depends = ["web-lint", "web-build"]
+depends = ["web-lint", "web-test", "web-build"]
 run = []
 
 [tasks.ci]

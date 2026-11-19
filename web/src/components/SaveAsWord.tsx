@@ -2,6 +2,7 @@
 
 import { DOCX_TYPE, docxFromMarkdown, filename, titleOf } from "@/lib/docx";
 import { useI18n } from "@/lib/i18n";
+import { markdownFile } from "@/lib/markdown";
 import type { Turn } from "@/lib/thread";
 import { IconDownload } from "./Icons";
 
@@ -21,6 +22,25 @@ export function SaveAsWord({ turn }: { turn: Turn }) {
     >
       <IconDownload width={13} height={13} />
       {t.saveAsWord}
+    </button>
+  );
+}
+
+export function SaveAsMarkdown({ turn }: { turn: Turn }) {
+  const { t } = useI18n();
+  const save = () => {
+    const markdown = markdownOf(turn);
+    download(new Blob([markdownFile(markdown, turn.sources, t.sources)], { type: "text/markdown;charset=utf-8" }), filename(titleOf(markdown), "md"));
+  };
+  return (
+    <button
+      type="button"
+      onClick={save}
+      title={t.saveAsMarkdown}
+      className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink"
+    >
+      <IconDownload width={13} height={13} />
+      {t.saveAsMarkdown}
     </button>
   );
 }

@@ -1,0 +1,93 @@
+// The pipeline a reply is rendered with, kept apart from the component so it can be tested.
+
+import type { Element, ElementContent, Root, RootContent } from "hast";
+import type { Options } from "react-markdown";
+import rehypeHighlight from "rehype-highlight";
+import rehypeKatex from "rehype-katex";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import type { Source } from "./types.ts";
+
+export { normaliseMath } from "./math.ts";
+
+/** Replies this long get a table of contents above them. */
+export const CONTENTS_WORDS = 1500;
+
+export function plugins(contents: { label: string; prefix: string }): Pick<Options, "remarkPlugins" | "rehypePlugins"> {
+  return {
+    remarkPlugins: [remarkGfm, [remarkMath, { singleDollarTextMath: false }]],
+    rehypePlugins: [
+      [rehypeKatex, { throwOnError: false, strict: "ignore" }],
+      [rehypeHighlight, { detect: false, plainText: ["mermaid"] }],
+      [rehypeContents, contents],
+    ],
+  };
+}
+
+function rehypeContents({ label, prefix }: { label: string; prefix: string }) {
+  return (tree: Root) => {
+    const headings = tree.children.filter((n): n is Element => n.type === "element" && /^h[1-3]$/.test(n.tagName));
+    const seen = new Map<string, number>();
+    for (const h of headings) {
+      const base = slug(text(h)) || "section";
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      h.properties.id = `${prefix}-${base}${n ? `-${n}` : ""}`;
+    }
+    const listed = headings.filter((h) => h.tagName !== "h1");
+    if (listed.length < 3 || words(tree) < CONTENTS_WORDS) return;
+    const items: ElementContent[] = listed.map((h) =>
+      el("li", { className: [h.tagName === "h3" ? "sub" : "top"] }, [el("a", { href: `#${h.properties.id}` }, [{ type: "text", value: text(h) }])]),
+    );
+    const nav = el("nav", { className: ["contents"] }, [
+      el("details", {}, [el("summary", {}, [{ type: "text", value: label }]), el("ol", {}, items)]),
+    ]);
+    const first = tree.children.findIndex((n) => n.type === "element");
+    const at = first >= 0 && (tree.children[first] as Element).tagName === "h1" ? first + 1 : Math.max(first, 0);
+    tree.children.splice(at, 0, nav);
+  };
+}
+
+function el(tagName: string, properties: Element["properties"], children: ElementContent[]): Element {
+  return { type: "element", tagName, properties, children };
+}
+
+function text(node: Root | RootContent): string {
+  if (node.type === "text") return node.value;
+  // KaTeX renders maths twice, as HTML and as MathML; its TeX source reads best in a link.
+  if (node.type === "element" && classes(node).includes("katex")) return annotation(node);
+  return "children" in node ? (node.children as RootContent[]).map(text).join("") : "";
+}
+
+function annotation(node: Element): string {
+  for (const child of node.children) {
+    if (child.type !== "element") continue;
+    if (child.tagName === "annotation") return child.children.map((c) => (c.type === "text" ? c.value : "")).join("");
+    const found = annotation(child);
+    if (found) return found;
+  }
+  return "";
+}
+
+function classes(node: Element): unknown[] {
+  return Array.isArray(node.properties.className) ? node.properties.className : [];
+}
+
+function words(tree: Root): number {
+  return text(tree).split(/\s+/).filter(Boolean).length;
+}
+
+function slug(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+}
+
+/** The reply as a .md file, its sources listed at the end as the chat shows them. */
+export function markdownFile(markdown: string, sources: Source[], sourcesLabel: string): string {
+  if (!sources.length) return `${markdown}\n`;
+  const list = sources.map((s, i) => `${i + 1}. [${(s.title || s.url).replace(/[[\]]/g, "\\$&")}](<${s.url}>)`).join("\n");
+  return `${markdown}\n\n## ${sourcesLabel}\n\n${list}\n`;
+}
