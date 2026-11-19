@@ -169,6 +169,8 @@ def source_recall(q, sources):
     if not sources or not isinstance(sources[0], dict):
         return None, None
     gold = set(gold_pages(q))
+    if not gold:
+        return None, None
     given = {(s.get("doc"), s.get("page")) for s in sources}
     return any(g in given for g in gold), sum(g in given for g in gold) / len(gold)
 
