@@ -250,6 +250,7 @@ impl Tools {
                         url,
                         bytes,
                         media_type,
+                        ..
                     }) => self.read_file(url, &bytes, media_type).await,
                     Err(error) => Raw::Failed(error),
                 },
