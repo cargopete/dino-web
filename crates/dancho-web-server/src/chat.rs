@@ -760,6 +760,7 @@ impl Engine {
 
     /// The tools a reply is offered. `offline` leaves out every one that looks
     /// at the web, for a project set to answer from its files.
+    #[allow(clippy::too_many_lines)]
     fn definitions(&self, project_search: bool, offline: bool) -> Vec<ToolDefinition> {
         let mut tools = self.tools.definitions();
         if offline {
@@ -787,16 +788,17 @@ impl Engine {
                         },
                         "file": { "type": "string", "description": "Only this file, by its name." },
                         "page": { "type": "integer", "minimum": 1 },
-                        "page_to": { "type": "integer", "minimum": 1, "description": "With page, the last page to search." }
+                        "page_to": { "type": "integer", "minimum": 1, "description": "With page, the last page to search." },
+                        "section": { "type": "string", "description": "Only this chapter or section, by its number or title as project_outline gives it, such as \"4.3\"." }
                     },
                     "required": ["query"]
                 }),
             });
             tools.push(ToolDefinition {
                 name: crate::projects::READ.into(),
-                description: "Read one part of about 12,000 characters of a project file, or the \
-                              part that holds a page. Use it for a passage, a page, or a short \
-                              stretch. For a summary, a study guide, or anything that must cover \
+                description: "Read one part of about 12,000 characters of a project file, the \
+                              part that holds a page, or a chapter or section by its heading. Use \
+                              it for a passage, a page, a section, or a short stretch. For a summary, a study guide, or anything that must cover \
                               the whole file or every chapter, call cover_project_file once \
                               instead: this reply can read only a few parts, and a summary of \
                               those would look complete while missing the rest."
@@ -806,7 +808,22 @@ impl Engine {
                     "properties": {
                         "name": { "type": "string", "description": "The file's name." },
                         "part": { "type": "integer", "minimum": 1 },
-                        "page": { "type": "integer", "minimum": 1 }
+                        "page": { "type": "integer", "minimum": 1 },
+                        "section": { "type": "string", "description": "A heading from project_outline, such as \"3.2 Supply\"." }
+                    },
+                    "required": ["name"]
+                }),
+            });
+            tools.push(ToolDefinition {
+                name: crate::projects::OUTLINE.into(),
+                description: "The chapters and sections of a project file, with the page each \
+                              starts on. Use it to plan a summary or a report, to find where a \
+                              chapter is, or before reading a section by name."
+                    .into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "The file's name." }
                     },
                     "required": ["name"]
                 }),
@@ -1929,6 +1946,14 @@ impl Engine {
                 Outcome::Tool(self.search_project(call, project, lang).await)
             } else if call.name == crate::projects::READ {
                 Outcome::Read(self.read_project_file(call, project).await)
+            } else if call.name == crate::projects::OUTLINE {
+                Outcome::Read(match project.filter(|_| !self.ghost) {
+                    Some(project) => {
+                        let name = call.arguments["name"].as_str().unwrap_or_default();
+                        crate::projects::outline_of(&self.pool, project, name).await
+                    }
+                    None => Err("this chat is not in a project".into()),
+                })
             } else if call.name == crate::projects::COVER {
                 Outcome::Tool(tools::Raw::Failed("covered separately".into()))
             } else {
@@ -2234,6 +2259,7 @@ impl Engine {
                 .map(str::to_owned),
             page: number("page"),
             page_to: number("page_to"),
+            section: call.arguments["section"].as_str().map(str::to_owned),
         };
         if ask.queries.is_empty() {
             return tools::Raw::Failed("say what to look for".into());
@@ -2273,7 +2299,14 @@ impl Engine {
                             // The printed number and the PDF's, so a long answer
                             // cites the pages the passage gives, not ones it recalls.
                             text: match (&f.label, f.page) {
-                                (Some(label), Some(page)) => {
+                                // A passage that opens with the end of the page
+                                // before marks its own page where it starts.
+                                (Some(label), Some(page))
+                                    if !f
+                                        .text
+                                        .lines()
+                                        .any(|l| crate::projects::page_marker(l) == Some(page)) =>
+                                {
                                     format!("[page {page}: p. {label}]\n{}", f.text)
                                 }
                                 _ => f.text,
@@ -2488,6 +2521,7 @@ impl Engine {
             call.arguments["name"].as_str().unwrap_or_default(),
             number("part").and_then(|n| usize::try_from(n).ok()),
             number("page").and_then(|n| i64::try_from(n).ok()),
+            call.arguments["section"].as_str(),
         )
         .await
     }
@@ -3194,6 +3228,7 @@ fn looks_up(tool: &str) -> bool {
             | tools::news::NEWS
             | crate::projects::SEARCH
             | crate::projects::READ
+            | crate::projects::OUTLINE
             | crate::projects::COVER
     )
 }
@@ -3802,7 +3837,9 @@ fn project_rule(project: &crate::projects::Context) -> String {
                  the answer, and before any web search or page read. Pass the question as query. \
                  When a file may be in another language, also pass queries with the question in \
                  that language, up to three wordings in all. You may limit the search with file, \
-                 or with page and page_to. If nothing fits, search once more with different words. \
+                 with page and page_to, or with section when the question names a chapter or \
+                 section; project_outline lists a file's chapters and sections with their pages, \
+                 and read_project_file reads one by its heading. If nothing fits, search once more with different words. \
                  {fallback} Cite passages by their numbers, as you would web results. To \
                  read one passage, one page, or a short stretch, use read_project_file. To \
                  summarise a whole file, make a study guide for every chapter, or compare \

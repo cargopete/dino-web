@@ -23,6 +23,8 @@ use crate::db;
 
 pub const SEARCH: &str = "search_project";
 pub const READ: &str = "read_project_file";
+/// The chapters and sections of one file, with their pages.
+pub const OUTLINE: &str = "project_outline";
 /// Notes on every section of one file, for a summary or any task that has to
 /// see more than a few parts.
 pub const COVER: &str = "cover_project_file";
@@ -1015,8 +1017,12 @@ pub async fn read(
     name: &str,
     part: Option<usize>,
     page: Option<i64>,
+    section: Option<&str>,
 ) -> Result<(String, String), String> {
     let (name, text) = file_text(pool, project, name).await?;
+    if let Some(section) = section.map(str::trim).filter(|s| !s.is_empty()) {
+        return read_section(&name, &text, section);
+    }
     let page = match page {
         Some(printed) => {
             let file: Option<String> = sqlx::query_scalar(
@@ -1063,6 +1069,92 @@ pub async fn read(
         format!("[{name}, part {n} of {total}.]\n{body}\n[End of part {n}.{rest}]"),
     ))
 }
+
+/// One section of a file by its heading, from the heading to the next one of
+/// the same or a higher level, cut at [`PART_CHARS`].
+fn read_section(name: &str, text: &str, wanted: &str) -> Result<(String, String), String> {
+    let wanted_lower = wanted.to_lowercase();
+    let lines: Vec<&str> = text.lines().collect();
+    let found = lines.iter().enumerate().find_map(|(i, line)| {
+        heading(line)
+            .filter(|(_, title)| title.to_lowercase().contains(&wanted_lower))
+            .map(|(level, title)| (i, level, title.to_owned()))
+    });
+    let Some((start, level, title)) = found else {
+        return Err(format!(
+            "{name} has no heading \"{wanted}\"; call project_outline for its sections"
+        ));
+    };
+    // The page the section starts on, so the reader can cite it.
+    let mut body: String = lines[..start]
+        .iter()
+        .rev()
+        .find(|line| page_mark(line).is_some())
+        .map(|line| format!("{}\n", line.trim()))
+        .unwrap_or_default();
+    let mut more = None;
+    for (k, line) in lines[start..].iter().enumerate() {
+        if k > 0 && heading(line).is_some_and(|(l, _)| l <= level) {
+            break;
+        }
+        if body.chars().count() + line.chars().count() + 1 > PART_CHARS {
+            more = Some(lines[start + k..].iter().find_map(|l| page_mark(l)));
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    let end = match more {
+        Some(Some(mark)) => format!(
+            "[The section goes on; read page {} of {name} for the rest.]",
+            mark.label.unwrap_or_else(|| mark.number.to_string())
+        ),
+        Some(None) => "[The section goes on past this part.]".to_owned(),
+        None => format!("[End of {title}.]"),
+    };
+    Ok((
+        format!("{name}: {title}"),
+        format!("[{name}, section {title}.]\n{}\n{end}", body.trim_end()),
+    ))
+}
+
+/// The chapters and sections of a file, with the page each starts on.
+pub async fn outline_of(
+    pool: &SqlitePool,
+    project: &str,
+    name: &str,
+) -> Result<(String, String), String> {
+    let (name, text) = file_text(pool, project, name).await?;
+    let headings = outline(&text);
+    if headings.is_empty() {
+        return Err(format!(
+            "{name} marks no chapters or sections; search it or read it by page or part"
+        ));
+    }
+    let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
+    let mut out = format!("[Outline of {name}: {} headings.]\n", headings.len());
+    for h in headings.iter().take(MAX_OUTLINE) {
+        let indent = "  ".repeat(h.level.saturating_sub(top));
+        let at = match (&h.label, h.page, h.slide) {
+            (Some(label), Some(page), _) => format!(" (p. {label}, PDF page {page})"),
+            (None, Some(page), true) => format!(" (slide or sheet {page})"),
+            (None, Some(page), false) => format!(" (page {page})"),
+            _ => String::new(),
+        };
+        let _ = writeln!(out, "{indent}- {}{at}", h.title);
+    }
+    if headings.len() > MAX_OUTLINE {
+        let _ = writeln!(
+            out,
+            "[{} more headings not shown.]",
+            headings.len() - MAX_OUTLINE
+        );
+    }
+    Ok((format!("{name}: outline"), out.trim_end().to_owned()))
+}
+
+/// Enough lines for every section of a long textbook.
+const MAX_OUTLINE: usize = 400;
 
 /// The named file's text, and only that file's. Names are resolved first, so
 /// a project of other long files does not have to be loaded to read one.
@@ -1279,45 +1371,183 @@ pub(crate) async fn clear_passages(
     Ok(())
 }
 
-/// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, each
-/// within one page, slide or sheet where the text marks them, as `extract.py` does.
+/// How much of a passage's end the next one repeats, so a sentence cut
+/// between them is whole in one of the two.
+const OVERLAP_CHARS: usize = 250;
+/// A page boundary ends a passage once it holds this much; a short page runs on.
+const PAGE_BREAK_CHARS: usize = PASSAGE_CHARS / 2;
+
+/// The text cut into passages of about [`PASSAGE_CHARS`] at line ends, by
+/// section and then by size, each repeating the end of the one before. A
+/// passage starts at a heading, and runs past a page break unless it is
+/// already half full; slides and sheets are never mixed. Each begins with its
+/// section path, `§ Chapter 3 › 3.2 Supply`, which is searched and embedded
+/// with it. The page is where its own text, not the repeat, begins.
 pub(crate) fn passages(text: &str) -> Vec<(String, Option<i64>)> {
-    let mut out = Vec::new();
-    let mut page = None;
-    let mut ocr = false;
-    let mut current = String::new();
-    let mut flush = |current: &mut String, page: Option<i64>| {
-        let passage = current.trim();
-        // A page marker alone, or the OCR tag with nothing under it, is not a passage.
-        if !passage.is_empty() && passage != "(OCR)" {
-            out.push((passage.to_owned(), page));
-        }
-        current.clear();
-    };
+    let mut cut = Cutter::default();
     for line in text.lines() {
         if let Some(mark) = page_mark(line) {
-            flush(&mut current, page);
-            page = Some(mark.number);
-            ocr = mark.ocr;
+            if !mark.page || cut.chars() >= PAGE_BREAK_CHARS {
+                cut.flush(mark.page);
+            }
+            cut.page = Some(mark.number);
+            cut.ocr = mark.ocr;
+            if !cut.lines.is_empty() {
+                cut.lines.push((line.trim().to_owned(), cut.page, true));
+            }
             continue;
         }
+        if let Some((level, title)) = heading(line) {
+            // A chapter heading straight above a section's stays with it.
+            if !cut.only_headings() {
+                cut.flush(false);
+            }
+            cut.path.retain(|(l, _)| *l < level);
+            cut.path.push((level, title.to_owned()));
+        }
         for piece in pieces(line) {
-            if !current.is_empty()
-                && current.chars().count() + piece.chars().count() + 1 > PASSAGE_CHARS
-            {
-                flush(&mut current, page);
+            if cut.chars() + piece.chars().count() + 1 > PASSAGE_CHARS {
+                if cut.has_text() {
+                    cut.flush(true);
+                }
+                // The repeat gives way to a line too long for both.
+                if cut.chars() + piece.chars().count() + 1 > PASSAGE_CHARS {
+                    cut.lines.clear();
+                }
             }
-            if current.is_empty() && ocr {
-                current.push_str("(OCR)");
-            }
-            if !current.is_empty() {
-                current.push('\n');
-            }
-            current.push_str(piece);
+            cut.push(piece);
         }
     }
-    flush(&mut current, page);
+    cut.flush(false);
+    cut.out
+}
+
+#[derive(Default)]
+struct Cutter {
+    out: Vec<(String, Option<i64>)>,
+    /// Lines as (text, page, carried over from the passage before or a marker).
+    lines: Vec<(String, Option<i64>, bool)>,
+    path: Vec<(usize, String)>,
+    page: Option<i64>,
+    ocr: bool,
+    /// Whether the first new line of the passage was on an OCR'd page.
+    started_ocr: bool,
+}
+
+impl Cutter {
+    fn chars(&self) -> usize {
+        self.lines
+            .iter()
+            .map(|(l, _, _)| l.chars().count() + 1)
+            .sum()
+    }
+
+    fn only_headings(&self) -> bool {
+        self.lines
+            .iter()
+            .filter(|(_, _, carried)| !carried)
+            .all(|(line, _, _)| heading(line).is_some())
+    }
+
+    fn has_text(&self) -> bool {
+        self.lines.iter().any(|(_, _, carried)| !carried)
+    }
+
+    fn push(&mut self, piece: &str) {
+        if !self.has_text() {
+            self.started_ocr = self.ocr;
+        }
+        self.lines.push((piece.to_owned(), self.page, false));
+    }
+
+    /// Ends the passage. With `overlap`, its last lines start the next one.
+    fn flush(&mut self, overlap: bool) {
+        if !self.has_text() {
+            if !overlap {
+                self.lines.clear();
+            }
+            return;
+        }
+        let page = self
+            .lines
+            .iter()
+            .find(|(_, _, carried)| !carried)
+            .and_then(|(_, page, _)| *page);
+        let mut text = String::new();
+        if self.started_ocr {
+            text.push_str("(OCR)\n");
+        }
+        if !self.path.is_empty() {
+            let path: Vec<&str> = self.path.iter().map(|(_, t)| t.as_str()).collect();
+            let _ = writeln!(text, "§ {}", path.join(" › "));
+        }
+        for (line, _, _) in &self.lines {
+            text.push_str(line);
+            text.push('\n');
+        }
+        self.out.push((text.trim_end().to_owned(), page));
+        let lines = std::mem::take(&mut self.lines);
+        if overlap {
+            let mut kept = 0;
+            let mut tail = Vec::new();
+            for (line, page, _) in lines.into_iter().rev() {
+                let n = line.chars().count();
+                if kept + n > OVERLAP_CHARS {
+                    if tail.is_empty() {
+                        let start = n.saturating_sub(OVERLAP_CHARS);
+                        let rest: String = line.chars().skip(start).collect();
+                        let rest = rest.split_once(' ').map_or(rest.as_str(), |(_, r)| r);
+                        tail.push((rest.to_owned(), page, true));
+                    }
+                    break;
+                }
+                kept += n + 1;
+                tail.push((line, page, true));
+            }
+            tail.reverse();
+            self.lines = tail;
+        }
+    }
+}
+
+/// A Markdown heading, as the reader writes chapters, sections and slide titles.
+pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
+    let line = line.trim();
+    let level = line.chars().take_while(|c| *c == '#').count();
+    let title = line[level..].strip_prefix(' ')?.trim();
+    ((1..=6).contains(&level) && !title.is_empty() && title.chars().count() <= 200)
+        .then_some((level, title))
+}
+
+/// A file's headings with the page each starts on, as the reader marked them.
+pub(crate) fn outline(text: &str) -> Vec<Heading> {
+    let mut out = Vec::new();
+    let mut at: Option<(i64, Option<String>, bool)> = None;
+    for line in text.lines() {
+        if let Some(mark) = page_mark(line) {
+            at = Some((mark.number, mark.label, mark.page));
+            continue;
+        }
+        if let Some((level, title)) = heading(line) {
+            out.push(Heading {
+                level,
+                title: title.to_owned(),
+                page: at.as_ref().map(|a| a.0),
+                label: at.as_ref().and_then(|a| a.1.clone()),
+                slide: at.as_ref().is_some_and(|a| !a.2),
+            });
+        }
+    }
     out
+}
+
+pub(crate) struct Heading {
+    pub level: usize,
+    pub title: String,
+    pub page: Option<i64>,
+    pub label: Option<String>,
+    /// On a slide or sheet rather than a page.
+    pub slide: bool,
 }
 
 /// Runs of spaces made one and blank lines at most one, as PDF text is often
@@ -1349,6 +1579,8 @@ pub(crate) fn page_marker(line: &str) -> Option<i64> {
 struct PageMark {
     number: i64,
     ocr: bool,
+    /// A page of a PDF, which a passage may run past, not a slide or sheet.
+    page: bool,
     /// The number printed on the page, as in `[page 55: p. 35]`.
     label: Option<String>,
 }
@@ -1363,9 +1595,11 @@ fn page_mark(line: &str) -> Option<PageMark> {
         return Some(PageMark {
             number,
             ocr: false,
+            page: false,
             label: None,
         });
     }
+    let page = inner.starts_with("page ");
     let rest = inner
         .strip_prefix("page ")
         .or_else(|| inner.strip_prefix("slide "))?;
@@ -1377,6 +1611,7 @@ fn page_mark(line: &str) -> Option<PageMark> {
     Some(PageMark {
         number: number.parse().ok()?,
         ocr: notes.clone().any(|n| n == "ocr"),
+        page,
         label: notes
             .filter_map(|n| n.strip_prefix("p. "))
             .find(|l| !l.is_empty())
@@ -1489,14 +1724,84 @@ mod tests {
     }
 
     #[test]
+    fn passages_follow_sections_and_overlap() {
+        let filler = |page: i64| {
+            (0..30)
+                .map(|i| format!("Line {i} of page {page}, about supply and demand."))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = format!(
+            "[page 1]\n# Chapter 3 Markets\n## 3.1 Demand\n{}\nA definition that starts here\n\
+             [page 2: p. 12]\nand ends on the next page.\n{}\n## 3.2 Supply\nSupply text.",
+            filler(1),
+            filler(2)
+        );
+        let cut = passages(&text);
+        assert!(
+            cut[0].0.starts_with(
+                "§ Chapter 3 Markets › 3.1 Demand\n# Chapter 3 Markets\n## 3.1 Demand"
+            ),
+            "{cut:?}"
+        );
+        let whole = cut
+            .iter()
+            .find(|(p, _)| p.contains("A definition that starts here\n[page 2: p. 12]\nand ends"))
+            .expect("the definition is whole in one passage");
+        assert!(whole.0.starts_with("§ Chapter 3 Markets › 3.1 Demand\n"));
+        let last = cut.last().unwrap();
+        assert_eq!(
+            last,
+            &(
+                "§ Chapter 3 Markets › 3.2 Supply\n## 3.2 Supply\nSupply text.".to_owned(),
+                Some(2)
+            )
+        );
+        // Each cut by size repeats the end of the passage before it.
+        for pair in cut.windows(2).filter(|w| w[1].0.contains("Line ")) {
+            let tail = pair[0].0.lines().last().unwrap();
+            assert!(
+                pair[1].0.contains(tail) || pair[1].0.contains("## "),
+                "{pair:?}"
+            );
+        }
+        assert!(
+            cut.iter()
+                .all(|(p, _)| p.chars().count() <= PASSAGE_CHARS + 60)
+        );
+
+        let headings = outline(&text);
+        let found: Vec<(usize, &str, Option<i64>)> = headings
+            .iter()
+            .map(|h| (h.level, h.title.as_str(), h.page))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (1, "Chapter 3 Markets", Some(1)),
+                (2, "3.1 Demand", Some(1)),
+                (2, "3.2 Supply", Some(2))
+            ]
+        );
+        assert_eq!(headings[2].label.as_deref(), Some("12"));
+
+        let (_, read) = read_section("book.pdf", &text, "3.2").unwrap();
+        assert!(
+            read.contains("[page 2: p. 12]\n## 3.2 Supply\nSupply text."),
+            "{read}"
+        );
+        let (_, read) = read_section("book.pdf", &text, "3.1 demand").unwrap();
+        assert!(read.contains("and ends on the next page.") && !read.contains("Supply text"));
+        assert!(read_section("book.pdf", &text, "9.9").is_err());
+    }
+
+    #[test]
     fn passages_keep_to_a_page_and_a_size() {
+        // A short page runs on into the next.
         let text = "[page 1]\nFirst page.\n\n[page 2]\nSecond page.";
         assert_eq!(
             passages(text),
-            [
-                ("First page.".to_owned(), Some(1)),
-                ("Second page.".to_owned(), Some(2))
-            ]
+            [("First page.\n[page 2]\nSecond page.".to_owned(), Some(1))]
         );
         let long = "word ".repeat(1000);
         let cut = passages(&long);
