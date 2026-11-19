@@ -986,10 +986,11 @@ async fn readable_upload(engine: &Engine, user: &str, file: &str) -> ApiResult<(
     let stored = files
         .meta(file)
         .await?
+        // A photo the person took is read by OCR; a picture a reply drew is not a source.
         .filter(|f| {
             f.user_id == user
-                && (f.kind == "upload" || f.kind == "generated")
-                && !f.media_type.starts_with("image/")
+                && (f.kind == "upload"
+                    || (f.kind == "generated" && !f.media_type.starts_with("image/")))
         })
         .ok_or_else(|| ApiError::coded(StatusCode::BAD_REQUEST, "bad_upload", "no such file"))?;
     if stored.bytes > i64::try_from(crate::images::MAX_PROJECT_FILE_BYTES).unwrap_or(i64::MAX) {

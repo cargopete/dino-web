@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Prints the text of a PDF, Word, PowerPoint, Excel, OpenDocument or CSV file, for dancho to read.
+"""Prints the text of a PDF, Word, PowerPoint, Excel, OpenDocument or CSV file, or of a photo
+added to a project, for dancho to read.
 
 argv[1] is the file, argv[2] its media type. Text goes to stdout; nothing is
 written anywhere else. argv[3] is `ocr` when a project is reading the file in
@@ -21,6 +22,9 @@ CSV = "text/csv"
 XLS = "application/vnd.ms-excel"
 ODS = "application/vnd.oasis.opendocument.spreadsheet"
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+IMAGES = ("image/jpeg", "image/png", "image/webp")
+# The first line of a figure's caption, as textbooks in English and Bulgarian print it.
+CAPTION = re.compile(r"^(figure|fig\.|фигура|фиг\.|графика|диаграма|схема|chart|diagram)\s*\d", re.IGNORECASE)
 # The server keeps far less than this; a huge sheet only needs to stop early.
 MAX_CHARS = 2_000_000
 # One OCR'd page. The server also stops the whole read if nothing arrives.
@@ -256,10 +260,12 @@ def page_text(page, running, headings, sized):
                     out.pop()
                 out.append(tables[inside][1])
             continue
-        for line in block["lines"]:
+        for number, line in enumerate(block["lines"]):
             text = "".join(span["text"] for span in line["spans"]).strip()
             if not text:
                 continue
+            if number == 0 and CAPTION.match(text):
+                text = f"[figure] {text}"
             edge = line["bbox"][1] < top or line["bbox"][3] > bottom
             if edge and same_line(text) in running:
                 dropped.append(text)
@@ -829,12 +835,24 @@ def excel_formula(formula):
     return re.sub(r"\[([^\]]+)\]", ref, formula).replace(";", ",")
 
 
+def image(path):
+    """A photo of a handout or a whiteboard, as one OCR'd page."""
+    sys.stdout.write("[file pages=1]\n")
+    sys.stdout.flush()
+    with open(path, "rb") as f:
+        found = ocr_bytes(f.read())
+    emit("page", 1, "ocr" if letters(found) >= 8 else "empty", found if letters(found) >= 8 else "")
+    return ""
+
+
 def main():
     path, media_type = sys.argv[1], sys.argv[2]
     # `ocr` is the project ingest. A file sent in a chat is read without it,
     # so a scan there still comes back empty instead of blocking the reply.
     ocr = len(sys.argv) > 3 and sys.argv[3] == "ocr"
-    if media_type == PDF:
+    if media_type in IMAGES and ocr:
+        text = image(path)
+    elif media_type == PDF:
         text = pdf(path, ocr=ocr)
     elif media_type == DOCX:
         text = docx(path, ocr=ocr)

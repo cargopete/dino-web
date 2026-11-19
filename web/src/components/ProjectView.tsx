@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
-import { DOCUMENT_ACCEPT, kindOf, MAX_PROJECT_FILE_BYTES } from "@/lib/files";
+import { DOCUMENT_ACCEPT, isPhoto, kindOf, MAX_PROJECT_FILE_BYTES, PHOTO_TYPES } from "@/lib/files";
 import { useI18n, type Strings } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
 import type { ChatSummary, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
@@ -14,7 +14,7 @@ import { StudyPanel } from "./StudyPanel";
 import { IconChevron, IconClose, IconPage, IconPencil, IconPlus, IconTrash } from "./Icons";
 
 const LIMIT = 12000;
-const ACCEPT = DOCUMENT_ACCEPT;
+const ACCEPT = [DOCUMENT_ACCEPT, ...PHOTO_TYPES].join(",");
 
 type Pending = { key: number; name: string; progress: number; error?: string };
 type Sort = "added" | "name" | "size";
@@ -173,8 +173,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
       const key = ++seq.current;
       const fail = (error: string) => setPending((ps) => ps.map((p) => (p.key === key ? { ...p, error } : p)));
       setPending((ps) => [...ps, { key, name: file.name, progress: 0 }]);
-      const kind = kindOf(file.type, file.name);
-      if (!kind) {
+      if (!kindOf(file.type, file.name) && !isPhoto(file)) {
         fail(t.projectFileErrors.not_supported);
         return;
       }
@@ -265,7 +264,7 @@ export function ProjectView({ id, naming, onNamed, chats, onOpenChat, onRenameCh
   };
 
   const replace = async (target: string, file: File) => {
-    if (!kindOf(file.type, file.name)) {
+    if (!kindOf(file.type, file.name) && !isPhoto(file)) {
       setProblem(t.projectFileErrors.not_supported);
       return;
     }

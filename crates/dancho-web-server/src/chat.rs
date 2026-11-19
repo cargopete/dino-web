@@ -4600,8 +4600,8 @@ fn project_rule(project: &crate::projects::Context) -> String {
     if !project.has_ready() {
         rule.push_str(if project.pending.is_empty() {
             "\n\nThe project has no files yet. If asked about its files or documents, say \
-             that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files can be added on the \
-             project's page, which opens from its name."
+             that none have been added, and that PDF, Word, PowerPoint, Excel and CSV files, and photos \
+             of handouts or a whiteboard, can be added on the project's page, which opens from its name."
         } else {
             "\n\nThe project's files are not ready to read yet. If asked about them, say they \
              are still being read, and do not treat them as empty."
@@ -4658,10 +4658,7 @@ fn project_rule(project: &crate::projects::Context) -> String {
         );
     }
     if project.has_ready() {
-        rule.push_str(
-            "\n\nA page marked like [page 55: p. 35] is page 35 as the book prints it, which is \
-             the number people use: give pages by that number and ask for them by it.\n\n",
-        );
+        rule.push_str(PAGES_RULE);
         rule.push_str(STUDY_RULE);
     }
     if !project.pending.is_empty() {
@@ -4685,6 +4682,13 @@ fn project_rule(project: &crate::projects::Context) -> String {
 }
 
 /// The page draws these blocks as a quiz it grades and as cards to flip and keep.
+const PAGES_RULE: &str = "\n\nA page marked like [page 55: p. 35] is page 35 as the book \
+    prints it, which is the number people use: give pages by that number and ask for them by it. \
+    A line marked [figure] is a figure's caption; you have the caption and any words printed on \
+    the figure, not the picture, so when asked what a figure, chart or diagram shows, say what the \
+    caption and the text around it say and that you cannot see the figure itself, and never \
+    describe more than that.\n\n";
+
 const STUDY_RULE: &str = "Asked to quiz the person or test them, write a ```quiz block; asked \
      for flashcards, a ```flashcards block. Each holds one JSON object and nothing else, and \
      the reply around it is a line or two at most: the page draws the block as a quiz that \

@@ -16,6 +16,10 @@ const TYPES: Record<string, FileKind> = {
 
 const EXTENSIONS = new Set(["pdf", "docx", "pptx", "xlsx", "xls", "ods", "csv"]);
 
+/** Photos a project reads by OCR: a handout, a whiteboard, a page of notes. */
+export const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+export const isPhoto = (file: File) => PHOTO_TYPES.includes(file.type);
+
 /** What the file picker offers for documents the server reads. */
 export const DOCUMENT_ACCEPT = [".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".ods", ".csv", ...Object.keys(TYPES)].join(",");
 
