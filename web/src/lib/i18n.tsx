@@ -13,6 +13,11 @@ function amount(n: number): string {
   return n.toLocaleString("en");
 }
 
+function dollars(usd: number): string {
+  if (usd < 0.001) return "<$0.001";
+  return `$${usd.toFixed(usd < 0.1 ? 3 : 2)}`;
+}
+
 const en = {
   newChat: "New chat",
   chats: "Chats",
@@ -230,6 +235,7 @@ const en = {
   researchStartAsk: (plan: string[]) => `Start the research with this plan:\n${plan.map((q, i) => `${i + 1}. ${q}`).join("\n")}`,
   researchCost: (usd: number, cap: number, billed: boolean) =>
     `Research · $${usd.toFixed(2)} of a $${cap.toFixed(2)} cap${billed ? "" : " (list price; this model is on a flat plan)"}`,
+  replyCost: (usd: number, billed: boolean) => `${dollars(usd)}${billed ? "" : " at list price"}`,
   quiz: "Quiz",
   quizWriting: (n: number) => `Writing the quiz${n ? `: ${n} ${n === 1 ? "question" : "questions"} so far` : ""}`,
   quizProgress: (answered: number, total: number, right: number) => `${answered} of ${total} answered · ${right} right`,
@@ -771,6 +777,7 @@ const bg: Strings = {
   researchStartAsk: (plan: string[]) => `Започни проучването с този план:\n${plan.map((q, i) => `${i + 1}. ${q}`).join("\n")}`,
   researchCost: (usd: number, cap: number, billed: boolean) =>
     `Проучване · $${usd.toFixed(2)} от таван $${cap.toFixed(2)}${billed ? "" : " (по ценоразпис; моделът е на абонамент)"}`,
+  replyCost: (usd: number, billed: boolean) => `${dollars(usd)}${billed ? "" : " по ценоразпис"}`,
   quiz: "Тест",
   quizWriting: (n: number) => `Пиша теста${n ? `: ${n} ${n === 1 ? "въпрос" : "въпроса"} досега` : ""}`,
   quizProgress: (answered: number, total: number, right: number) => `${answered} от ${total} отговорени · ${right} верни`,
