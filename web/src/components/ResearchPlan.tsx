@@ -27,14 +27,18 @@ export function ResearchPlan({ source, streaming }: { source: string; streaming:
         {questions.map((q, i) => (
           <li key={i} className="flex items-center gap-2">
             <span className="label w-5 shrink-0 text-faint">{i + 1}</span>
-            <input
-              value={q}
-              onChange={(e) => set(i, e.target.value)}
-              disabled={!open}
-              maxLength={300}
-              aria-label={t.researchQuestion(i + 1)}
-              className="min-w-0 flex-1 rounded-[6px] border border-line bg-bg px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent disabled:border-transparent disabled:bg-transparent"
-            />
+            {open ? (
+              <textarea
+                value={q}
+                rows={1}
+                onChange={(e) => set(i, e.target.value)}
+                maxLength={300}
+                aria-label={t.researchQuestion(i + 1)}
+                className="min-w-0 flex-1 resize-none rounded-[6px] border border-line bg-bg px-2.5 py-1.5 text-sm text-ink outline-none [field-sizing:content] focus:border-accent"
+              />
+            ) : (
+              <p className="min-w-0 flex-1 px-2.5 py-1 text-sm text-ink">{q}</p>
+            )}
             {open && (
               <button type="button" onClick={() => setQuestions((all) => all.filter((_, j) => j !== i))} aria-label={t.researchRemove} className="label px-1 text-faint hover:text-rust">
                 ×
