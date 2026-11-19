@@ -256,6 +256,71 @@ fn link_name(link: &str) -> String {
         .unwrap_or_else(|| url.host_str().unwrap_or("page").to_owned())
 }
 
+fn drive_link(id: &str) -> String {
+    format!("https://drive.google.com/file/d/{id}/view")
+}
+
+/// A file of `reader`'s own Drive, read through their connected account.
+async fn obtain_private(engine: &Engine, reader: &str, link: &str) -> ApiResult<Got> {
+    let Some(google) = engine.google.as_deref() else {
+        return Err(unreachable("Google Drive is no longer set up here"));
+    };
+    let id = link
+        .strip_prefix("https://drive.google.com/file/d/")
+        .and_then(|rest| rest.split('/').next())
+        .ok_or_else(|| refused("that is not a Drive file"))?;
+    let (name, bytes) = crate::google::download(google, &engine.pool, reader, id).await?;
+    let Some(media_type) = crate::images::sniff_document(&bytes, &name) else {
+        return Err(ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_supported",
+            "that kind of file cannot be read",
+        ));
+    };
+    let stem = name
+        .rsplit_once('.')
+        .map_or(name.as_str(), |(stem, _)| stem);
+    Ok(Got {
+        name: stem.to_owned(),
+        media_type: media_type.to_owned(),
+        bytes,
+    })
+}
+
+async fn add_private(
+    engine: &Engine,
+    user: &str,
+    project: &str,
+    id: &str,
+) -> ApiResult<crate::projects::ProjectFile> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(refused("that is not a Drive file"));
+    }
+    let link = drive_link(id);
+    if crate::projects::has_origin(&engine.pool, project, &link).await? {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "duplicate",
+            "that file is already in the project",
+        ));
+    }
+    let got = obtain_private(engine, user, &link).await?;
+    let upload = keep(engine, user, &got).await?;
+    let file = crate::projects::add_fetched(engine, user, project, &upload, "drive", &link).await?;
+    sqlx::query("UPDATE project_files SET drive_user = ? WHERE project_id = ? AND file_id = ?")
+        .bind(user)
+        .bind(project)
+        .bind(file.id())
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(file)
+}
+
 /// Keeps the bytes as this person's file, within their space.
 async fn keep(engine: &Engine, user: &str, got: &Got) -> ApiResult<String> {
     let Some(files) = &engine.files else {
@@ -281,7 +346,10 @@ async fn keep(engine: &Engine, user: &str, got: &Got) -> ApiResult<String> {
 
 #[derive(Deserialize)]
 struct NewSource {
+    #[serde(default)]
     url: String,
+    /// A file picked from the person's own Drive, by its id.
+    drive: Option<String>,
 }
 
 async fn add(
@@ -291,6 +359,13 @@ async fn add(
     Json(body): Json<NewSource>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     crate::projects::allowed(&engine, &user, &id, Role::Editor).await?;
+    if let Some(drive) = body.drive.as_deref() {
+        let file = add_private(&engine, &user, &id, drive).await?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(serde_json::to_value(file).unwrap_or_default()),
+        ));
+    }
     let link = body.url.trim().to_owned();
     let origin = classify(&link)?;
     if let Origin::Folder { folder } = &origin {
@@ -344,9 +419,20 @@ async fn refetch(
             "only a file added from a link can be fetched again",
         ));
     };
+    let reader: Option<String> = sqlx::query_scalar(
+        "SELECT drive_user FROM project_files WHERE project_id = ? AND file_id = ?",
+    )
+    .bind(project)
+    .bind(file)
+    .fetch_optional(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?
+    .flatten();
     let fetched = async {
-        let origin = classify(&link)?;
-        let got = obtain(engine, &link, &origin).await?;
+        let got = match &reader {
+            Some(reader) => obtain_private(engine, reader, &link).await?,
+            None => obtain(engine, &link, &classify(&link)?).await?,
+        };
         let fresh = crate::projects::sha256_bytes(&got.bytes);
         if sha256.as_deref() == Some(fresh.as_str()) {
             let same = crate::projects::fetched_again(engine, project, file).await?;

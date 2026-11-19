@@ -66,6 +66,8 @@ pub struct Config {
     pub daily_images: u32,
     /// The Sofia timetable database `deploy/transit.py` builds.
     pub transit: Option<String>,
+    /// Private Google Drive files; off unless all of its settings are given.
+    pub google: Option<crate::google::Google>,
 }
 
 impl Config {
@@ -152,6 +154,8 @@ impl Config {
         let report_zone =
             non_empty("DANCHO_WEB_COST_REPORT_TZ").unwrap_or_else(|| DEFAULT_REPORT_TZ.into());
         let gemini_api_key = non_empty("GEMINI_API_KEY");
+        let auth = auth_from_env()?;
+        let google = google_from_env(&auth)?;
         let (embed, embed_model, embed_dims) =
             embedding_from_env(qwen_api_key.is_some(), gemini_api_key.is_some())?;
         Ok(Self {
@@ -177,7 +181,7 @@ impl Config {
             moonshot_low_balance,
             serper_api_key: non_empty("SERPER_API_KEY"),
             serpapi_api_key: non_empty("SERPAPI_API_KEY"),
-            auth: auth_from_env()?,
+            auth,
             daily_limit,
             admins: non_empty("DANCHO_WEB_ADMINS")
                 .map(|raw| {
@@ -199,6 +203,7 @@ impl Config {
             transit: non_empty("DANCHO_WEB_TRANSIT"),
             public_url: non_empty("DANCHO_WEB_PUBLIC_URL")
                 .map(|u| u.trim_end_matches('/').to_owned()),
+            google,
         })
     }
 }
@@ -236,6 +241,50 @@ fn auth_from_env() -> Result<Auth> {
         app_url: app_url.trim_end_matches('/').to_owned(),
         cookie_domain: non_empty("DANCHO_WEB_COOKIE_DOMAIN"),
         signup_code: non_empty("DANCHO_WEB_SIGNUP_CODE"),
+    }))
+}
+
+/// Google Drive needs an OAuth client, the Picker's browser key and project
+/// number, and a key to encrypt refresh tokens with: all of them, or none.
+fn google_from_env(auth: &Auth) -> Result<Option<crate::google::Google>> {
+    const NAMES: [&str; 5] = [
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+        "GOOGLE_PICKER_API_KEY",
+        "GOOGLE_CLOUD_PROJECT_NUMBER",
+        "DANCHO_WEB_TOKEN_KEY",
+    ];
+    let values: Vec<Option<String>> = NAMES.iter().map(|name| non_empty(name)).collect();
+    if values.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let missing: Vec<&str> = NAMES
+        .iter()
+        .zip(&values)
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| *name)
+        .collect();
+    if !missing.is_empty() {
+        anyhow::bail!(
+            "Google Drive is half set up: {} not set",
+            missing.join(", ")
+        );
+    }
+    let [client_id, client_secret, picker_key, app_id, token_key] =
+        <[Option<String>; 5]>::try_from(values).map_err(|_| anyhow::anyhow!("five settings"))?;
+    let app_url = match auth {
+        Auth::Password(password) => password.app_url.clone(),
+        Auth::Dev => "http://localhost:3000".to_owned(),
+    };
+    Ok(Some(crate::google::Google {
+        client_id: client_id.unwrap_or_default(),
+        client_secret: client_secret.unwrap_or_default(),
+        picker_key: picker_key.unwrap_or_default(),
+        app_id: app_id.unwrap_or_default(),
+        token_key: crate::google::token_key(&token_key.unwrap_or_default())?,
+        redirect_url: format!("{app_url}/api/google/callback"),
+        app_url,
+        endpoints: crate::google::Endpoints::default(),
     }))
 }
 

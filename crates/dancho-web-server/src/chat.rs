@@ -198,6 +198,8 @@ pub struct Engine {
     pub folder_view: crate::sources::FolderView,
     /// One weekly refresh of link sources, shared by clones of this engine.
     pub refresh_started: Arc<AtomicBool>,
+    /// Private Drive files through a connected Google account; absent, off.
+    pub google: Option<Arc<crate::google::Google>>,
 }
 
 #[derive(Clone)]
@@ -679,6 +681,7 @@ impl Engine {
             splitter: Arc::new(crate::recording::Splitter::system()),
             folder_view: crate::sources::drive_folders(),
             refresh_started: Arc::default(),
+            google: None,
         }
     }
 
@@ -754,6 +757,12 @@ impl Engine {
     #[must_use]
     pub fn with_splitter(mut self, splitter: crate::recording::Splitter) -> Self {
         self.splitter = Arc::new(splitter);
+        self
+    }
+
+    #[must_use]
+    pub fn with_google(mut self, google: crate::google::Google) -> Self {
+        self.google = Some(Arc::new(google));
         self
     }
 

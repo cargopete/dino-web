@@ -76,6 +76,7 @@ pub fn router(engine: Engine) -> Router {
         .merge(crate::admin::routes())
         .merge(crate::projects::routes())
         .merge(crate::sources::routes())
+        .merge(crate::google::routes())
         .merge(crate::filing::routes())
         .merge(crate::study::routes())
         .merge(crate::canvas::routes())
