@@ -34,6 +34,8 @@ use crate::images::ImageRef;
 use crate::images::Painter;
 use crate::images::Store;
 use crate::lang::Lang;
+use crate::race::Race;
+use crate::race::Runner;
 use crate::reply_text;
 use crate::tools;
 use crate::tools::Tools;
@@ -98,6 +100,10 @@ const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
 /// How long a model with a backup may leave the question unanswered before the
 /// backup is asked. Moonshot held an overloaded request a minute, five times.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long a model with a backup may keep its first request silent before the
+/// backup is asked alongside it. Kimi began within 6.7 s in 69 of 74 healthy
+/// project replies (measured 2026-11-19); the rest took 11 s or never came.
+const HEDGE_AFTER: std::time::Duration = std::time::Duration::from_secs(7);
 /// How long a model may go without sending anything, mid-reply, before the reply
 /// is given up: a research reply once hung twenty minutes on a stalled stream.
 const STREAM_IDLE: std::time::Duration = std::time::Duration::from_mins(5);
@@ -192,6 +198,7 @@ pub struct Engine {
     pub daily_images: u32,
     research_budget: std::time::Duration,
     answer_wait: std::time::Duration,
+    hedge_after: std::time::Duration,
     stream_idle: std::time::Duration,
     first_event_wait: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
@@ -761,6 +768,7 @@ impl Engine {
             daily_images: u32::MAX,
             research_budget: RESEARCH_BUDGET,
             answer_wait: ANSWER_WAIT,
+            hedge_after: HEDGE_AFTER,
             stream_idle: STREAM_IDLE,
             first_event_wait: FIRST_EVENT_WAIT,
             busy: Arc::default(),
@@ -891,6 +899,13 @@ impl Engine {
     #[must_use]
     pub fn with_answer_wait(mut self, wait: std::time::Duration) -> Self {
         self.answer_wait = wait;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_hedge_after(mut self, after: std::time::Duration) -> Self {
+        self.hedge_after = after;
         self
     }
 
@@ -1233,15 +1248,14 @@ impl Engine {
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
 
-        let mut tried = self.attempt(ask, &asked_id, &ask.model, tx).await?;
-        let mut notes = Vec::new();
+        let (mut tried, mut notes) = self.first_attempt(ask, &asked_id, tx).await?;
         while let Ending::Failed(reason) = &tried.ending
             && let Some(backup) = crate::models::backup(&tried.model, self.offer)
             && tried.draft.untouched()
         {
             tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", tried.model);
             notes.push(format!("{} failed: {reason}", tried.model));
-            tried = self.attempt(ask, &asked_id, backup, tx).await?;
+            tried = self.attempt(ask, &asked_id, backup, tx, None).await?;
         }
         let spent = self.out_of_allowance(&chat.id, &notes, &tried);
         for note in notes {
@@ -1468,8 +1482,7 @@ impl Engine {
                 TurnInput::User {
                     content: continue_prompt(&prior),
                 },
-                job.lang,
-                None,
+                (job.lang, None, None),
                 tx,
                 &mut draft,
             )
@@ -1609,6 +1622,65 @@ impl Engine {
         spent
     }
 
+    /// The asked model's go at the reply, raced by its backup when it keeps the
+    /// question waiting. The notes say what failed on the way.
+    async fn first_attempt(
+        &self,
+        ask: &Ask,
+        asked: &str,
+        tx: &mpsc::Sender<Event>,
+    ) -> anyhow::Result<(Attempt, Vec<String>)> {
+        let Some(backup) = crate::models::backup(&ask.model, self.offer) else {
+            let tried = self.attempt(ask, asked, &ask.model, tx, None).await?;
+            return Ok((tried, Vec::new()));
+        };
+        let race = Race::default();
+        let primary = async {
+            let tried = self
+                .attempt(ask, asked, &ask.model, tx, Some((&race, Runner::Primary)))
+                .await;
+            race.give_up();
+            tried
+        };
+        let second = async {
+            let after = race.start_backup(self.hedge_after).await?;
+            let tried = self
+                .attempt(ask, asked, backup, tx, Some((&race, Runner::Backup)))
+                .await;
+            Some((tried, after))
+        };
+        let (primary, second) = tokio::join!(primary, second);
+        let mut primary = primary?;
+        let Some((second, after)) = second else {
+            return Ok((primary, Vec::new()));
+        };
+        let mut second = second?;
+        let record = |won: &str, recorder: &mut Recorder| {
+            recorder.race(crate::trace::Race {
+                primary: ask.model.clone(),
+                backup: backup.to_owned(),
+                backup_after_ms: crate::trace::millis(after),
+                won: won.to_owned(),
+            });
+        };
+        if race.winner() == Some(Runner::Primary) {
+            record(&ask.model, &mut primary.draft.recorder);
+            return Ok((primary, Vec::new()));
+        }
+        let won = if race.winner() == Some(Runner::Backup) {
+            backup
+        } else {
+            ""
+        };
+        record(won, &mut second.draft.recorder);
+        let mut notes = Vec::new();
+        if let Ending::Failed(reason) = &primary.ending {
+            tracing::warn!(chat = %ask.chat.id, "{} failed, {backup} answers: {reason}", primary.model);
+            notes.push(format!("{} failed: {reason}", primary.model));
+        }
+        Ok((second, notes))
+    }
+
     /// One model's go at the reply. A session that cannot be made is a failed
     /// attempt with nothing shown, so the caller may try another model.
     #[allow(clippy::too_many_lines)]
@@ -1618,6 +1690,7 @@ impl Engine {
         asked: &str,
         model: &str,
         tx: &mpsc::Sender<Event>,
+        racing: Option<(&Race, Runner)>,
     ) -> anyhow::Result<Attempt> {
         let mut draft = Draft {
             user: ask.user.clone(),
@@ -1755,6 +1828,10 @@ impl Engine {
             input = prepend_note(input, &note);
         }
         if let Some(job) = cover_job(project.as_ref(), &ask.content, ask.chat.project_id.clone()) {
+            // A backup would read the whole file over again.
+            if let Some((race, _)) = racing {
+                race.forgo();
+            }
             let model = draft.model.clone();
             let progress = tx.clone();
             let started = Instant::now();
@@ -1778,7 +1855,13 @@ impl Engine {
         }
         let wait = crate::models::backup(model, self.offer).map(|_| self.answer_wait);
         let ending = self
-            .run_turns(session.as_mut(), input, ask.lang, wait, tx, &mut draft)
+            .run_turns(
+                session.as_mut(),
+                input,
+                (ask.lang, wait, racing),
+                tx,
+                &mut draft,
+            )
             .await;
         Ok(Attempt {
             model: model.to_owned(),
@@ -2045,8 +2128,7 @@ impl Engine {
         &self,
         session: &mut dyn ModelSession,
         mut input: TurnInput,
-        lang: Lang,
-        wait: Option<std::time::Duration>,
+        (lang, wait, racing): (Lang, Option<std::time::Duration>, Option<(&Race, Runner)>),
         tx: &mpsc::Sender<Event>,
         draft: &mut Draft,
     ) -> Ending {
@@ -2075,6 +2157,18 @@ impl Engine {
                 }
             };
             tokio::pin!(patience);
+            // Only the opening request races: after it, the winner has begun.
+            let racing = racing.filter(|_| opening);
+            let beaten = async {
+                match racing {
+                    Some((race, me)) => race.beaten(me).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(beaten);
+            if let Some((race, Runner::Primary)) = racing {
+                race.asked();
+            }
             draft.recorder.mark("model_asked");
             let mut retries = 0;
             // The history moves on only once a stream ends, so a silent request
@@ -2088,10 +2182,15 @@ impl Engine {
                 // Stop closes `tx`; a model thinking in silence must still hear it.
                 tokio::select! {
                     asked = asked => match asked {
+                        Ok(_) if racing.is_some_and(|(race, me)| !race.claim(me)) => {
+                            return Ending::Cancelled;
+                        }
                         Ok(asked) => break asked,
                         Err(error) => return Ending::Failed(error.to_string()),
                     },
                     () = tx.closed() => return Ending::Cancelled,
+                    // Dropping the request is all the loser has to undo.
+                    () = &mut beaten => return Ending::Cancelled,
                     waited = &mut patience => {
                         return Ending::Failed(format!("no answer in {} s", waited.as_secs()));
                     }
