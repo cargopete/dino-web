@@ -8310,3 +8310,198 @@ async fn a_project_remembers_across_its_chats_and_finds_what_they_said() {
             .any(|t| t == "update_memory")
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_quiz_is_kept_as_written_and_flashcards_come_due_on_a_schedule() {
+    let quiz = "Ето теста.\n\n```quiz\n{\"title\": \"Депозит\", \"questions\": [{\"q\": \"Колко е депозитът?\", \
+                \"options\": [\"500\", \"1000\"], \"answer\": 1, \"source\": 1, \"page\": 42}, \
+                {\"q\": \"Какво е $\\\\frac{1}{2}$ [1]?\", \"answer\": \"Половина\"}]}\n```";
+    let factory = scripted(vec![vec![
+        calling("s1", "search_project", json!({ "query": "депозит" })),
+        saying(quiz),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, body) = send(
+        &app,
+        "POST",
+        "/api/projects",
+        Some(json!({ "name": "Учебник" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, book) = upload_named(&app, "big.pdf", b"%PDF-1.7 big").await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/files"),
+        Some(json!({ "file": book["id"] })),
+    )
+    .await;
+    let file = json(&body)["id"].as_str().unwrap().to_owned();
+    assert_eq!(await_file(&app, &project, &file).await["status"], "ready");
+
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Изпитай ме за депозита" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("```quiz block"), "{prompt}");
+    assert!(prompt.contains("```flashcards block"), "{prompt}");
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let reply = json(&body)["messages"][1].clone();
+    // The block is the page's to draw: no citation is linked inside it.
+    assert!(
+        reply["content"]
+            .as_str()
+            .unwrap()
+            .ends_with(&quiz[quiz.find("```").unwrap()..]),
+        "{reply}"
+    );
+    assert!(
+        reply["sources"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains("#page="),
+        "{reply}"
+    );
+
+    let cards = format!("/api/projects/{project}/cards");
+    let card = |front: &str| json!({ "front": front, "back": "1000 евро", "page": 42, "source_url": "/api/files/x#page=42" });
+    let (status, body) = send(
+        &app,
+        "POST",
+        &cards,
+        Some(json!({ "deck": "Депозит", "cards": [card("Депозит?"), card("Кога се връща?"), card("  ")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(json(&body), json!({ "added": 2, "kept": 0 }));
+    let (_, body) = send(
+        &app,
+        "POST",
+        &cards,
+        Some(json!({ "cards": [card("Депозит?")] })),
+    )
+    .await;
+    assert_eq!(
+        json(&body),
+        json!({ "added": 0, "kept": 1 }),
+        "the same front is kept once"
+    );
+    let (status, _) = send(&app, "POST", &cards, Some(json!({ "cards": [] }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(&app, "GET", "/api/projects/nope/cards/due", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, body) = send(&app, "GET", &format!("{cards}/due"), None).await;
+    let due = json(&body);
+    assert_eq!(
+        due.as_array().unwrap().len(),
+        2,
+        "new cards are due at once: {due}"
+    );
+    assert_eq!(due[0]["deck"], "Депозит");
+    assert_eq!(due[0]["page"], 42);
+    let first = due[0]["id"].as_str().unwrap();
+    let second = due[1]["id"].as_str().unwrap();
+    let tomorrow = (time::OffsetDateTime::now_utc().date() + time::Duration::days(1)).to_string();
+
+    let review = |card: &str| format!("{cards}/{card}/review");
+    let (status, body) = send(
+        &app,
+        "POST",
+        &review(first),
+        Some(json!({ "grade": "good" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json(&body),
+        json!({ "due_on": tomorrow, "interval_days": 1 })
+    );
+    let (_, body) = send(
+        &app,
+        "POST",
+        &review(second),
+        Some(json!({ "grade": "again" })),
+    )
+    .await;
+    assert_eq!(
+        json(&body)["interval_days"],
+        0,
+        "a forgotten card stays due today"
+    );
+    let (status, _) = send(
+        &app,
+        "POST",
+        &review(first),
+        Some(json!({ "grade": "perfect" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = send(
+        &app,
+        "POST",
+        &review("nope"),
+        Some(json!({ "grade": "good" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, body) = send(&app, "GET", &format!("{cards}/due"), None).await;
+    assert_eq!(json(&body).as_array().unwrap().len(), 1);
+    assert_eq!(json(&body)[0]["id"], second);
+
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/quizzes"),
+        Some(
+            json!({ "title": "Депозит", "score": 1, "total": 2, "missed": ["Колко е депозитът?"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/quizzes"),
+        Some(json!({ "title": "x", "score": 3, "total": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, body) = send(&app, "GET", &format!("/api/projects/{project}/study"), None).await;
+    let study = json(&body);
+    assert_eq!(study["cards"], 2);
+    assert_eq!(study["due"], 1);
+    assert_eq!(study["next_due"], tomorrow.as_str());
+    assert_eq!(study["quizzes"][0]["score"], 1);
+    assert_eq!(study["quizzes"][0]["missed"], json!(["Колко е депозитът?"]));
+
+    let (status, _) = send(&app, "DELETE", &format!("/api/projects/{project}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM study_cards")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the cards go with their project");
+}

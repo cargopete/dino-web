@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FileRef, Me, MemoryMode, Model, PlanUsage, Project, ProjectFile, ProjectFound, ProjectSettings, ProjectSummary, Rating, StreamEvent, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatHit, ChatSummary, Feedback, FileRef, Grade, Me, MemoryMode, Model, NewCard, PlanUsage, Project, ProjectFile, ProjectFound, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
 import type { Lang } from "./i18n";
 
 // Empty means same origin, through the Next rewrite.
@@ -120,6 +120,14 @@ export const api = {
     retryFile: (id: string, file: string) =>
       call<ProjectFile>(`/projects/${id}/files/${file}/retry`, { method: "POST" }),
     removeFile: (id: string, file: string) => call<void>(`/projects/${id}/files/${file}`, { method: "DELETE" }),
+    study: (id: string) => call<StudyOverview>(`/projects/${id}/study`),
+    addCards: (id: string, deck: string, cards: NewCard[]) =>
+      call<{ added: number; kept: number }>(`/projects/${id}/cards`, { method: "POST", body: JSON.stringify({ deck, cards }) }),
+    dueCards: (id: string) => call<StudyCard[]>(`/projects/${id}/cards/due`),
+    reviewCard: (id: string, card: string, grade: Grade) =>
+      call<{ due_on: string; interval_days: number }>(`/projects/${id}/cards/${card}/review`, { method: "POST", body: JSON.stringify({ grade }) }),
+    addQuiz: (id: string, result: { title: string; score: number; total: number; missed: string[] }) =>
+      call<void>(`/projects/${id}/quizzes`, { method: "POST", body: JSON.stringify(result) }),
   },
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
