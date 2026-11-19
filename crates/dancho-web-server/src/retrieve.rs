@@ -1567,6 +1567,7 @@ mod tests {
             file: None,
             page: None,
             page_to: None,
+            section: None,
         };
         for (query, wanted) in [
             ("Защо се разпадна империята?", "collapsed"),
