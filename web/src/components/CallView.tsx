@@ -65,6 +65,7 @@ export function CallView({ ctx, send, stop, onClose }: Props) {
             </p>
           )}
           {call.marked && <p className="text-[0.9rem] text-muted">{t.call.marked}</p>}
+          {call.waiting && <p className="text-[0.9rem] text-muted">{t.call.waiting}</p>}
           {call.saying && <p className="text-[1.05rem] leading-relaxed">{call.saying}</p>}
           {problem && (
             <p role="status" className="text-[0.9rem] text-rust">

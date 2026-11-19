@@ -732,6 +732,12 @@ struct CallTiming {
     /// Utterances transcribed as nothing since the last reply.
     #[serde(default)]
     unheard: u32,
+    /// Pieces of the utterance transcribed while it was still being said.
+    #[serde(default)]
+    pieces: u32,
+    /// Utterances not sent, heard while waiting to be addressed by name.
+    #[serde(default)]
+    ignored: u32,
 }
 
 /// Adds the browser's side of a call turn to its reply's trace, which only
@@ -760,6 +766,12 @@ async fn call_timing(
     }
     if timing.unheard > 0 {
         let _ = write!(note, ", heard nothing {}", timing.unheard);
+    }
+    if timing.pieces > 1 {
+        let _ = write!(note, ", in {} pieces", timing.pieces);
+    }
+    if timing.ignored > 0 {
+        let _ = write!(note, ", not addressed and ignored {}", timing.ignored);
     }
     let updated = sqlx::query(&format!(
         "UPDATE traces SET trace = {NOTED} \

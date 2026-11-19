@@ -60,3 +60,18 @@ test("a reply is named by its first heading, kept readable", () => {
   assert.equal(filename("../../etc", "docx"), "etc.docx");
   assert.equal(filename("", "md"), "dancho.md");
 });
+
+test("maths becomes Word equations, inline and on its own line", () => {
+  const doc = partsOf("Inline $\\frac{a}{b}$ and \\(x^2\\).\n\n$$E = mc^2$$\n\n- item\n\n  $$\\sqrt[3]{x}$$\n\nIt costs $5 and $10.")["word/document.xml"];
+  assert.match(doc, /<m:oMath><m:f><m:num><m:r><m:t xml:space="preserve">a<\/m:t><\/m:r><\/m:num><m:den><m:r><m:t xml:space="preserve">b<\/m:t><\/m:r><\/m:den><\/m:f><\/m:oMath>/);
+  assert.match(doc, /<m:sSup><m:e><m:r><m:t xml:space="preserve">x<\/m:t><\/m:r><\/m:e><m:sup><m:r><m:t xml:space="preserve">2<\/m:t>/);
+  assert.match(doc, /<w:p><m:oMathPara><m:oMath><m:r><m:t xml:space="preserve">E<\/m:t>.*<m:sSup>/);
+  assert.match(doc, /<m:rad><m:deg><m:r><m:t xml:space="preserve">3<\/m:t><\/m:r><\/m:deg>/);
+  assert.match(doc, /It costs \$5 and \$10\./);
+  assert.doesNotMatch(doc, /\\frac|\$\$/);
+});
+
+test("maths KaTeX cannot read is kept as its source", () => {
+  const doc = partsOf("$$\\frac{a$$")["word/document.xml"];
+  assert.match(doc, /<w:pStyle w:val="Code"\/>.*\\frac\{a/);
+});
