@@ -4495,7 +4495,6 @@ async fn pasted_text_is_a_project_source_and_can_be_edited() {
         stable: Mutex::default(),
         models: Mutex::default(),
         for_calls: AtomicUsize::default(),
-        stable: Mutex::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
