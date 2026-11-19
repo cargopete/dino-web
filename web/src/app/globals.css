@@ -254,3 +254,14 @@ html:lang(bg) body {
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation-duration: 2.4s; }
 }
+
+/* The cited page: pdf.js's text layer over its canvas, as pdf_viewer.css sets it out. */
+.pdf-page { --scale-round-x: 1px; --scale-round-y: 1px; width: fit-content; }
+.pdf-page .textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-align: initial; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.pdf-page .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.pdf-page .textLayer > :not(.markedContent), .pdf-page .textLayer .markedContent span:not(.markedContent) { --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdf-page .textLayer .markedContent { display: contents; }
+.pdf-page .textLayer ::selection { background: rgb(0 0 255 / 0.25); color: transparent; }
+.pdf-page .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; }
+.pdf-page .textLayer span.cited { background: rgb(255 196 0 / 0.42); border-radius: 2px; }
+mark.cited { background: var(--pale-rust-bg); color: inherit; border-radius: 3px; padding: 0 1px; box-decoration-break: clone; }

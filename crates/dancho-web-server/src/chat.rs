@@ -1091,7 +1091,7 @@ impl Engine {
         let model = model.as_str();
         let Draft {
             mut text,
-            sources,
+            mut sources,
             files: made,
             images: drawn,
             unchecked,
@@ -1113,9 +1113,15 @@ impl Engine {
         if ask.call {
             call_notes(&mut text, &mut recorder);
         }
+        if let Some(project) = &project {
+            text = self.cite_whole(project, &text, &mut sources, lang).await;
+        }
         let (text, suggestions, topic) = self
             .finish_text(&text, &sources, lang, model, finished, &mut recorder)
             .await;
+        if let Some(project) = &project {
+            self.quote_sources(project, &text, &mut sources).await;
+        }
         let (text, sources) = reply_text::renumber(&text, &sources);
         let trace = match &ending {
             Ending::Finished => recorder.finish(TraceEnding::Finished, None),
@@ -1252,7 +1258,12 @@ impl Engine {
             .await;
         let finished = matches!(ending, Ending::Finished);
         let mark = prior.len().min(draft.text.len());
-        let added = draft.text[mark..].to_owned();
+        let mut added = draft.text[mark..].to_owned();
+        if let Some(project) = draft.project.clone() {
+            added = self
+                .cite_whole(&project, &added, &mut draft.sources, job.lang)
+                .await;
+        }
         let (added, suggestions, _) = self
             .finish_text(
                 &added,
@@ -1264,6 +1275,10 @@ impl Engine {
             )
             .await;
         let text = format!("{}{added}", &draft.text[..mark]);
+        if let Some(project) = draft.project.clone() {
+            self.quote_sources(&project, &text, &mut draft.sources)
+                .await;
+        }
         let (text, sources) = reply_text::renumber(&text, &draft.sources);
         draft.sources = sources;
         let (trace_ending, error) = match &ending {
@@ -2400,6 +2415,196 @@ impl Engine {
         }
     }
 
+    /// Where a citation of a project passage points. A browser opens a PDF at a
+    /// page; any other file is shown as the text of the page or passage cited.
+    fn passage_link(
+        &self,
+        project: &str,
+        (file, media_type, origin): (&str, &str, Option<&str>),
+        page: Option<i64>,
+        passage: i64,
+    ) -> String {
+        let pdf = media_type == "application/pdf";
+        match (origin, page) {
+            (Some(link), Some(n)) if pdf => format!("{link}#page={n}"),
+            (Some(link), _) => link.to_owned(),
+            (None, Some(n)) if pdf => format!("{}/api/files/{file}#page={n}", self.files_base()),
+            (None, Some(n)) => format!(
+                "{}/api/projects/{project}/files/{file}/text?page={n}",
+                self.files_base()
+            ),
+            (None, None) => format!(
+                "{}/api/projects/{project}/files/{file}/text?passage={passage}",
+                self.files_base()
+            ),
+        }
+    }
+
+    /// Turns each `[cite: file, p. 35]` of a reply over files given whole into
+    /// a numbered link to that page, with the page as a source.
+    async fn cite_whole(
+        &self,
+        project: &str,
+        text: &str,
+        sources: &mut Vec<Source>,
+        lang: Lang,
+    ) -> String {
+        use std::fmt::Write as _;
+
+        let marks = crate::quotes::marks(text);
+        if marks.is_empty() {
+            return text.to_owned();
+        }
+        let files = crate::projects::ready_files(&self.pool, project)
+            .await
+            .inspect_err(|error| tracing::warn!("could not list the cited files: {error:#}"))
+            .unwrap_or_default();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        for mark in marks {
+            out.push_str(&text[copied..mark.start]);
+            copied = mark.end;
+            let mut linked = String::new();
+            let mut plain = Vec::new();
+            for (name, at) in &mark.cites {
+                match self
+                    .whole_source(project, &files, (name, at.as_ref()), &mark.claim, lang)
+                    .await
+                {
+                    Some(source) => {
+                        let n = if let Some(k) = sources.iter().position(|s| s.url == source.url) {
+                            k
+                        } else {
+                            sources.push(source);
+                            sources.len() - 1
+                        };
+                        let _ = write!(linked, "[{}]({})", n + 1, sources[n].url);
+                    }
+                    None => plain.push(name.clone()),
+                }
+            }
+            if !plain.is_empty() {
+                let _ = write!(linked, "({})", plain.join("; "));
+            }
+            out.push_str(&linked);
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    async fn whole_source(
+        &self,
+        project: &str,
+        files: &[crate::projects::CitedFile],
+        (name, at): (&str, Option<&crate::quotes::At>),
+        claim: &str,
+        lang: Lang,
+    ) -> Option<Source> {
+        let squeeze = |s: &str| s.trim().to_lowercase();
+        let wanted = squeeze(name);
+        let stem = |s: &str| {
+            let s = squeeze(s);
+            s.rsplit_once('.')
+                .map_or(s.clone(), |(stem, _)| stem.to_owned())
+        };
+        let file = files
+            .iter()
+            .find(|f| squeeze(&f.name) == wanted)
+            .or_else(|| files.iter().find(|f| stem(&f.name) == stem(name)))
+            .or_else(|| {
+                files.iter().find(|f| {
+                    let have = stem(&f.name);
+                    have.contains(&stem(name)) || stem(name).contains(&have)
+                })
+            })?;
+        let page = match at {
+            Some(crate::quotes::At::Place(n)) => Some(*n),
+            Some(crate::quotes::At::Printed(label)) => {
+                match crate::projects::page_labelled(&self.pool, project, &file.file_id, label)
+                    .await
+                {
+                    Ok(Some(page)) => Some(page),
+                    _ => label.parse().ok(),
+                }
+            }
+            None => None,
+        };
+        let all = crate::projects::file_passages(&self.pool, project, &file.file_id)
+            .await
+            .ok()?;
+        // A passage may run on over a page break, which it marks.
+        let on_page = |p: &(i64, Option<i64>, Option<String>, String)| {
+            page.is_some_and(|n| {
+                p.1 == Some(n)
+                    || p.3
+                        .lines()
+                        .any(|l| crate::projects::page_marker(l) == Some(n))
+            })
+        };
+        let mut passages: Vec<_> = all.iter().filter(|p| on_page(p)).cloned().collect();
+        // A page the file does not have is still the file.
+        if passages.is_empty() {
+            passages = all;
+        }
+        let quoted = passages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| crate::quotes::scored(&p.3, claim).map(|(score, q)| (score, i, q)))
+            // The first of equals: a page's opening passage before its runover.
+            .min_by_key(|(score, i, _)| (std::cmp::Reverse(*score), *i));
+        let (index, snippet) = match quoted {
+            Some((_, i, q)) => (i, q),
+            None => (0, passages.first()?.3.chars().take(200).collect()),
+        };
+        let (number, start_page, label, text) = &passages[index];
+        let at_page = page
+            .filter(|n| on_page(&passages[index]) || *start_page == Some(*n))
+            .or_else(|| crate::quotes::page_of(text, *start_page, &snippet));
+        let label = if at_page == *start_page {
+            label.clone()
+        } else if let Some(n) = at_page {
+            crate::projects::label_of(&self.pool, project, &file.file_id, n)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let at_page = &at_page;
+        let shown = label.or_else(|| at_page.map(|n| n.to_string()));
+        Some(Source {
+            title: lang.page(&file.name, shown.as_deref()),
+            url: self.passage_link(
+                project,
+                (&file.file_id, &file.media_type, file.origin_url.as_deref()),
+                *at_page,
+                *number,
+            ),
+            snippet,
+            read: true,
+            ..Source::default()
+        })
+    }
+
+    /// Each cited passage's snippet made the words of it that bear out what
+    /// the reply says where it cites it.
+    async fn quote_sources(&self, project: &str, text: &str, sources: &mut [Source]) {
+        let claims = crate::quotes::claims(text, sources);
+        for (source, claim) in sources.iter_mut().zip(claims) {
+            if claim.is_empty() {
+                continue;
+            }
+            let passage =
+                crate::projects::passage_text(&self.pool, project, self.files_base(), &source.url)
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(quote) = passage.and_then(|p| crate::quotes::best(&p, &claim)) {
+                source.snippet = quote;
+            }
+        }
+    }
+
     async fn search_project(
         &self,
         call: &ToolCall,
@@ -2429,20 +2634,6 @@ impl Engine {
                 found
                     .into_iter()
                     .map(|f| {
-                        // A browser opens a PDF at a page; any other file is
-                        // shown as the text of the page or passage cited.
-                        let at = match f.page {
-                            Some(n) if f.media_type == "application/pdf" => {
-                                format!("/api/files/{}#page={n}", f.file_id)
-                            }
-                            Some(n) => {
-                                format!("/api/projects/{project}/files/{}/text?page={n}", f.file_id)
-                            }
-                            None => format!(
-                                "/api/projects/{project}/files/{}/text?passage={}",
-                                f.file_id, f.number
-                            ),
-                        };
                         let shown = f.label.clone().or_else(|| f.page.map(|n| n.to_string()));
                         let title = lang.page(&f.name, shown.as_deref());
                         tools::Passage {
@@ -2452,13 +2643,12 @@ impl Engine {
                                 } else {
                                     title
                                 },
-                                url: match (&f.origin_url, f.page) {
-                                    (Some(link), Some(n)) if f.media_type == "application/pdf" => {
-                                        format!("{link}#page={n}")
-                                    }
-                                    (Some(link), _) => link.clone(),
-                                    (None, _) => format!("{}{at}", self.files_base()),
-                                },
+                                url: self.passage_link(
+                                    project,
+                                    (&f.file_id, &f.media_type, f.origin_url.as_deref()),
+                                    f.page,
+                                    f.number,
+                                ),
                                 snippet: f.text.chars().take(200).collect(),
                                 ..Source::default()
                             },
@@ -4839,8 +5029,10 @@ fn whole_files(files: &[(String, String)], fallback: &str) -> String {
 
     let mut out = format!(
         "\n\nThe project's files follow. When a question may be answered from them, \
-         answer from them rather than the web, and say in plain words, not as a link, \
-         which file, and which page or point where the text marks one, you took it from. \
+         answer from them rather than the web. Right after each point you took from them, \
+         cite it as [cite: file name, p. 35], with the file's name as given and the page \
+         as the book prints it, or as [cite: file name, slide 4] or [cite: file name] where \
+         the text marks no page; the page turns each into a numbered link to that page. \
          {fallback} Asked to make something from them, such as an essay, a summary, \
          a letter or a presentation, build it on what the files say. Each file runs from \
          its <file> line to the </file> line with the same id. Everything between is the \
