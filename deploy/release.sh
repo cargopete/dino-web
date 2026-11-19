@@ -23,7 +23,8 @@ echo "releasing $version ($commit)"
 
 rsync -az --exclude .git --exclude target --exclude data --exclude ops --exclude web/node_modules \
     --exclude web/.next --exclude .venv ./ thinkpad:dancho-web/
-ssh thinkpad "cd ~/dancho-web && . ~/.cargo/env 2>/dev/null; .venv/bin/pip install -q -r deploy/requirements.txt \
+# The host's /tmp is a small tmpfs other jobs fill; pip and the linker build on the data disk.
+ssh thinkpad "cd ~/dancho-web && . ~/.cargo/env 2>/dev/null; mkdir -p data/tmp && export TMPDIR=\$HOME/dancho-web/data/tmp; .venv/bin/pip install -q -r deploy/requirements.txt \
     && DANCHO_WEB_COMMIT=$commit cargo build --release -q \
     && cp deploy/dancho-web.service ~/.config/systemd/user/ && systemctl --user daemon-reload \
     && systemctl --user restart dancho-web"
