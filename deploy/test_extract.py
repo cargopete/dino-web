@@ -112,7 +112,7 @@ def numbered(path):
     for number in range(1, 31):
         page = doc.new_page()
         fonted(page)
-        page.insert_text((72, 80), f"{ENGLISH} Text of PDF page {number}.", fontname="dejavu", fontsize=12)
+        page.insert_text((72, 80), f"{ENGLISH} A real text layer, long enough not to be a scan, on PDF page {number}.", fontname="dejavu", fontsize=12)
         if number > 10:
             page.insert_text((72, 800), f"{number - 10}     Chapter 1 • Rent", fontname="dejavu", fontsize=9)
     doc.save(path)
