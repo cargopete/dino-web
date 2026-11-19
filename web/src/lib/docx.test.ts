@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { strFromU8, unzipSync } from "fflate";
+import { docxFromMarkdown, filename, titleOf } from "./docx.ts";
+
+const REPORT = `# Chapters 1–4: a study guide
+
+Intro with **bold**, *italic* and a source [1](https://example.com/a).
+
+## Chapter 1
+
+1. First
+2. Second
+   - nested
+
+| Term | Meaning |
+| --- | --- |
+| A & B | <x> |
+
+\`\`\`
+line one
+line two
+\`\`\`
+`;
+
+function partsOf(markdown: string) {
+  const files = unzipSync(docxFromMarkdown(markdown, [{ title: "Example", url: "https://example.com/a", snippet: "" }], "Sources"));
+  return Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, strFromU8(bytes)]));
+}
+
+test("a reply becomes a Word package with every part Word needs", () => {
+  const parts = partsOf(REPORT);
+  for (const name of ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml", "word/numbering.xml", "word/_rels/document.xml.rels"]) {
+    assert.ok(parts[name], name);
+  }
+});
+
+test("headings, lists, tables, code and citations keep their shape", () => {
+  const doc = partsOf(REPORT)["word/document.xml"];
+  assert.match(doc, /<w:pStyle w:val="Heading1"\/>.*Chapters 1–4: a study guide/);
+  assert.match(doc, /<w:pStyle w:val="Heading2"\/>/);
+  assert.match(doc, /<w:b\/><\/w:rPr><w:t xml:space="preserve">bold/);
+  assert.match(doc, /<w:i\/><\/w:rPr><w:t xml:space="preserve">italic/);
+  assert.match(doc, /<w:hyperlink r:id="rLink1"><w:r><w:rPr><w:color w:val="8A5A3C"\/><w:vertAlign w:val="superscript"\/><\/w:rPr><w:t xml:space="preserve">\[1\]/);
+  assert.match(doc, /<w:ilvl w:val="1"\/>/);
+  assert.match(doc, /<w:tbl>.*A &amp; B.*&lt;x&gt;.*<\/w:tbl>/);
+  assert.match(doc, /line one<\/w:t><\/w:r><w:br\/>/);
+  assert.match(doc, /Sources/);
+  assert.match(partsOf(REPORT)["word/_rels/document.xml.rels"], /Target="https:\/\/example.com\/a" TargetMode="External"/);
+});
+
+test("each numbered list starts again at one", () => {
+  const numbering = partsOf("1. a\n2. b\n\ntext\n\n1. c\n")["word/numbering.xml"];
+  assert.equal(numbering.match(/<w:startOverride w:val="1"\/>/g)?.length, 3);
+});
+
+test("a reply is named by its first heading, kept readable", () => {
+  assert.equal(titleOf(REPORT), "Chapters 1–4: a study guide");
+  assert.equal(filename(titleOf(REPORT), "docx"), "Chapters 1–4 - a study guide.docx");
+  assert.equal(filename("../../etc", "docx"), "etc.docx");
+  assert.equal(filename("", "md"), "dancho.md");
+});
