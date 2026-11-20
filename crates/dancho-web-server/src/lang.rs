@@ -11,6 +11,28 @@ pub enum Lang {
 }
 
 impl Lang {
+    /// As the interface names it, and as a project stores it.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Bg => "bg",
+        }
+    }
+
+    /// Bulgarian when most of the letters in `text` are Cyrillic.
+    pub fn of_text(text: &str) -> Self {
+        let (mut cyrillic, mut letters) = (0usize, 0usize);
+        for c in text.chars().filter(|c| c.is_alphabetic()) {
+            letters += 1;
+            cyrillic += usize::from(matches!(c, '\u{0400}'..='\u{04FF}'));
+        }
+        if cyrillic * 2 > letters {
+            Self::Bg
+        } else {
+            Self::En
+        }
+    }
+
     /// Serper's `gl` and `hl`: the country searched from and the interface
     /// language, as google.bg would use them. English leaves Google's defaults.
     pub fn search_locale(self) -> Option<(&'static str, &'static str)> {
@@ -39,7 +61,8 @@ impl Lang {
                  (Cyrillic, not transliterated), unless the user clearly writes in another language; \
                  what counts is the language of their own words, not of a word or name they quote \
                  or ask about. Every word is in Bulgarian and in Cyrillic: no Latin letters inside a word, no \
-                 Chinese characters, no English words where a Bulgarian one exists, and no \
+                 Chinese characters, no English or Latin words where a Bulgarian one exists \
+                 (\"нетният резултат\", not \"netto резултатът\"; \"имейл\", not \"email\"), and no \
                  Russian spellings or words (\"пулт\", not \"пульт\"; \"зададен\", not \"задан\"); \
                  only names, brands and codes stay as they are, in the letters they are written in \
                  (\"Wizz Air\", \"Ryanair\", \"Google\", not \"Уиз Еър\" or \"Гугъл\"). Where you do not know the Bulgarian \

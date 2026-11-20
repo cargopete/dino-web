@@ -41,6 +41,15 @@ test("while streaming, an open display block waits rather than swallowing what f
   assert.match(normaliseMath("$$\nx\n$$\nafter", true), /after/);
 });
 
+test("while streaming, a formula not yet closed is never shown as raw TeX", () => {
+  for (const md of ["Intro:\n\n$$6\\mathrm{CO_2}+6", "Intro:\n\n$$6\\mathrm{CO_2}+6\\mathrm{H_2O}$", "Intro:\n\n\\[6\\mathrm{CO_2}", "Intro: \\(x^"]) {
+    assert.equal(render(md, true), "<p>Intro:</p>", md);
+  }
+  const done = render("Intro:\n\n$$6\\mathrm{CO_2}$$\n\nAfter `$$` and \\$$5.", true);
+  assert.equal(done.match(/class="katex-display"/g)?.length, 1);
+  assert.match(done, /After <code>\$\$<\/code>/);
+});
+
 test("maths in a table cell keeps its bars and its cell", () => {
   const md = [
     "| Rule | Formula |",

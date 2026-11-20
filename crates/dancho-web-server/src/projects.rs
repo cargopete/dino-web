@@ -22,6 +22,7 @@ use crate::api::ApiError;
 use crate::auth::CurrentUser;
 use crate::chat::Engine;
 use crate::db;
+use crate::lang::Lang;
 
 pub const SEARCH: &str = "search_project";
 pub const READ: &str = "read_project_file";
@@ -409,6 +410,8 @@ struct SummaryRow {
 #[derive(Deserialize)]
 struct NewProject {
     name: String,
+    #[serde(default)]
+    lang: Option<Lang>,
 }
 
 async fn create(
@@ -418,10 +421,11 @@ async fn create(
 ) -> ApiResult<(StatusCode, Json<Project>)> {
     let name = clean_name(&body.name)?;
     let id = db::new_id();
-    sqlx::query("INSERT INTO projects (id, user_id, name) VALUES (?, ?, ?)")
+    sqlx::query("INSERT INTO projects (id, user_id, name, lang) VALUES (?, ?, ?, ?)")
         .bind(&id)
         .bind(&user)
         .bind(&name)
+        .bind(body.lang.map_or("", Lang::code))
         .execute(&engine.pool)
         .await
         .map_err(anyhow::Error::from)?;
@@ -1012,6 +1016,8 @@ struct NewFile {
     /// The folder it came from in a dropped folder, kept as its tag.
     #[serde(default)]
     tag: String,
+    #[serde(default)]
+    lang: Option<Lang>,
 }
 
 fn unavailable() -> ApiError {
@@ -1129,6 +1135,7 @@ async fn add_file(
     Json(body): Json<NewFile>,
 ) -> ApiResult<(StatusCode, Json<ProjectFile>)> {
     allowed(&engine, &user, &id, Role::Editor).await?;
+    added_in(&engine.pool, &id, body.lang).await?;
     let (name, sha256) = readable_upload(&engine, &user, &body.file).await?;
     let queued = immediate(&engine, async |conn| {
         // The same upload added twice is one file.
@@ -1211,6 +1218,8 @@ pub(crate) fn clean_tag(path: &str) -> String {
 #[derive(Deserialize)]
 struct Zipped {
     file: String,
+    #[serde(default)]
+    lang: Option<Lang>,
 }
 
 #[derive(Serialize)]
@@ -1234,6 +1243,7 @@ async fn unzip(
     Json(body): Json<Zipped>,
 ) -> ApiResult<Json<Unzipped>> {
     allowed(&engine, &user, &id, Role::Editor).await?;
+    added_in(&engine.pool, &id, body.lang).await?;
     let (Some(files), Some(_)) = (&engine.files, &engine.extractor) else {
         return Err(unavailable());
     };
@@ -1741,6 +1751,8 @@ struct Note {
     #[serde(default)]
     title: String,
     text: String,
+    #[serde(default)]
+    lang: Option<Lang>,
 }
 
 /// The note's text stored as a Markdown file of the person's, read like any other.
@@ -1795,9 +1807,23 @@ async fn add_note(
             file,
             duplicate: true,
             tag: String::new(),
+            lang: note.lang,
         }),
     )
     .await
+}
+
+/// Notes the interface language files are being added in, for their summaries.
+async fn added_in(pool: &SqlitePool, project: &str, lang: Option<Lang>) -> anyhow::Result<()> {
+    if let Some(lang) = lang {
+        sqlx::query("UPDATE projects SET lang = ? WHERE id = ? AND lang != ?")
+            .bind(lang.code())
+            .bind(project)
+            .bind(lang.code())
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// A note changed in place: its new text replaces the old as the file's next version.
@@ -1829,6 +1855,7 @@ async fn edit_note(
             "only pasted text and Markdown files can be edited",
         ));
     }
+    added_in(&engine.pool, &id, note.lang).await?;
     let mut note = note;
     // Text sent alone keeps the note's name rather than taking its first words.
     if note.title.trim().is_empty() {
@@ -1843,6 +1870,7 @@ async fn edit_note(
             file: new,
             duplicate: true,
             tag: String::new(),
+            lang: None,
         }),
     )
     .await

@@ -16,6 +16,10 @@ export class ApiError extends Error {
   }
 }
 
+// The I18nProvider keeps the page's lang attribute on the chosen language; the server writes
+// file summaries in the one a project's files were added in.
+const uiLang = () => (typeof document === "undefined" ? undefined : document.documentElement.lang || undefined);
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}/api${path}`, {
     ...init,
@@ -127,7 +131,7 @@ export const api = {
   },
   projects: {
     list: () => call<ProjectSummary[]>("/projects"),
-    create: (name: string) => call<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) }),
+    create: (name: string) => call<Project>("/projects", { method: "POST", body: JSON.stringify({ name, lang: uiLang() }) }),
     get: (id: string) => call<Project>(`/projects/${id}`),
     update: (
       id: string,
@@ -139,9 +143,9 @@ export const api = {
     search: (id: string, q: string, signal: AbortSignal) =>
       call<ProjectFound>(`/projects/${id}/search?q=${encodeURIComponent(q)}`, { signal }),
     addFile: (id: string, file: string, tag = "") =>
-      call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file, tag: tag || undefined }) }),
+      call<ProjectFile>(`/projects/${id}/files`, { method: "POST", body: JSON.stringify({ file, tag: tag || undefined, lang: uiLang() }) }),
     unzip: (id: string, file: string) =>
-      call<{ added: ProjectFile[]; skipped: { name: string; code: string }[] }>(`/projects/${id}/unzip`, { method: "POST", body: JSON.stringify({ file }) }),
+      call<{ added: ProjectFile[]; skipped: { name: string; code: string }[] }>(`/projects/${id}/unzip`, { method: "POST", body: JSON.stringify({ file, lang: uiLang() }) }),
     replaceFile: (id: string, file: string, upload: string) =>
       call<ProjectFile>(`/projects/${id}/files/${file}`, { method: "PUT", body: JSON.stringify({ file: upload }) }),
     changeFile: (id: string, file: string, patch: { name?: string; description?: string; enabled?: boolean; pinned?: boolean }) =>
@@ -151,9 +155,9 @@ export const api = {
     fileText: (id: string, file: string, part: number) =>
       call<FilePreview>(`/projects/${id}/files/${file}/preview?part=${part}`),
     addNote: (id: string, title: string, text: string) =>
-      call<ProjectFile>(`/projects/${id}/notes`, { method: "POST", body: JSON.stringify({ title, text }) }),
+      call<ProjectFile>(`/projects/${id}/notes`, { method: "POST", body: JSON.stringify({ title, text, lang: uiLang() }) }),
     editNote: (id: string, file: string, title: string, text: string) =>
-      call<ProjectFile>(`/projects/${id}/notes/${file}`, { method: "PUT", body: JSON.stringify({ title, text }) }),
+      call<ProjectFile>(`/projects/${id}/notes/${file}`, { method: "PUT", body: JSON.stringify({ title, text, lang: uiLang() }) }),
     addSource: (id: string, url: string) =>
       call<ProjectFile>(`/projects/${id}/sources`, { method: "POST", body: JSON.stringify({ url }) }),
     addDriveFile: (id: string, drive: string) =>

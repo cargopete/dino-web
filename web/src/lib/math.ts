@@ -5,11 +5,10 @@
 const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/g;
 
 export function normaliseMath(markdown: string, streaming = false): string {
-  const out = tables(markdown)
+  const pieces = tables(markdown)
     .split(CODE)
-    .map((piece, i) => (i % 2 ? piece : prose(piece)))
-    .join("");
-  return streaming ? withoutOpenDisplay(out) : out;
+    .map((piece, i) => (i % 2 ? piece : prose(piece)));
+  return streaming ? withoutOpenMath(pieces) : pieces.join("");
 }
 
 function prose(text: string): string {
@@ -76,9 +75,28 @@ function display(tex: string, indent = ""): string {
   return `\n\n${indent}$$\n${body}\n${indent}$$\n\n`;
 }
 
-// While a reply streams, a display block not yet closed would swallow the text after it.
-function withoutOpenDisplay(markdown: string): string {
-  const fences = [...markdown.matchAll(/^[ \t]*\$\$[ \t]*$/gm)];
-  if (fences.length % 2 === 0) return markdown;
-  return markdown.slice(0, fences.at(-1)!.index).trimEnd();
+// While a reply streams, maths not yet closed would show as raw TeX or swallow the text after
+// it, so the reply stops short of it. Once prose() has run, every closed formula is a $$ pair
+// and any \[ or \( left over is unclosed.
+function withoutOpenMath(pieces: string[]): string {
+  let offset = 0;
+  let dollars = 0;
+  let lastDollar = -1;
+  let open = -1;
+  for (const [i, piece] of pieces.entries()) {
+    if (i % 2 === 0) {
+      for (const m of piece.matchAll(/(?<!\\)\$\$|\\[[(]/g)) {
+        if (m[0] !== "$$") {
+          if (open < 0) open = offset + m.index;
+        } else {
+          dollars++;
+          lastDollar = offset + m.index;
+        }
+      }
+    }
+    offset += piece.length;
+  }
+  const out = pieces.join("");
+  const cuts = [open, dollars % 2 ? lastDollar : -1].filter((at) => at >= 0);
+  return cuts.length ? out.slice(0, Math.min(...cuts)).trimEnd() : out;
 }

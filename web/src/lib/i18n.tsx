@@ -1,17 +1,9 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { amount, pickLang, type Lang } from "./lang";
 
-export type Lang = "en" | "bg";
-
-function amount(n: number): string {
-  if (n >= 1_000_000) {
-    const millions = n / 1_000_000;
-    const text = millions >= 10 || Number.isInteger(millions) ? String(Math.round(millions)) : millions.toFixed(1);
-    return `${text}M`;
-  }
-  return n.toLocaleString("en");
-}
+export type { Lang };
 
 function dollars(usd: number): string {
   if (usd < 0.001) return "<$0.001";
@@ -240,14 +232,14 @@ const en = {
   researchTurnOff: "Answer without research",
   researchAgainLead: "This ran out of time to check everything.",
   researchAgain: "Do it as research",
-  researchHint: "A long, cited report from the project's files and the web. dancho first drafts a plan you can change; the research then takes several minutes, costs at most $3, and keeps going if you close the app.",
+  researchHint: "A long, cited report from the project's files and the web. dancho first drafts a plan you can change, or just answers a quick question; the research then takes several minutes, costs at most $3, less for a short plan, and keeps going if you close the app.",
   researchPlan: "Research plan",
   researchPlanHint: "Change, remove or add questions, then start the research.",
   researchPlanDone: "The research was started with this plan.",
   researchQuestion: (n: number) => `Question ${n}`,
   researchRemove: "Remove this question",
   researchAdd: "Add a question",
-  researchCap: "up to $3",
+  researchCap: (usd: number) => `up to ${dollars(usd)}`,
   researchStart: "Start the research",
   researchStartAsk: (plan: string[]) => `Start the research with this plan:\n${plan.map((q, i) => `${i + 1}. ${q}`).join("\n")}`,
   researchCost: (usd: number, cap: number, billed: boolean) =>
@@ -479,7 +471,7 @@ const en = {
   fileSearched: "searched",
   fileNotAdded: "Not added",
   projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
-    `${files} of ${maxFiles} files, ${amount(chars)} of ${amount(maxChars)} characters`,
+    `${files} of ${maxFiles} files, ${amount(chars)} of ${amount(maxChars)} characters.`,
   projectWhileReading: "Chats can start while a file is still being read.",
   dropFiles: "Drop files, folders or a .zip to add them",
   startSubject: "Drop this subject's material here: a whole folder, files or a .zip. Every file is read, so you can ask about any of it, and a new project takes the folder's name.",
@@ -829,14 +821,14 @@ const bg: Strings = {
   researchTurnOff: "Отговори без проучване",
   researchAgainLead: "Не стигна времето да проверя всичко.",
   researchAgain: "Направи го като проучване",
-  researchHint: "Дълъг доклад с източници от файловете на проекта и от мрежата. Първо dancho прави план, който можеш да промениш; после проучването отнема няколко минути, струва най-много $3 и продължава, дори да затвориш приложението.",
+  researchHint: "Дълъг доклад с източници от файловете на проекта и от мрежата. Първо dancho прави план, който можеш да промениш, или направо отговаря на бърз въпрос; после проучването отнема няколко минути, струва най-много $3, по-малко за кратък план, и продължава, дори да затвориш приложението.",
   researchPlan: "План на проучването",
   researchPlanHint: "Промени, махни или добави въпроси и започни проучването.",
   researchPlanDone: "Проучването започна с този план.",
   researchQuestion: (n: number) => `Въпрос ${n}`,
   researchRemove: "Махни този въпрос",
   researchAdd: "Добави въпрос",
-  researchCap: "до $3",
+  researchCap: (usd: number) => `до ${dollars(usd)}`,
   researchStart: "Започни проучването",
   researchStartAsk: (plan: string[]) => `Започни проучването с този план:\n${plan.map((q, i) => `${i + 1}. ${q}`).join("\n")}`,
   researchCost: (usd: number, cap: number, billed: boolean) =>
@@ -1062,13 +1054,13 @@ const bg: Strings = {
   projectWhole: "Достатъчно кратки, за да се четат изцяло във всеки чат.",
   projectSearch: "Твърде дълги, за да се четат изцяло, затова dancho търси в тях при всеки въпрос.",
   projectMixed: (inFiles: number, inChars: number, searched: number, searchedChars: number) =>
-    `Четат се изцяло във всеки чат: ${inFiles === 1 ? "1 файл" : `${inFiles} файла`} (${amount(inChars)} знака). Търси се в тях при всеки въпрос: ${searched === 1 ? "1 файл" : `${searched} файла`} (${amount(searchedChars)}).`,
+    `Четат се изцяло във всеки чат: ${inFiles === 1 ? "1 файл" : `${inFiles} файла`} (${amount(inChars, "bg")} знака). Търси се в тях при всеки въпрос: ${searched === 1 ? "1 файл" : `${searched} файла`} (${amount(searchedChars, "bg")}).`,
   fileInContext: "чете се изцяло",
   filePinned: "закачен",
   fileSearched: "търси се в него",
   fileNotAdded: "Не е добавен",
   projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
-    `${files} от ${maxFiles} файла, ${amount(chars)} от ${amount(maxChars)} знака`,
+    `${files} от ${maxFiles} файла, ${amount(chars, "bg")} от ${amount(maxChars, "bg")} знака.`,
   projectWhileReading: "Чатовете могат да започнат, докато файлът още се чете.",
   dropFiles: "Пусни файлове, папки или .zip, за да ги добавиш",
   startSubject: "Пусни тук материалите по предмета: цяла папка, файлове или .zip. Всеки файл се прочита, за да питаш за всичко в него, а новият проект взима името на папката.",
@@ -1204,11 +1196,15 @@ type I18n = { lang: Lang; setLang: (lang: Lang) => void; t: Strings; chatTitle: 
 const I18nContext = createContext<I18n | null>(null);
 
 function initialLang(): Lang {
+  let stored: string | null = null;
   try {
-    const stored = localStorage.getItem(KEY);
-    if (stored === "en" || stored === "bg") return stored;
+    stored = localStorage.getItem(KEY);
   } catch {}
-  return navigator.language.toLowerCase().startsWith("bg") ? "bg" : "en";
+  let zone = "";
+  try {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {}
+  return pickLang(stored, navigator.languages?.length ? navigator.languages : [navigator.language], zone);
 }
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {

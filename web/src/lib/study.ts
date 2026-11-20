@@ -198,6 +198,22 @@ export function studyAsMarkdown(markdown: string, labels: Labels): string {
   });
 }
 
+// A research plan's cap for this many questions, of the cap for a full plan;
+// the browser's copy of the server's `plan_cap` (#331).
+export function planCap(full: number, questions: number): number {
+  return (full * Math.min(Math.max(questions, 2), 8)) / 8;
+}
+
+// The cap of a full plan, as the server set it; plans drafted before #331 have none.
+export function planFullCap(source: string): number | null {
+  try {
+    const cap = (JSON.parse(source) as { cap?: unknown }).cap;
+    return typeof cap === "number" && cap > 0 ? cap : null;
+  } catch {
+    return null;
+  }
+}
+
 // A drafted research plan's sub-questions; none when the block is broken.
 export function parsePlan(source: string): string[] {
   try {

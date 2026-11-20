@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { citation, countSoFar, latexSafe, parseDeck, parsePlan, parseQuiz, quizTopics, studyAsMarkdown } from "./study.ts";
+import { citation, countSoFar, latexSafe, parseDeck, parsePlan, parseQuiz, planCap, planFullCap, quizTopics, studyAsMarkdown } from "./study.ts";
 
 const labels = { answers: "Answers", page: (p: string) => `p. ${p}`, front: "Front", back: "Back" };
 
@@ -106,4 +106,13 @@ test("a quiz's topics are weak when any question on them is missed, known when a
 test("a research plan keeps its questions and survives a broken block", () => {
   assert.deepEqual(parsePlan('{"questions":["One?"," ","Two?",3]}'), ["One?", "Two?"]);
   assert.deepEqual(parsePlan("{not json"), []);
+});
+
+test("a shorter research plan gets its share of the cap", () => {
+  assert.equal(planFullCap('{"cap":3.0,"questions":["One?"]}'), 3);
+  assert.equal(planFullCap('{"questions":["One?"]}'), null);
+  assert.equal(planCap(3, 1), 0.75);
+  assert.equal(planCap(3, 2), 0.75);
+  assert.equal(planCap(3, 4), 1.5);
+  assert.equal(planCap(3, 10), 3);
 });
