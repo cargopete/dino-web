@@ -21,6 +21,8 @@ export type Message = {
   truncated?: boolean;
   // What the reply cost at list price; a research reply also has the cap it ran under.
   cost?: ReplyCost;
+  // The reply ran out of time to look things up; sent with the reply only.
+  offer_research?: boolean;
 };
 
 export type ReplyCost = { usd: number; cap?: number; billed: boolean };

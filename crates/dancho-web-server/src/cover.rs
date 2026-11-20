@@ -488,6 +488,33 @@ fn heading_number(title: &str) -> (bool, Option<String>) {
     )
 }
 
+/// How many of the task's longer words the headings it picks name: with two
+/// books holding a §5.3, only the subject tells which one is meant (#323).
+pub fn subject_score(sections: &[Section], task: &str, named: Option<&str>) -> usize {
+    let wanted = match named {
+        Some(named) => wanted(named, true),
+        None => wanted(task, false),
+    };
+    let picked = select(sections, &wanted);
+    if picked.is_empty() {
+        return 0;
+    }
+    let titles: String = picked
+        .iter()
+        .map(|&i| sections[i].title.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut seen: Vec<String> = Vec::new();
+    for word in task.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        // A stem, so "series" finds "Series" and "редове" finds "редовете".
+        let stem: String = word.chars().take(6).collect();
+        if word.chars().count() >= 4 && !seen.contains(&stem) && titles.contains(&stem) {
+            seen.push(stem);
+        }
+    }
+    seen.len()
+}
+
 /// The sections the question names, each with its subsections, in order.
 /// Empty when it names none, or none the outline has.
 pub fn select(sections: &[Section], wanted: &[Wanted]) -> Vec<usize> {
@@ -769,7 +796,22 @@ pub fn report(name: &str, sections: &[Section], read: &Read) -> String {
         } else {
             note.text.clone()
         };
-        let _ = write!(out, "\n\n{hashes} {title} ({})\n{note}", pages_of(section));
+        let cite = if read.cite {
+            format!(" [source {SOURCE_MARK}{k}{SOURCE_MARK}]")
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            out,
+            "\n\n{hashes} {title} ({}){cite}\n{note}",
+            pages_of(section)
+        );
+    }
+    if read.cite {
+        out.push_str(
+            "\n\n[Each heading is a source: cite what you take from it with its number, as [3]. \
+             The person never sees these notes, so the answer does not mention them or this coverage.]",
+        );
     }
     if read.every && outlined {
         out.push_str(
@@ -788,9 +830,28 @@ pub fn report(name: &str, sections: &[Section], read: &Read) -> String {
     out
 }
 
+/// Stands for a heading's source number in a report until the reply knows
+/// how many sources came before it.
+const SOURCE_MARK: char = '\u{1}';
+
+/// Puts the source numbers into a report made with [`Read::cite`]: the k-th
+/// heading becomes source `first + k`.
+pub fn number_sources(report: &str, first: usize) -> String {
+    let mut out = String::with_capacity(report.len());
+    let mut parts = report.split(SOURCE_MARK);
+    out.push_str(parts.next().unwrap_or_default());
+    while let (Some(k), Some(rest)) = (parts.next(), parts.next()) {
+        let n = k.parse::<usize>().map_or(0, |k| first + k);
+        let _ = write!(out, "{n}{rest}");
+    }
+    out
+}
+
 /// What a cover read: the sections in scope, by index, and a note on each.
 #[derive(Debug, Clone, Default)]
 pub struct Read {
+    /// Each heading is given a source number to cite it by.
+    pub cite: bool,
     pub chosen: Vec<usize>,
     /// One per section of the file; only those chosen are read.
     pub notes: Vec<Note>,
@@ -1111,6 +1172,78 @@ mod tests {
     }
 
     #[test]
+    fn the_subject_tells_two_books_with_the_same_sections_apart() {
+        let book = |a: &str, b: &str| {
+            vec![
+                Section {
+                    title: "5 Chapter".into(),
+                    level: 1,
+                    ..Section::default()
+                },
+                Section {
+                    title: format!("5.3 {a}"),
+                    level: 2,
+                    ..Section::default()
+                },
+                Section {
+                    title: format!("5.4 {b}"),
+                    level: 2,
+                    ..Section::default()
+                },
+            ]
+        };
+        let integrals = book(
+            "The Fundamental Theorem of Calculus",
+            "Integration Formulas",
+        );
+        let series = book("The Divergence and Integral Tests", "Comparison Tests");
+        let task = "Study guide for the sequences and series chapter: convergence tests, 5.3-5.4";
+        assert!(
+            subject_score(&series, task, Some("5.3-5.4"))
+                > subject_score(&integrals, task, Some("5.3-5.4"))
+        );
+    }
+
+    #[test]
+    fn a_cited_report_numbers_its_headings_after_the_sources_before() {
+        let sections = vec![
+            Section {
+                title: "1 One".into(),
+                level: 1,
+                first_page: Some(3),
+                last_page: Some(4),
+                ..Section::default()
+            },
+            Section {
+                title: "2 Two".into(),
+                level: 1,
+                first_page: Some(5),
+                last_page: Some(9),
+                ..Section::default()
+            },
+        ];
+        let read = Read {
+            cite: true,
+            chosen: vec![0, 1],
+            notes: vec![
+                Note {
+                    text: "a".into(),
+                    failed: false,
+                },
+                Note {
+                    text: "b".into(),
+                    failed: false,
+                },
+            ],
+            ..Read::default()
+        };
+        let numbered = number_sources(&report("b.pdf", &sections, &read), 3);
+        assert!(numbered.contains("[source 3]\na"), "{numbered}");
+        assert!(numbered.contains("[source 4]\nb"), "{numbered}");
+        assert!(!numbered.contains(SOURCE_MARK));
+    }
+
+    #[test]
     fn the_report_names_every_section_and_a_failure() {
         let sections = sections(&book());
         let notes = vec![
@@ -1330,6 +1463,7 @@ Answers to the exercises.
             })
             .collect();
         let read = Read {
+            cite: false,
             chosen,
             notes,
             scope: Some("section 4.1".into()),

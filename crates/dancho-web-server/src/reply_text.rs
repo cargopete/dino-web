@@ -47,8 +47,8 @@ pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
             (_, Some(next)) => (&inner[..next], &inner[next..]),
             (_, None) => (inner, ""),
         };
-        for suggestion in inner
-            .split(['|', '\n'])
+        for suggestion in suggestion_parts(inner)
+            .into_iter()
             .map(|s| s.trim().trim_start_matches(['-', '*']).trim())
             .filter(|s| !s.is_empty() && s.chars().count() <= MAX_SUGGESTION_CHARS)
         {
@@ -61,6 +61,48 @@ pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
     kept.push_str(rest);
     suggestions.truncate(MAX_SUGGESTIONS);
     (kept.trim_end().to_owned(), suggestions)
+}
+
+/// A block's suggestions, split on newlines and on each `|` that is not part
+/// of maths: `$…$`, or an absolute value such as `ln|x|` written tight.
+fn suggestion_parts(block: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut maths = false;
+    let mut skip_to = 0;
+    for (i, c) in block.char_indices() {
+        if i < skip_to {
+            continue;
+        }
+        match c {
+            '$' => maths = !maths,
+            '\n' => {
+                parts.push(&block[start..i]);
+                start = i + 1;
+                maths = false;
+            }
+            '|' if !maths => {
+                let after = &block[i + 1..];
+                let tight_close = after.find(['|', '\n']).filter(|&end| {
+                    end > 0
+                        && end <= 30
+                        && after[end..].starts_with('|')
+                        && !after[end + 1..].starts_with(char::is_alphanumeric)
+                        && !after.starts_with(char::is_whitespace)
+                        && !after[..end].ends_with(char::is_whitespace)
+                });
+                if let Some(end) = tight_close {
+                    skip_to = i + 1 + end + 1;
+                } else {
+                    parts.push(&block[start..i]);
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    parts.push(&block[start..]);
+    parts
 }
 
 /// Turns a bare `[3]` into `[3](url of source 3)`. Some models cite by number
@@ -167,8 +209,74 @@ pub(crate) fn cited(line: &str, sources: &[Source]) -> Vec<(usize, usize, usize)
     found
 }
 
-/// Drops a numbered citation whose URL the same line already links by name,
-/// as in `[See the sofa](u) [3](u)`, which shows one page twice.
+/// Takes the links off citations of pages that failed to load in this reply:
+/// the claim was never checked against them. A page read in the same reply
+/// under the same title, such as the same law on another site, takes the
+/// citation instead. Gives the text and the URLs whose links came off.
+pub fn uncite_failed(text: &str, sources: &[Source], failed: &[String]) -> (String, Vec<String>) {
+    let dropped: Vec<&Source> = sources
+        .iter()
+        .filter(|s| !s.read && failed.contains(&s.url) && text.contains(&format!("]({})", s.url)))
+        .collect();
+    if dropped.is_empty() {
+        return (text.to_owned(), Vec::new());
+    }
+    let mut out = text.to_owned();
+    for source in &dropped {
+        let target = format!("]({})", source.url);
+        let instead = sources
+            .iter()
+            .position(|s| s.read && same_title(&s.title, &source.title));
+        let mut rebuilt = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(at) = rest.find(&target) {
+            let Some(open) = rest[..at].rfind('[') else {
+                break;
+            };
+            let label = &rest[open + 1..at];
+            let numbered = !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit());
+            let before = &rest[..open];
+            match instead {
+                Some(k) if numbered => {
+                    let _ = write!(rebuilt, "{before}[{}]({})", k + 1, sources[k].url);
+                }
+                Some(k) => {
+                    let _ = write!(rebuilt, "{before}[{label}]({})", sources[k].url);
+                }
+                None if numbered => rebuilt.push_str(before.trim_end_matches(' ')),
+                None => {
+                    rebuilt.push_str(before);
+                    rebuilt.push_str(label);
+                }
+            }
+            rest = &rest[at + target.len()..];
+        }
+        rebuilt.push_str(rest);
+        out = rebuilt;
+    }
+    (out, dropped.iter().map(|s| s.url.clone()).collect())
+}
+
+/// Two page titles name one document: the same words, or one holding all of
+/// the other's when that has three or more.
+fn same_title(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    !short.is_empty()
+        && (short == long || (short.len() >= 3 && short.iter().all(|w| long.contains(w))))
+}
+
 /// The pages `text` links to that the model knew only from a search result's
 /// line: it cited them without having read them.
 pub fn cited_unread<'a>(text: &str, sources: &'a [Source]) -> Vec<&'a str> {
@@ -179,6 +287,9 @@ pub fn cited_unread<'a>(text: &str, sources: &'a [Source]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Drops a numbered citation whose URL the same line already links by name,
+/// as in `[See the sofa](u) [3](u)`, which shows one page twice, and one that
+/// repeats the citation just before it, as in `[1](u) [1](u)`.
 fn without_repeated_citations(line: &str) -> String {
     // Each link as (start, end past its `)`, label, target).
     let mut links: Vec<(usize, usize, &str, &str)> = Vec::new();
@@ -206,11 +317,16 @@ fn without_repeated_citations(line: &str) -> String {
         .collect();
     let mut out = String::with_capacity(line.len());
     let mut copied = 0;
+    let mut previous: Option<(usize, &str, &str)> = None;
     for &(start, end, label, target) in &links {
-        if numbered(label) && named.contains(&target) && start >= copied {
+        let repeats = previous.is_some_and(|(prev_end, prev_label, prev_target)| {
+            prev_label == label && prev_target == target && line[prev_end..start].trim().is_empty()
+        });
+        if numbered(label) && (named.contains(&target) || repeats) && start >= copied {
             out.push_str(line[copied..start].trim_end_matches(' '));
             copied = end;
         }
+        previous = Some((end, label, target));
     }
     out.push_str(&line[copied..]);
     out
@@ -271,17 +387,59 @@ fn numbered_source(n: usize, sources: &[Source]) -> Option<(usize, &Source)> {
         .map(|source| (n, source))
 }
 
+/// Russian words Kimi slips into Bulgarian that are not Bulgarian words too.
+const RUSSIAN: &[&str] = &[
+    "есть",
+    "тоже",
+    "очень",
+    "сейчас",
+    "здесь",
+    "если",
+    "потому",
+    "только",
+    "сегодня",
+    "спасибо",
+    "хорошо",
+    "конечно",
+    "всегда",
+    "нибудь",
+    "чтобы",
+];
+
 /// Words a reply should not contain: any that mixes Latin and Cyrillic letters,
-/// like "Изbral", and in a Bulgarian reply any in a CJK script. An English reply
-/// may quote Japanese or Chinese on purpose.
+/// like "Изbral", and in a Bulgarian reply any in a CJK script or in Russian:
+/// with ы, э or ё, which Bulgarian lacks, or on the [`RUSSIAN`] list. An English
+/// reply may quote Japanese or Chinese on purpose.
 pub fn foreign_words(text: &str, lang: Lang) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for word in text.split(|c: char| !c.is_alphanumeric()) {
         let cjk = word.chars().any(is_cjk);
         let cyrillic = word.chars().any(is_cyrillic);
         let latin = word.chars().any(|c| c.is_ascii_alphabetic());
-        let cjk = cjk && lang == Lang::Bg;
-        if (cjk || (cyrillic && latin)) && !found.iter().any(|f| f == word) {
+        let bg = lang == Lang::Bg;
+        let russian = bg
+            && cyrillic
+            && (word
+                .chars()
+                .any(|c| matches!(c, 'ы' | 'э' | 'ё' | 'Ы' | 'Э' | 'Ё'))
+                || RUSSIAN.contains(&word.to_lowercase().as_str()));
+        if ((cjk && bg) || (cyrillic && latin) || russian) && !found.iter().any(|f| f == word) {
+            found.push(word.to_owned());
+        }
+    }
+    found
+}
+
+/// Lower-case English words in a Bulgarian reply, which a call reads out in
+/// English. A capital marks a name or brand, which is said as it is written.
+pub fn spoken_latin(text: &str, lang: Lang) -> Vec<String> {
+    if lang != Lang::Bg {
+        return Vec::new();
+    }
+    let mut found: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let english = word.len() >= 4 && word.bytes().all(|b| b.is_ascii_lowercase());
+        if english && !found.iter().any(|f| f == word) {
             found.push(word.to_owned());
         }
     }
@@ -399,6 +557,31 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_failed_to_load_loses_its_citation() {
+        let mut lex = source("https://lex.bg/c");
+        lex.title = "КОНСТИТУЦИЯ НА РЕПУБЛИКА БЪЛГАРИЯ".into();
+        lex.read = true;
+        let mut parliament = source("https://parliament.bg/const");
+        parliament.title = "Конституция на Република България".into();
+        let other = source("https://apis.bg/x");
+        let sources = vec![lex, parliament, other];
+        let failed = vec![
+            "https://parliament.bg/const".to_owned(),
+            "https://apis.bg/x".to_owned(),
+        ];
+        let (text, dropped) = uncite_failed(
+            "Чл. 93 [2](https://parliament.bg/const). [Конституция](https://parliament.bg/const). Друго [3](https://apis.bg/x).",
+            &sources,
+            &failed,
+        );
+        assert_eq!(
+            text,
+            "Чл. 93 [1](https://lex.bg/c). [Конституция](https://lex.bg/c). Друго."
+        );
+        assert_eq!(dropped.len(), 2);
+    }
+
+    #[test]
     fn a_cited_page_that_was_only_a_search_result_is_named() {
         let read = Source {
             read: true,
@@ -484,6 +667,26 @@ mod tests {
     }
 
     #[test]
+    fn an_absolute_value_in_a_suggestion_is_not_split() {
+        let (_, s) = split_suggestions(
+            "A.\n<suggestions>Why is ln|x| needed? | What is $|a|b|$? | Next</suggestions>",
+        );
+        assert_eq!(s, vec!["Why is ln|x| needed?", "What is $|a|b|$?", "Next"]);
+        let (_, s) = split_suggestions("A.\n<suggestions>one|two|three</suggestions>");
+        assert_eq!(s, vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn a_citation_given_twice_in_a_row_is_kept_once() {
+        let sources = vec![source("https://a.example/")];
+        let text = link_citations(
+            "Fact [1](https://a.example/) [1](https://a.example/).\n",
+            &sources,
+        );
+        assert_eq!(text, "Fact [1](https://a.example/).\n");
+    }
+
+    #[test]
     fn one_block_per_suggestion_comes_off_whole() {
         let (text, s) = split_suggestions(
             "A.\n\n<suggestions>Аз съм майстор</suggestions>\n<suggestions>Продавам жилище</suggestions>\n<suggestions>Обясни с пример | Аз съм майстор</suggestions>",
@@ -523,6 +726,27 @@ mod tests {
             ),
             "Чл. 155 [1](https://a.example/), [2](https://b.example/), [1](https://a.example/), но [2](https://b.example/)."
         );
+    }
+
+    #[test]
+    fn english_words_in_a_bulgarian_call_are_found() {
+        assert_eq!(
+            spoken_latin(
+                "Дава се като infusion в болница, с Pitocin, 5 mg.",
+                Lang::Bg
+            ),
+            ["infusion"]
+        );
+        assert!(spoken_latin("Give it as an infusion.", Lang::En).is_empty());
+    }
+
+    #[test]
+    fn russian_words_in_bulgarian_are_found() {
+        assert_eq!(
+            foreign_words("Тоест, то есть това е это просто.", Lang::Bg),
+            ["есть", "это"]
+        );
+        assert!(foreign_words("It is то есть in Russian.", Lang::En).is_empty());
     }
 
     #[test]

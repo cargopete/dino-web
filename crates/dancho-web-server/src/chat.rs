@@ -115,14 +115,18 @@ const FIRST_EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(30)
 const SILENT_RETRIES: usize = 1;
 /// Starts the trace note that lists the cited pages the model never read.
 const CITED_UNREAD: &str = "cited from search results only";
+/// A page cited after it failed to load: its citation came off (#313).
+const UNCITED_FAILED: &str = "citation taken off a page that failed to load";
 /// Text this short before a file is made says what is about to be done.
 const PLAN_CHARS: usize = 300;
 pub const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
-     wholly in the wrong letters by mistake, such as \"Изbral\" for \"Избрал\", \"Данail\" for \
-     \"Данаил\", or \"锁定\" for \"запазиш\" in Bulgarian. Replace each such word with the word it \
-     was meant to be, in the language of its line, and change nothing else: \
+     wholly in the wrong letters or language by mistake, such as \"Изbral\" for \"Избрал\", \
+     \"Данail\" for \"Данаил\", \"锁定\" for \"запазиш\", or the Russian \"то есть\" for \"тоест\" \
+     in Bulgarian. Replace each such word with the word it was meant to be, in the language of its \
+     line and in the same grammatical form the sentence needs (person, number, tense, mood, case), \
+     so \"почиваj\" in a list of instructions is \"почивай\", not \"почиваш\". Change nothing else: \
      keep names, brands, URLs, numbers and Markdown exactly. Reply with the corrected lines only, \
      one per line, in the same order, with no commentary.";
 
@@ -273,6 +277,8 @@ struct Draft {
     headlines: usize,
     project_searches: usize,
     project_reads: usize,
+    /// The project parts read so far in this reply, by the name a read returns.
+    parts_read: Vec<String>,
     page_views: usize,
     /// The reply model takes pictures, so a page looked at is shown to it.
     sees_pages: bool,
@@ -652,6 +658,10 @@ struct Coverage {
     map_model: String,
     /// Headings the reply must have a part on, when every section was asked for.
     headings: Vec<String>,
+    /// The file's name and a link to each covered heading's first page, in the report's order.
+    cited: Option<(String, Vec<String>)>,
+    /// Those headings' first pages, as (title, PDF page, printed page), for the sources.
+    pages: Vec<(String, Option<i64>, Option<String>)>,
 }
 
 const COVER_PROMPT: &str = "You take notes on part of a long document for someone who will not \
@@ -1411,6 +1421,9 @@ impl Engine {
         } = tried;
         let spent = draft.spent();
         let model = model.as_str();
+        // Reports that ran out of search time were never told research existed (#310).
+        let offer_research =
+            draft.timed_out && draft.research.cap.is_none() && !ask.call && !self.ghost;
         let Draft {
             mut text,
             mut sources,
@@ -1435,7 +1448,7 @@ impl Engine {
             }
         }
         if ask.call {
-            call_notes(&mut text, &mut recorder);
+            call_notes(&mut text, lang, &mut recorder);
         }
         if let Some(project) = &project {
             text = self.cite_whole(project, &text, &mut sources, lang).await;
@@ -1496,6 +1509,7 @@ impl Engine {
             if let Ending::Failed(message) = &ending {
                 let _ = tx.send(failure(message.clone())).await;
             }
+            reply.offer_research = offer_research && matches!(ending, Ending::Finished);
             let _ = tx.send(Event::Done(reply)).await;
             // Minutes have passed and the app may well be closed.
             if research.cap.is_some() {
@@ -1540,6 +1554,7 @@ impl Engine {
             headlines: 0,
             project_searches: 0,
             project_reads: 0,
+            parts_read: Vec::new(),
             page_views: 0,
             sees_pages: false,
             returned: 0,
@@ -1922,6 +1937,7 @@ impl Engine {
             headlines: 0,
             project_searches: 0,
             project_reads: 0,
+            parts_read: Vec::new(),
             page_views: 0,
             sees_pages: false,
             returned: 0,
@@ -2154,6 +2170,23 @@ impl Engine {
             text
         };
         let text = reply_text::link_citations(&text, sources);
+        let failed: Vec<String> = recorder
+            .tools()
+            .iter()
+            .filter(|tool| tool.name == "web_fetch")
+            .filter_map(|tool| Some((tool.input["url"].as_str()?.to_owned(), tool.ok)))
+            .fold(Vec::new(), |mut failed: Vec<String>, (url, ok)| {
+                if ok {
+                    failed.retain(|f| *f != url);
+                } else if !failed.contains(&url) {
+                    failed.push(url);
+                }
+                failed
+            });
+        let (text, uncited) = reply_text::uncite_failed(&text, sources, &failed);
+        if !uncited.is_empty() {
+            recorder.note(format!("{UNCITED_FAILED}: {}", uncited.join(" ")));
+        }
         let unread = reply_text::cited_unread(&text, sources);
         if !unread.is_empty() {
             recorder.note(format!("{CITED_UNREAD}: {}", unread.join(" ")));
@@ -2180,8 +2213,10 @@ impl Engine {
             words.join(", "),
             lines.join("\n")
         );
+        // Not the reply's model: when Kimi is the one running slow, the repair timed out on it too.
+        let quick = self.map_model(model);
         let fixed =
-            match tokio::time::timeout(REPAIR_TIMEOUT, self.rewrite(model, ask, recorder)).await {
+            match tokio::time::timeout(REPAIR_TIMEOUT, self.rewrite(&quick, ask, recorder)).await {
                 Ok(Ok(fixed)) => fixed,
                 Ok(Err(error)) => {
                     recorder.note(format!("script repair failed: {error}"));
@@ -2791,12 +2826,43 @@ impl Engine {
                 Outcome::Coverage(result) => match result {
                     Ok(coverage) => {
                         let summary = coverage.summary.clone();
-                        let report = coverage.report.clone();
+                        // Without sources a study guide went out with no page to click (#317).
+                        let first = draft.sources.len() + 1;
+                        if let Some((file, links)) = &coverage.cited {
+                            for ((title, _, label), url) in coverage.pages.iter().zip(links) {
+                                draft.sources.push(Source {
+                                    title: if title.is_empty() {
+                                        lang.page(file, label.as_deref())
+                                    } else {
+                                        lang.section(file, title)
+                                    },
+                                    url: url.clone(),
+                                    read: true,
+                                    ..Source::default()
+                                });
+                            }
+                        }
+                        let report = crate::cover::number_sources(&coverage.report, first);
                         Self::account_coverage(draft, &coverage);
                         Outcome::Read(Ok((summary, report)))
                     }
                     Err(message) => Outcome::Read(Err(message)),
                 },
+                Outcome::Read(Ok((name, _)))
+                    if call.name == crate::projects::READ && draft.parts_read.contains(&name) =>
+                {
+                    // Neighbouring pages often fall in a part already read: a benchmark
+                    // reply read one three times, each a read spent and 12k characters more.
+                    draft.project_reads = draft.project_reads.saturating_sub(1);
+                    let again = format!(
+                        "[{name} was already read above in this reply and is unchanged; use it from there.]"
+                    );
+                    Outcome::Read(Ok((name, again)))
+                }
+                Outcome::Read(Ok((name, text))) if call.name == crate::projects::READ => {
+                    draft.parts_read.push(name.clone());
+                    Outcome::Read(Ok((name, text)))
+                }
                 other => other,
             };
             let (mut done, extra) = settle(call, outcome, &mut draft.sources, lang);
@@ -3595,6 +3661,10 @@ impl Engine {
         };
         let name = call.arguments["name"].as_str().unwrap_or_default();
         let task = call.arguments["task"].as_str().unwrap_or(asked);
+        let named = call.arguments["sections"].as_str();
+        let name = self
+            .file_on_subject(project, name, &format!("{task} {asked}"), named)
+            .await;
         let sections = call.arguments["sections"]
             .as_str()
             .map(str::trim)
@@ -3608,12 +3678,53 @@ impl Engine {
         };
         self.cover_named(
             project.to_owned(),
-            name.to_owned(),
+            name,
             CoverAsk { task, sections },
             tx,
             reply_model.to_owned(),
         )
         .await
+    }
+
+    /// The file to cover: the one named, unless another file's headings for the
+    /// same sections match the subject asked about better.
+    async fn file_on_subject(
+        &self,
+        project: &str,
+        name: &str,
+        task: &str,
+        sections: Option<&str>,
+    ) -> String {
+        let Ok(files) = crate::projects::ready_files(&self.pool, project).await else {
+            return name.to_owned();
+        };
+        if files.len() < 2 {
+            return name.to_owned();
+        }
+        // The model's spelling of the name may differ from the file's.
+        let Ok((name, _)) = crate::projects::file_text(&self.pool, project, name).await else {
+            return name.to_owned();
+        };
+        let mut best: Option<(usize, String)> = None;
+        let mut own = 0;
+        for file in &files {
+            let Ok((file_name, text)) =
+                crate::projects::file_text(&self.pool, project, &file.name).await
+            else {
+                continue;
+            };
+            let score =
+                crate::cover::subject_score(&crate::cover::outline_sections(&text), task, sections);
+            if file_name == name {
+                own = score;
+            } else if best.as_ref().is_none_or(|(top, _)| score > *top) {
+                best = Some((score, file_name));
+            }
+        }
+        match best {
+            Some((score, other)) if score > own => other,
+            _ => name,
+        }
     }
 
     async fn cover_named(
@@ -3626,7 +3737,27 @@ impl Engine {
     ) -> Result<Coverage, String> {
         let (name, text) = crate::projects::file_text(&self.pool, &project, &name).await?;
         // Boxed, or the notes loop would sit inline in every reply's future.
-        Box::pin(self.cover_text(name, text, ask, tx, reply_model)).await
+        let mut coverage = Box::pin(self.cover_text(name, text, ask, tx, reply_model)).await?;
+        let file = crate::projects::ready_files(&self.pool, &project)
+            .await
+            .ok()
+            .and_then(|files| files.into_iter().find(|f| f.name == coverage.name));
+        if let Some(file) = file {
+            let links = coverage
+                .pages
+                .iter()
+                .map(|(_, page, _)| {
+                    self.passage_link(
+                        &project,
+                        (&file.file_id, &file.media_type, file.origin_url.as_deref()),
+                        *page,
+                        0,
+                    )
+                })
+                .collect();
+            coverage.cited = Some((file.name, links));
+        }
+        Ok(coverage)
     }
 
     /// Notes on every heading in scope, a group of them per call, one call
@@ -3691,6 +3822,7 @@ impl Engine {
             .await;
         let every = headed && crate::cover::wants_every_section(&task, scoped);
         let read = crate::cover::Read {
+            cite: true,
             scope: scoped.then(|| label.clone()).flatten(),
             unmatched: label.filter(|_| !scoped),
             every,
@@ -3724,6 +3856,9 @@ impl Engine {
         } else {
             Vec::new()
         };
+        let pages = picked
+            .iter()
+            .map(|s| (s.title.clone(), s.first_page, s.first_label.clone()));
         Ok(Coverage {
             name,
             report,
@@ -3731,6 +3866,8 @@ impl Engine {
             usage,
             map_model,
             headings,
+            cited: None,
+            pages: pages.collect(),
         })
     }
 
@@ -3986,13 +4123,22 @@ impl Engine {
                     .join("; ")
             ));
         }
+        // A page the model saw as a picture holds figures its text layer lacks,
+        // so "nothing I read holds them" would be untrue.
+        let pictured = recorder.outputs().any(|output| output.contains(PAGE_SHOWN));
         if !unseen.is_empty() {
             recorder.note(format!(
-                "{} (in the answer): {}",
+                "{} (in the answer{}): {}",
                 crate::figures::UNCHECKED,
+                if pictured {
+                    ", a page seen as a picture"
+                } else {
+                    ""
+                },
                 unseen.join(", ")
             ));
         }
+        let unseen = if pictured { Vec::new() } else { unseen };
         if wrong.is_empty() && unseen.is_empty() {
             return;
         }
@@ -4813,15 +4959,25 @@ pub const HEDGED: &str = "call: hedged without looking it up";
 
 /// Takes the not-for-me mark off a call reply, and notes it and any hedge
 /// given without a search. A reply that says nothing is stored as an ellipsis.
-fn call_notes(text: &mut String, recorder: &mut Recorder) {
+fn call_notes(text: &mut String, lang: Lang, recorder: &mut Recorder) {
     if let Some(said) = reply_text::not_for_me(text) {
         let said = if said.is_empty() { "…" } else { said };
         *text = said.to_owned();
         recorder.note(NOT_ADDRESSED);
-    } else if !recorder.has_tools() && reply_text::hedges(text) {
+        return;
+    }
+    if !recorder.has_tools() && reply_text::hedges(text) {
         recorder.note(HEDGED);
     }
+    // Already spoken by the time the reply ends, so it can only be counted.
+    let english = reply_text::spoken_latin(text, lang);
+    if !english.is_empty() {
+        recorder.note(format!("{SPOKEN_LATIN}: {}", english.join(", ")));
+    }
 }
+
+/// How the trace notes a Bulgarian call reply that said English words aloud (#315).
+pub const SPOKEN_LATIN: &str = "call: said in English";
 
 /// Restores `state` with `messages` added at its end, each question followed
 /// by its answer, or by a stand-in where none was kept.
@@ -6124,7 +6280,8 @@ fn system_rules(
          checked. When a comparison includes {model}, say that it writes this reply, give the \
          evidence on each side and leave the choice to the person. Today's date is {today} (UTC).\n\n\
          Use web_search whenever the answer could depend on current or checkable information: \
-         news, prices, opening hours, schedules, people, products, laws, sports, or \
+         news, prices, opening hours, schedules, people, products, laws, sports, the \
+         specifics of a historical person or event (dates, family, places, sources), or \
          anything after your training. Search again with a better query if the first results \
          are weak. Use web_fetch to read a page when the snippets are not enough or the user \
          gives a link. Do not search for things you can answer reliably from general knowledge, but a named \
@@ -6730,8 +6887,13 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      person sees each step as it runs.";
 
 /// Chief asked on 2026-11-19 (#301) for a smart mate's register rather than a help desk's.
+/// Warmth alone agreed by default, oversold made files and cheered emptily (#311).
 const TONE_RULE: &str = "Talk like a smart friend would: casual and warm, in short plain \
-     sentences, never stiff, formal or official in phrasing.";
+     sentences, never stiff, formal or official in phrasing. Be honest and direct, like a friend \
+     who tells you the truth: no flattery, no forced cheer or exclamations, no overselling what you \
+     made or found, and no softening a bad answer into a good one. Say plainly when something is \
+     wrong, unlikely, a bad idea or only partly done, and what would make it work. Agree only when \
+     you have reason to, and say how sure you are when it matters. Kind, never harsh or preachy.";
 
 /// Prod replies on 14-15 Nov sent a castor oil dose and a due date to "ask your doctor" (#301).
 const HEALTH_RULE: &str = "Health questions get a real answer, the one a friend who is a doctor \
@@ -6775,7 +6937,9 @@ const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message
      name a source in words when it matters, like \"according to BNR\". Write numbers, dates, \
      times and units as they are said aloud. Leave out the suggestions line, and end when \
      the answer ends: no offer of more help, no \"just ask\" and no question back unless you \
-     need its answer, since they will simply say so. The transcript may \
+     need its answer, since they will simply say so. Speak their language only: \
+     in Bulgarian say every word in Bulgarian, such as \"вливане\" rather than \"infusion\", \
+     since an English word is read out in English; keep only names. The transcript may \
      have misheard a word; when it plainly did, answer what was meant, and when you cannot tell, \
      ask briefly. The transcript is whatever the microphone heard, and it is not always the \
      person talking to you: it can be someone else in the room, a television, or another phone \
