@@ -8,7 +8,7 @@ import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
 import { type DocumentWritten, useChats } from "@/lib/useChats";
 import { api } from "@/lib/api";
-import { type Dropped, dropped, picked } from "@/lib/dropped";
+import { dropped, picked } from "@/lib/dropped";
 import { notifyWhenDone } from "@/lib/push";
 import type { Turn } from "@/lib/thread";
 import type { ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
@@ -22,7 +22,7 @@ import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
 import { MENU_ITEM, Menu } from "./Menu";
 import { WhatsNew } from "./WhatsNew";
-import { ProjectDrop } from "./ProjectDrop";
+import { type DropOffer, offerFor, ProjectDrop } from "./ProjectDrop";
 import { ProjectView } from "./ProjectView";
 import { markdownOf } from "./SaveAsWord";
 import { Sidebar } from "./Sidebar";
@@ -39,7 +39,12 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const [doc, setDoc] = useState<{ chat: string; doc: ChatDocument } | null>(null);
   const [docRevision, setDocRevision] = useState(0);
   // Kept with the project it was made for, so it does not follow the person to another.
-  const [dropOffer, setDropOffer] = useState<{ project: string; items: Dropped[] } | null>(null);
+  const [dropOffer, setDropOffer] = useState<DropOffer | null>(null);
+  // An upload still running reports here even after a newer offer replaced it, so it is ignored.
+  const updateOffer = (next: DropOffer) => {
+    setDropOffer((now) => (now?.items === next.items ? next : now));
+    if (next.result?.added) setProjectRevision((r) => r + 1);
+  };
   // Counts files added to the project page from outside it, so it reads the project again.
   const [projectRevision, setProjectRevision] = useState(0);
   // dancho wrote into a document: it opens beside the chat, or the open one shows the change.
@@ -188,7 +193,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onDrop={(e) => {
           if (!dropTarget || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
-          void dropped(e.dataTransfer).then((items) => items.length && setDropOffer({ project: dropTarget, items }));
+          void dropped(e.dataTransfer).then((items) => items.length && setDropOffer(offerFor(dropTarget, items)));
         }}
       >
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
@@ -319,7 +324,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           />
         )}
         {offerTo && dropOffer?.project === offerTo && (
-          <ProjectDrop key={`drop-${offerTo}`} project={offerTo} items={dropOffer.items} onAdded={() => setProjectRevision((r) => r + 1)} onClose={() => setDropOffer(null)} />
+          <ProjectDrop key={`drop-${offerTo}`} offer={dropOffer} onUpdate={updateOffer} onClose={() => setDropOffer(null)} />
         )}
         <Composer
           key={c.mode}
@@ -330,7 +335,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           models={models}
           mode={c.mode}
           socratic={socratic === null ? undefined : { on: socratic, toggle: toggleSocratic }}
-          onProjectFiles={offerTo ? (files) => setDropOffer({ project: offerTo, items: picked(files) }) : undefined}
+          onProjectFiles={offerTo ? (files) => setDropOffer(offerFor(offerTo, picked(files))) : undefined}
           placeholder={inProject ? t.projectPlaceholder(projectName) : undefined}
           onCall={callOffered ? () => setCall(unlockAudio()) : undefined}
         />

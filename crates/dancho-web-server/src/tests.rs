@@ -11460,6 +11460,108 @@ async fn project_settings_pick_the_model_and_the_web_starts_on() {
 }
 
 #[tokio::test]
+async fn a_new_project_chat_is_told_the_latest_others_and_can_read_one() {
+    let factory = scripted(vec![
+        vec![saying(
+            "# Доклад за клетъчното дишане\n\nГликолиза, цикъл на Кребс.",
+        )],
+        vec![saying("Ето го като Word.")],
+        vec![saying("Още нещо.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = grounding_app(pool.clone(), factory.clone());
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Биология" })),
+    )
+    .await;
+    let project = json(&body)["id"].as_str().unwrap().to_owned();
+    let new_chat = || {
+        let app = app.clone();
+        let uri = format!("/api/chats?project={project}");
+        async move {
+            let (_, _, body) = call(&app, "POST", &uri, None, Some(json!({}))).await;
+            serde_json::from_str::<Value>(&body).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let ask = |chat: String, content: &'static str| {
+        let app = app.clone();
+        async move {
+            let (_, _, body) = call(
+                &app,
+                "POST",
+                &format!("/api/chats/{chat}/messages"),
+                None,
+                Some(json!({ "content": content })),
+            )
+            .await;
+            assert!(body.contains("event: done"), "{body}");
+        }
+    };
+
+    let first = new_chat().await;
+    ask(first.clone(), "Направи доклад за клетъчното дишане.").await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(!prompt.contains("latest other chats"), "{prompt}");
+
+    let second = new_chat().await;
+    ask(second.clone(), "Същия доклад като Word.").await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("This chat is new. The person's latest other chats in this project"),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&format!("](/#{first}), ")), "{prompt}");
+    assert!(
+        prompt.contains("read it with search_project_chats and its id as chat"),
+        "{prompt}"
+    );
+
+    // Once it has a reply of its own, the chat carries itself.
+    ask(second.clone(), "Благодаря.").await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(!prompt.contains("latest other chats"), "{prompt}");
+
+    let user: String = sqlx::query_scalar("SELECT user_id FROM chats WHERE id = ?")
+        .bind(&first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let read = crate::projects::chat_text(&pool, (&user, &project, &second), &first)
+        .await
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(
+        read.contains("You: # Доклад за клетъчното дишане\n\nГликолиза, цикъл на Кребс."),
+        "{read}"
+    );
+    assert!(read.contains("The person: Направи доклад"), "{read}");
+    // Only the person's other chats in the same project.
+    for (this, wanted) in [(&second, &second), (&first, &first)] {
+        assert!(
+            crate::projects::chat_text(&pool, (&user, &project, this), wanted)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(
+        crate::projects::chat_text(&pool, ("someone-else", &project, &second), &first)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn a_project_remembers_across_its_chats_and_finds_what_they_said() {
     let factory = scripted(vec![

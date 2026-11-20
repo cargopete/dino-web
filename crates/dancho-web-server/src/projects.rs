@@ -43,6 +43,9 @@ pub const MAX_MEMORY_CHARS: usize = 4_000;
 pub const PROJECT_ONLY: &str = "project_only";
 const MAX_CHAT_HITS: i64 = 6;
 const CHAT_HIT_CHARS: usize = 700;
+const MAX_RECENT_CHATS: i64 = 5;
+/// The end of one other chat read whole, enough for a long report.
+const CHAT_READ_CHARS: usize = 30_000;
 /// What one read of a file returns: enough to write from, short of the whole book.
 pub const PART_CHARS: usize = 12_000;
 /// What files may take of the system prompt when a model's window is unknown.
@@ -251,6 +254,8 @@ pub(crate) struct ProjectFile {
     /// A few sentences on a read file, once the small model has written them.
     summary: Option<String>,
     topics: Vec<String>,
+    /// Read, and its summary still to come, so the page keeps asking.
+    summarising: bool,
     /// For a ready file: it is given whole in every chat, not searched.
     #[serde(skip_serializing_if = "Option::is_none")]
     in_context: Option<bool>,
@@ -549,7 +554,7 @@ async fn load(engine: &Engine, user: &str, id: &str) -> anyhow::Result<Option<Pr
 
 const FILE_COLUMNS: &str = "pf.file_id, pf.name, f.media_type, length(pf.text) AS chars, pf.status, \
      pf.progress, pf.pages, pf.read_pages, pf.empty_pages, pf.ocr_pages, pf.error, pf.error_code, \
-     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at, pf.sync_error, pf.folder_id, pf.tag, pf.summary, pf.topics";
+     pf.description, pf.enabled, pf.pinned, pf.origin, pf.origin_url, pf.fetched_at, pf.sync_error, pf.folder_id, pf.tag, pf.summary, pf.topics, pf.summary_tries";
 
 /// How many characters of files `model` is given whole: a quarter of its
 /// window at about three characters a token, within the two limits above.
@@ -607,6 +612,7 @@ struct FileRow {
     tag: String,
     summary: Option<String>,
     topics: String,
+    summary_tries: i64,
 }
 
 fn shown(
@@ -616,6 +622,10 @@ fn shown(
     in_context: Option<bool>,
 ) -> ProjectFile {
     let ready = row.status == "ready";
+    let summarising = ready
+        && row.summary.is_none()
+        && row.summary_tries < crate::summary::MAX_TRIES
+        && engine.summaries.is_some();
     ProjectFile {
         url: format!("{}/api/files/{}", engine.files_base(), row.file_id),
         id: row.file_id,
@@ -646,6 +656,7 @@ fn shown(
         } else {
             Vec::new()
         },
+        summarising,
         in_context,
     }
 }
@@ -2397,6 +2408,16 @@ pub struct Context {
     pub viewable: bool,
     /// The files in brief, from their summaries.
     pub overview: String,
+    /// The person's latest other chats here, told to a new chat only.
+    pub recent: Vec<Recent>,
+}
+
+/// One of the project's other chats, and the files made in it.
+pub struct Recent {
+    pub id: String,
+    pub title: String,
+    pub day: String,
+    pub made: Vec<String>,
 }
 
 impl Context {
@@ -2503,6 +2524,7 @@ pub async fn context(
         project_only: memory_mode == PROJECT_ONLY || shared,
         viewable: false,
         overview,
+        recent: Vec::new(),
     }))
 }
 
@@ -2577,6 +2599,98 @@ pub async fn earlier_chats(
     }
     out.push_str("\n\n[Link a chat you use as [its title](/#id), as above.]");
     Ok(out)
+}
+
+/// The person's latest other chats in the project with anything said, newest first.
+pub async fn recent_chats(
+    pool: &SqlitePool,
+    (user, project, chat): (&str, &str, &str),
+) -> anyhow::Result<Vec<Recent>> {
+    let chats: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT c.id, c.title, c.updated_at FROM chats c \
+         WHERE c.user_id = ? AND c.project_id = ? AND c.id <> ? \
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.role = 'assistant') \
+         ORDER BY c.updated_at DESC LIMIT ?",
+    )
+    .bind(user)
+    .bind(project)
+    .bind(chat)
+    .bind(MAX_RECENT_CHATS)
+    .fetch_all(pool)
+    .await?;
+    let mut recent = Vec::with_capacity(chats.len());
+    for (id, title, at) in chats {
+        let made: Vec<(Option<String>, String)> = sqlx::query_as(
+            "SELECT f.prompt, f.media_type FROM message_images mi \
+             JOIN messages m ON m.id = mi.message_id JOIN files f ON f.id = mi.file_id \
+             JOIN made_documents d ON d.file_id = f.id \
+             WHERE m.chat_id = ? ORDER BY m.seq DESC, mi.position",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await?;
+        recent.push(Recent {
+            day: at.get(..10).unwrap_or(&at).to_owned(),
+            made: made
+                .into_iter()
+                .map(|(title, media_type)| {
+                    crate::docs::filename(title.as_deref().unwrap_or_default(), &media_type)
+                })
+                .collect(),
+            id,
+            title,
+        });
+    }
+    Ok(recent)
+}
+
+/// The title and end of one of the person's other chats in the project, as written.
+pub async fn chat_text(
+    pool: &SqlitePool,
+    (user, project, chat): (&str, &str, &str),
+    wanted: &str,
+) -> anyhow::Result<Option<(String, String)>> {
+    let title: Option<String> = sqlx::query_scalar(
+        "SELECT title FROM chats WHERE id = ? AND user_id = ? AND project_id = ? AND id <> ?",
+    )
+    .bind(wanted)
+    .bind(user)
+    .bind(project)
+    .bind(chat)
+    .fetch_optional(pool)
+    .await?;
+    let Some(title) = title else {
+        return Ok(None);
+    };
+    let said: Vec<(String, String)> =
+        sqlx::query_as("SELECT role, content FROM messages WHERE chat_id = ? ORDER BY seq DESC")
+            .bind(wanted)
+            .fetch_all(pool)
+            .await?;
+    let mut kept = Vec::new();
+    let mut room = CHAT_READ_CHARS;
+    for (role, content) in said {
+        let who = if role == "user" { "The person" } else { "You" };
+        let chars = content.chars().count();
+        if chars > room {
+            if kept.is_empty() {
+                kept.push(format!("{who}: …{}", tail(&content, room)));
+            }
+            break;
+        }
+        room -= chars;
+        kept.push(format!("{who}: {content}"));
+    }
+    kept.reverse();
+    let text = format!("[{title}](/#{wanted})\n\n{}", kept.join("\n\n"));
+    Ok(Some((title, text)))
+}
+
+fn tail(text: &str, chars: usize) -> &str {
+    let skip = text.chars().count().saturating_sub(chars);
+    text.char_indices()
+        .nth(skip)
+        .map_or("", |(at, _)| &text[at..])
 }
 
 /// About two pages of passages, enough to carry a follow-up on what was cited.

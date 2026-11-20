@@ -1981,7 +1981,7 @@ impl Engine {
             Some(_) => db::account_name(&self.accounts, &ask.user).await?,
             None => None,
         };
-        let project = match &ask.chat.project_id {
+        let mut project = match &ask.chat.project_id {
             Some(id) if !self.ghost => crate::projects::context(&self.pool, id, model).await?,
             _ => None,
         }
@@ -1989,6 +1989,20 @@ impl Engine {
             project.viewable = self.can_view_pages();
             project
         });
+        if let (Some(project), Some(id)) = (project.as_mut(), &ask.chat.project_id) {
+            // A new chat has nothing of what was just made in the project's other chats.
+            let answered: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant')",
+            )
+            .bind(&ask.chat.id)
+            .fetch_one(&self.pool)
+            .await?;
+            if !answered {
+                project.recent =
+                    crate::projects::recent_chats(&self.pool, (&ask.user, id, &ask.chat.id))
+                        .await?;
+            }
+        }
         let mut prompt = system_prompt(
             ask.lang,
             model,
@@ -4603,6 +4617,19 @@ impl Engine {
         let Some(project) = project.filter(|_| !self.ghost) else {
             return Err("this chat is not in a project".into());
         };
+        if let Some(wanted) = call.arguments["chat"]
+            .as_str()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            let wanted = wanted.trim_start_matches("/#");
+            return match crate::projects::chat_text(&self.pool, (user, project, chat), wanted).await
+            {
+                Ok(Some((title, text))) => Ok((text, title)),
+                Ok(None) => Err("no other chat in this project has that id".into()),
+                Err(e) => Err(format!("the chat could not be read: {e}")),
+            };
+        }
         let query = call.arguments["query"].as_str().unwrap_or_default().trim();
         if query.is_empty() {
             return Err("say what to look for".into());
@@ -6435,6 +6462,7 @@ fn project_rule(project: &crate::projects::Context) -> String {
         project.name
     );
     rule.push_str(&project_memory(project));
+    rule.push_str(&recent_rule(project));
     let (offline, fallback) = grounding(project);
     rule.push_str(offline);
     if !project.has_ready() {
@@ -6619,6 +6647,31 @@ const SOCRATIC_RULE: &str = "\n\nThis chat is in Socratic mode: the person is le
      harder question on the same idea. Quizzes and flashcards, when asked for, are made as \
      usual.";
 
+fn recent_rule(project: &crate::projects::Context) -> String {
+    use std::fmt::Write as _;
+
+    if project.recent.is_empty() {
+        return String::new();
+    }
+    let mut rule =
+        "\n\nThis chat is new. The person's latest other chats in this project, newest first:"
+            .to_owned();
+    for chat in &project.recent {
+        let _ = write!(rule, "\n- [{}](/#{}), {}", chat.title, chat.id, chat.day);
+        if !chat.made.is_empty() {
+            let _ = write!(rule, "; made: {}", chat.made.join(", "));
+        }
+    }
+    let _ = write!(
+        rule,
+        "\nWhen the person speaks of something as if you had it, such as \"the same report\", \
+         it is from one of these, most likely the newest that fits: read it with {} and its id \
+         as chat, rather than saying you see nothing.",
+        crate::projects::CHATS
+    );
+    rule
+}
+
 /// The project's note and how to keep it.
 fn project_memory(project: &crate::projects::Context) -> String {
     let memory = project.memory.trim();
@@ -6707,15 +6760,17 @@ fn project_memory_definitions() -> [ToolDefinition; 2] {
         },
         ToolDefinition {
             name: crate::projects::CHATS.into(),
-            description: "Search what was said in this project's other chats. Returns the \
-                          matching messages with each chat's title, date and link."
+            description: "Search what was said in this project's other chats, or read one. \
+                          With query, returns the matching messages with each chat's title, \
+                          date and link. With chat, returns the end of that chat as written, \
+                          such as a report to give again in another form."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "A few key words, as the chat would have used them." }
-                },
-                "required": ["query"]
+                    "query": { "type": "string", "description": "A few key words, as the chat would have used them." },
+                    "chat": { "type": "string", "description": "A chat's id, from its /#id link, to read it." }
+                }
             }),
         },
     ]
@@ -7300,6 +7355,7 @@ pub(crate) mod tests {
             project_only: false,
             viewable: false,
             overview: String::new(),
+            recent: Vec::new(),
         };
         assert!(project_rule(&empty).contains("no files yet"));
     }
