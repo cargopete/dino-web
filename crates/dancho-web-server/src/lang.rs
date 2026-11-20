@@ -156,6 +156,13 @@ impl Lang {
         }
     }
 
+    pub fn clock(self) -> String {
+        match self {
+            Self::En => "checked the clock".into(),
+            Self::Bg => "проверен часът".into(),
+        }
+    }
+
     pub fn timetable(self) -> String {
         match self {
             Self::En => "read the timetable".into(),

@@ -1,3 +1,4 @@
+pub mod clock;
 pub mod fares;
 pub mod fetch;
 pub mod news;
@@ -42,6 +43,8 @@ pub enum Raw {
     Timetable(String),
     /// A forecast, cited by the service it came from.
     Weather(weather::Forecast),
+    /// The time now, from the server's own clock.
+    Clock(String),
     Failed(String),
 }
 
@@ -191,6 +194,7 @@ impl Tools {
             }),
         });
         tools.push(weather::definition());
+        tools.push(clock::definition());
         tools.push(news::definition());
         if self.transit.is_some() {
             tools.push(ToolDefinition {
@@ -273,6 +277,12 @@ impl Tools {
                     Err(error) => Raw::Failed(format!("bad arguments: {error}")),
                 }
             }
+            clock::CLOCK => match serde_json::from_value::<clock::Args>(call.arguments.clone()) {
+                Ok(args) => {
+                    clock::now(&args, jiff::Timestamp::now()).map_or_else(Raw::Failed, Raw::Clock)
+                }
+                Err(error) => Raw::Failed(format!("bad arguments: {error}")),
+            },
             news::NEWS => self
                 .news
                 .headlines()
@@ -368,6 +378,11 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
         Raw::Timetable(text) => Done {
             output: ToolOutput::success(text),
             summary: lang.timetable(),
+            new_sources: Vec::new(),
+        },
+        Raw::Clock(text) => Done {
+            output: ToolOutput::success(text),
+            summary: lang.clock(),
             new_sources: Vec::new(),
         },
         Raw::Weather(forecast) => forecast_done(forecast, sources),

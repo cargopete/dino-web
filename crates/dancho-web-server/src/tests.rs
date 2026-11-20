@@ -302,6 +302,7 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
             "web_search",
             "web_fetch",
             "weather",
+            "current_time",
             "news",
             "food_diary",
             "update_memory",
@@ -4053,7 +4054,7 @@ async fn ghost_chats_leave_nothing_behind() {
     assert!(!prompt.contains("Plovdiv"), "the memory is not read");
     assert_eq!(
         *factory.tools_offered.lock().unwrap(),
-        ["web_fetch", "weather", "news"],
+        ["web_fetch", "weather", "current_time", "news"],
         "no update_memory"
     );
     assert_eq!(
@@ -6802,6 +6803,34 @@ async fn the_first_reply_names_the_chat_without_calling_it_a_new_subject() {
     let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
     let stored: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(stored["title"], "Дъбов скрин");
+}
+
+#[tokio::test]
+async fn the_time_now_comes_from_the_clock_not_from_reckoning() {
+    let factory = scripted(vec![vec![
+        calling("c1", "current_time", json!({ "zones": ["Asia/Tokyo"] })),
+        saying("В Токио сега е 00:30."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+    let id = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Колко е часът в Токио сега?" })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::ToolResults { results, .. } = &inputs[1] else {
+        panic!("{inputs:?}");
+    };
+    let told = &results[0].output.content;
+    assert!(
+        told.contains("Asia/Tokyo: ") && told.contains("(UTC+09:00)"),
+        "{told}"
+    );
+    assert!(told.contains("Europe/Sofia: "), "{told}");
 }
 
 #[tokio::test]
