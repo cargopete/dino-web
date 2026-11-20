@@ -72,7 +72,7 @@ function Screen({ children }: { children: React.ReactNode }) {
         </span>
         <LangToggle />
       </header>
-      <main className="rise mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12 sm:px-6">{children}</main>
+      <main className="rise mx-auto flex w-full max-w-md flex-1 flex-col justify-start px-4 py-8 sm:justify-center sm:px-6 sm:py-12">{children}</main>
     </div>
   );
 }
@@ -175,7 +175,7 @@ function NewPassword({ username, onChange }: { username: string | null; onChange
         {/* Tells a password manager which saved login the new password replaces. */}
         <input type="text" name="username" value={username ?? ""} autoComplete="username" readOnly hidden />
         <label className="flex flex-col gap-1.5">
-          <span className="label text-muted">{t.currentPassword}</span>
+          <span className="text-sm text-muted">{t.currentPassword}</span>
           <input
             className={field}
             name="current-password"
@@ -187,7 +187,7 @@ function NewPassword({ username, onChange }: { username: string | null; onChange
           />
         </label>
         <label className="flex flex-col gap-1.5">
-          <span className="label text-muted">{t.newPassword}</span>
+          <span className="text-sm text-muted">{t.newPassword}</span>
           <input
             className={field}
             name="new-password"
@@ -223,6 +223,8 @@ const field =
 const primary =
   "mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60";
 const quiet = "w-fit text-sm text-muted underline-offset-4 hover:text-ink hover:underline";
+const secondary =
+  "rounded-[8px] border border-line-hi px-4 py-2.5 font-medium text-ink transition hover:border-accent hover:text-accent active:scale-[0.98]";
 
 function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => void }) {
   const { t } = useI18n();
@@ -264,9 +266,16 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
 
   return (
     <Screen>
-      <p className="kicker mb-3">dancho</p>
-      <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.signInTitle}</h1>
+      <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.heroTitle}</h1>
       <p className="mt-4 text-muted">{t.signInBody}</p>
+      {/* What can be asked once signed in, so a first visit shows more than a form. */}
+      <ul aria-label={t.examplesLabel} className="mt-5 flex flex-wrap gap-2">
+        {t.examples.slice(0, 3).map((e) => (
+          <li key={e.kicker} className="rounded-[10px] border border-line bg-elev px-3 py-1.5 text-sm leading-snug text-muted">
+            {e.prompt}
+          </li>
+        ))}
+      </ul>
       {/* A real form with named fields, so browsers and phones offer to save and fill the password. */}
       <form
         method="post"
@@ -278,7 +287,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
         }}
       >
         <label className="flex flex-col gap-1.5">
-          <span className="label text-muted">{t.username}</span>
+          <span className="text-sm text-muted">{t.username}</span>
           <input
             className={field}
             id="username"
@@ -293,7 +302,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
           />
         </label>
         <label className="flex flex-col gap-1.5">
-          <span className="label text-muted">{t.password}</span>
+          <span className="text-sm text-muted">{t.password}</span>
           <input
             className={field}
             id={mode === "signIn" ? "current-password" : "new-password"}
@@ -308,7 +317,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
         </label>
         {mode === "create" && (
           <label className="flex flex-col gap-1.5">
-            <span className="label text-muted">{t.town}</span>
+            <span className="text-sm text-muted">{t.town}</span>
             <input
               className={field}
               name="town"
@@ -322,7 +331,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
         )}
         {mode === "create" && needsCode && (
           <label className="flex flex-col gap-1.5">
-            <span className="label text-muted">{t.signupCode}</span>
+            <span className="text-sm text-muted">{t.signupCode}</span>
             <input className={field} name="code" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" />
           </label>
         )}
@@ -330,15 +339,15 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
           {mode === "signIn" ? t.signIn : t.createAccount}
         </button>
       </form>
-      <div className="mt-4 flex flex-col gap-2">
+      <div className="mt-3 flex flex-col gap-3">
+        <button type="button" onClick={() => switchTo(mode === "signIn" ? "create" : "signIn")} className={secondary}>
+          {mode === "signIn" ? t.toCreate : t.toSignIn}
+        </button>
         {mode === "signIn" && (
           <button type="button" onClick={() => switchTo("forgot")} className={quiet}>
             {t.forgot}
           </button>
         )}
-        <button type="button" onClick={() => switchTo(mode === "signIn" ? "create" : "signIn")} className={quiet}>
-          {mode === "signIn" ? t.toCreate : t.toSignIn}
-        </button>
       </div>
       {(error || down) && (
         <p role="alert" className="mt-5 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm text-ink">
@@ -393,7 +402,7 @@ function Forgot({ initial, onBack }: { initial: string; onBack: () => void }) {
             }}
           >
             <label className="flex flex-col gap-1.5">
-              <span className="label text-muted">{t.username}</span>
+              <span className="text-sm text-muted">{t.username}</span>
               <input
                 className={field}
                 name="username"
@@ -407,7 +416,7 @@ function Forgot({ initial, onBack }: { initial: string; onBack: () => void }) {
               />
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className="label text-muted">{t.forgotNote}</span>
+              <span className="text-sm text-muted">{t.forgotNote}</span>
               <input className={field} name="note" value={note} onChange={(e) => setNote(e.target.value)} autoComplete="tel" maxLength={200} />
               <span className="text-xs text-faint">{t.forgotNoteHint}</span>
             </label>

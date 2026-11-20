@@ -2,8 +2,10 @@
 
 import { useEffect, useRef } from "react";
 import { askedFormat, isReport } from "@/lib/asked";
-import { textOf, type Turn } from "@/lib/thread";
+import { spaceBefore, textOf, type Turn } from "@/lib/thread";
 import { TurnView } from "./TurnView";
+
+const SPACE = { none: "", answer: "mt-3", exchange: "mt-10" };
 
 type Props = { turns: Turn[]; names: Record<string, string>; busy: boolean; ghost: boolean; project?: string | null; restore?: (text: string) => string; onSend: (text: string) => void; onContinue?: () => void; onSplit?: (replyId: string) => void; onBranch?: (replyId: string) => void; onOpenDocument?: (turn: Turn) => void; onResearch?: (plan: string[]) => void; onResearchAgain?: (question: string) => void };
 
@@ -32,12 +34,14 @@ export function Thread({ turns, names, busy, ghost, project, restore, onSend, on
         pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
       }}
     >
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-8 sm:px-6" aria-live="polite" aria-busy={turns.some((t) => t.streaming)}>
+      <div className="mx-auto flex w-full max-w-3xl flex-col px-4 py-8 sm:px-6" aria-live="polite" aria-busy={turns.some((t) => t.streaming)}>
         {turns.map((t, i) => {
           const question = turns[i - 1]?.role === "user" ? textOf(turns[i - 1]) : null;
           const asked = question !== null ? askedFormat(question) : null;
           return (
-          <TurnView key={t.key} turn={t} names={names} latest={i === turns.length - 1} ghost={ghost} project={project} restore={restore} onSend={busy ? undefined : onSend} onContinue={busy ? undefined : onContinue} onSplit={busy ? undefined : onSplit} onBranch={busy || ghost ? undefined : onBranch} onOpenDocument={ghost ? undefined : onOpenDocument} onResearch={busy || ghost ? undefined : onResearch} onResearchAgain={busy || ghost || !question || !onResearchAgain ? undefined : () => onResearchAgain(question)} asked={asked} report={asked && t.role === "assistant" && !t.streaming ? reportFor(turns, i) : undefined} />
+            <div key={t.key} className={SPACE[spaceBefore(turns, i)]}>
+              <TurnView turn={t} names={names} latest={i === turns.length - 1} ghost={ghost} project={project} restore={restore} onSend={busy ? undefined : onSend} onContinue={busy ? undefined : onContinue} onSplit={busy ? undefined : onSplit} onBranch={busy || ghost ? undefined : onBranch} onOpenDocument={ghost ? undefined : onOpenDocument} onResearch={busy || ghost ? undefined : onResearch} onResearchAgain={busy || ghost || !question || !onResearchAgain ? undefined : () => onResearchAgain(question)} asked={asked} report={asked && t.role === "assistant" && !t.streaming ? reportFor(turns, i) : undefined} />
+            </div>
           );
         })}
       </div>

@@ -10,7 +10,7 @@
   --border-hi: rgba(255, 255, 255, 0.16);
   --text: #ece9e3;
   --text-muted: #9c978c;
-  --text-faint: #6e6a61;
+  --text-faint: #8a857b;
   --accent: #8bb8dc;
   --accent-ink: #cfe3f2;
   --rust: #cd8560;
@@ -33,7 +33,7 @@
     --border-hi: rgba(0, 0, 0, 0.14);
     --text: #2f3437;
     --text-muted: #706d69;
-    --text-faint: #9a968e;
+    --text-faint: #75716a;
     --accent: #1f6c9f;
     --accent-ink: #1a5680;
     --rust: #9d5433;
@@ -180,16 +180,11 @@ body {
   line-height: 1.65;
 }
 .md pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+.md .code { position: relative; }
+.md .code pre { padding-right: 2.75rem; }
 .md table { width: 100%; border-collapse: collapse; font-size: 0.92rem; display: block; overflow-x: auto; }
 .md th, .md td { border-bottom: 1px solid var(--border); padding: 0.45rem 0.75rem 0.45rem 0; text-align: left; vertical-align: top; }
-.md th {
-  font-family: var(--font-mono);
-  font-weight: 500;
-  font-size: 0.7rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--rust);
-}
+.md th { font-weight: 600; }
 .md a.cite {
   display: inline-block;
   min-width: 1.35em;

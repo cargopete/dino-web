@@ -15,21 +15,8 @@ import { download, markdownOf } from "./SaveAsWord";
 // Word copy: those fall back to the browser's own print. A server that fails says so instead,
 // since a print carries the browser's headers and the chat around the reply (#299).
 export function SaveAsPdf({ turn, article, ghost, primary }: { turn: Turn; article: RefObject<HTMLElement | null>; ghost?: boolean; primary?: boolean }) {
-  const { t, lang } = useI18n();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const save = async () => {
-    const markdown = markdownOf(turn, t);
-    if (!ghost && markdown && !turn.parts.some((p) => p.kind === "image")) {
-      setBusy(true);
-      setFailed(false);
-      const done = await savePdf(markdown, turn.sources, titleOf(markdown));
-      setBusy(false);
-      setFailed(!done);
-      return;
-    }
-    if (article.current) print(page(article.current, turn, lang, sourcesHeading(markdown)));
-  };
+  const { t } = useI18n();
+  const { busy, failed, save } = usePdf(turn, article, ghost);
   return (
     <>
     <button
@@ -45,6 +32,25 @@ export function SaveAsPdf({ turn, article, ghost, primary }: { turn: Turn; artic
     {failed && <span role="status" className="text-sm text-rust">{t.pdfFailed}</span>}
     </>
   );
+}
+
+export function usePdf(turn: Turn, article: RefObject<HTMLElement | null>, ghost?: boolean) {
+  const { t, lang } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const save = async () => {
+    const markdown = markdownOf(turn, t);
+    if (!ghost && markdown && !turn.parts.some((p) => p.kind === "image")) {
+      setBusy(true);
+      setFailed(false);
+      const done = await savePdf(markdown, turn.sources, titleOf(markdown));
+      setBusy(false);
+      setFailed(!done);
+      return;
+    }
+    if (article.current) print(page(article.current, turn, lang, sourcesHeading(markdown)));
+  };
+  return { busy, failed, save };
 }
 
 export const PRIMARY =
@@ -130,7 +136,7 @@ th { background: #f3f2ef; }
 code { font: 9.5pt ui-monospace, Menlo, monospace; background: #f3f2ef; padding: 0 2pt; }
 pre { background: #f3f2ef; padding: 8pt; white-space: pre-wrap; break-inside: avoid; }
 blockquote { margin: 8pt 0; padding-left: 10pt; border-left: 2pt solid #ccc; color: #555; }
-.katex-html, nav.contents { display: none; }
+.katex-html, nav.contents, .code button { display: none; }
 .katex-display { margin: 8pt 0; text-align: center; } .katex-display math { display: block math; }
 .diagram { margin: 10pt 0; break-inside: avoid; } .diagram svg { max-width: 100%; height: auto; }
 .study-live { display: none; } .study-print[hidden] { display: block; }

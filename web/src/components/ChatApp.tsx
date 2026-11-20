@@ -20,6 +20,7 @@ import { EmptyState } from "./EmptyState";
 import { IconGhost, IconLock, IconMenu, IconPlus } from "./Icons";
 import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
+import { MENU_ITEM, Menu } from "./Menu";
 import { WhatsNew } from "./WhatsNew";
 import { ProjectDrop } from "./ProjectDrop";
 import { ProjectView } from "./ProjectView";
@@ -213,8 +214,38 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             )}
             <span className="truncate">{title}</span>
           </p>
-          {modeButton("ghost", IconGhost, t.ghostStart, t.ghostLeave)}
-          {modeButton("sensitive", IconLock, t.sensitiveStart, t.sensitiveLeave)}
+          <div className="hidden sm:contents">
+            {modeButton("ghost", IconGhost, t.ghostStart, t.ghostLeave)}
+            {modeButton("sensitive", IconLock, t.sensitiveStart, t.sensitiveLeave)}
+          </div>
+          {/* A phone's header has room for the title only if the two modes share a button. */}
+          <div className="sm:hidden">
+            <Menu
+              label={t.chatModes}
+              place="down"
+              className={`grid size-9 place-items-center rounded-[6px] transition hover:text-ink ${c.mode === "kept" ? "text-muted" : "text-accent"}`}
+              trigger={<ModeIcon />}
+            >
+              {(shut) => (
+                <>
+                  <button type="button" role="menuitem" onClick={() => {
+                      shut();
+                      c.switchMode("ghost");
+                    }} className={`${MENU_ITEM} flex items-center gap-2.5`}>
+                    <IconGhost width={16} height={16} className="shrink-0 text-muted" />
+                    {c.mode === "ghost" ? t.ghostLeave : t.ghostStart}
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                      shut();
+                      c.switchMode("sensitive");
+                    }} className={`${MENU_ITEM} flex items-center gap-2.5`}>
+                    <IconLock width={16} height={16} className="shrink-0 text-muted" />
+                    {c.mode === "sensitive" ? t.sensitiveLeave : t.sensitiveStart}
+                  </button>
+                </>
+              )}
+            </Menu>
+          </div>
           <button
             type="button"
             onClick={() => c.select(null)}
@@ -224,7 +255,9 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <IconPlus />
           </button>
           {c.mode === "kept" && c.activeId && <ChatDocuments chat={c.activeId} open={openDoc?.id ?? null} onOpen={(d) => setDoc({ chat: c.activeId!, doc: d })} />}
-          <LangToggle />
+          <div className="hidden sm:block">
+            <LangToggle />
+          </div>
         </header>
         {problem && (
           <div role="alert" className="flex items-center gap-3 border-b border-line bg-wash-rust px-5 py-2 text-sm">

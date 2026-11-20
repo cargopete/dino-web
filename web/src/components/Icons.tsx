@@ -51,7 +51,8 @@ export const IconMic = (p: P) => <Svg {...p}><rect x="9" y="3.5" width="6" heigh
 export const IconMicOff = (p: P) => <Svg {...p}><path d="M15 10V6.5a3 3 0 0 0-5.6-1.5M9 9v2.5a3 3 0 0 0 4.9 2.3M5.5 11.5a6.5 6.5 0 0 0 10.4 5.2M18.4 13a6.5 6.5 0 0 0 .1-1.5M12 18v3M4 4l16 16" /></Svg>;
 export const IconPhone = (p: P) => <Svg {...p}><path d="M5 4h3.5l1.5 4.5-2.2 1.4a11 11 0 0 0 6.3 6.3l1.4-2.2L20 15.5V19a1.5 1.5 0 0 1-1.6 1.5A16 16 0 0 1 3.5 5.6 1.5 1.5 0 0 1 5 4z" /></Svg>;
 export const IconDownload = (p: P) => <Svg {...p}><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" /></Svg>;
-export const IconShare = (p: P) => <Svg {...p}><path d="M12 3v12M8 7l4-4 4 4M8 10H6v11h12V10h-2" /></Svg>;
+export const IconCopy = (p: P) => <Svg {...p}><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M15 9V5.5A1.5 1.5 0 0 0 13.5 4h-8A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H9" /></Svg>;
+export const IconShare =(p: P) => <Svg {...p}><path d="M12 3v12M8 7l4-4 4 4M8 10H6v11h12V10h-2" /></Svg>;
 export const IconGhost = (p: P) => (
   <Svg {...p}>
     <path d="M6 20v-9a6 6 0 0 1 12 0v9l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5z" />
