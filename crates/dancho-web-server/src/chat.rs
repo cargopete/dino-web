@@ -1613,6 +1613,7 @@ impl Engine {
             if !family.trim().is_empty() {
                 prompt.push_str(&family_rule(family.trim()));
             }
+            prompt.push_str(&crate::help::profile_rule(&self.accounts, &job.user).await?);
         }
         let tools = self.definitions(project.as_ref());
         let mut session = match self.sessions.create(&job.model, prompt, tools) {
@@ -2025,6 +2026,7 @@ impl Engine {
             if !family.trim().is_empty() {
                 prompt.push_str(&family_rule(family.trim()));
             }
+            prompt.push_str(&crate::help::profile_rule(&self.accounts, &ask.user).await?);
         }
         let mut tools = self.definitions(project.as_ref());
         // A sensitive chat's documents would hold its stand-ins, which the panel cannot put back.

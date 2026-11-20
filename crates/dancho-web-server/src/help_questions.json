@@ -1,0 +1,6138 @@
+{
+  "version": 1,
+  "sections": [
+    {
+      "id": "you",
+      "title": {
+        "bg": "Кой си ти",
+        "en": "About you"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "style",
+      "title": {
+        "bg": "Как да ти отговаря",
+        "en": "Reply style"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "study",
+      "title": {
+        "bg": "Учене",
+        "en": "Study"
+      },
+      "sensitive": false,
+      "unlock": {
+        "question": "role",
+        "any": [
+          "pupil",
+          "university_student"
+        ]
+      }
+    },
+    {
+      "id": "work",
+      "title": {
+        "bg": "Работа",
+        "en": "Work"
+      },
+      "sensitive": false,
+      "unlock": {
+        "question": "role",
+        "any": [
+          "teacher",
+          "working",
+          "freelancer"
+        ]
+      }
+    },
+    {
+      "id": "life",
+      "title": {
+        "bg": "Ежедневие",
+        "en": "Everyday life"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "health",
+      "title": {
+        "bg": "Здраве",
+        "en": "Health"
+      },
+      "sensitive": true,
+      "unlock": null
+    },
+    {
+      "id": "writing",
+      "title": {
+        "bg": "Писане и творчество",
+        "en": "Writing and creativity"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "projects",
+      "title": {
+        "bg": "Проекти и файлове",
+        "en": "Projects and files"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "research",
+      "title": {
+        "bg": "Проучване и актуална информация",
+        "en": "Research and current information"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "trust",
+      "title": {
+        "bg": "Качество и доверие",
+        "en": "Quality and trust"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "levels",
+      "title": {
+        "bg": "Модели и нива",
+        "en": "Models and levels"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "app",
+      "title": {
+        "bg": "Интерфейс и приложение",
+        "en": "Interface and app"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "memory",
+      "title": {
+        "bg": "Памет и персонализация",
+        "en": "Memory and personalisation"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "priorities",
+      "title": {
+        "bg": "Приоритети",
+        "en": "Priorities"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "price",
+      "title": {
+        "bg": "Цена и стойност",
+        "en": "Price and value"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "community",
+      "title": {
+        "bg": "Препоръка и общност",
+        "en": "Recommendation and community"
+      },
+      "sensitive": false,
+      "unlock": null
+    },
+    {
+      "id": "fun",
+      "title": {
+        "bg": "Бързи и забавни",
+        "en": "Quick fun questions"
+      },
+      "sensitive": false,
+      "unlock": null
+    }
+  ],
+  "questions": [
+    {
+      "id": "uses",
+      "section": "you",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "За какво използваш Данчо най-често?",
+        "en": "What do you mainly use Dancho for?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "study",
+          "bg": "Учене",
+          "en": "Study",
+          "says": null
+        },
+        {
+          "id": "work",
+          "bg": "Работа",
+          "en": "Work",
+          "says": null
+        },
+        {
+          "id": "everyday",
+          "bg": "Ежедневни въпроси",
+          "en": "Everyday questions",
+          "says": null
+        },
+        {
+          "id": "writing",
+          "bg": "Писане",
+          "en": "Writing",
+          "says": null
+        },
+        {
+          "id": "translation",
+          "bg": "Превод",
+          "en": "Translation",
+          "says": null
+        },
+        {
+          "id": "coding",
+          "bg": "Програмиране",
+          "en": "Coding",
+          "says": null
+        },
+        {
+          "id": "health",
+          "bg": "Здраве",
+          "en": "Health",
+          "says": null
+        },
+        {
+          "id": "cooking",
+          "bg": "Готвене",
+          "en": "Cooking",
+          "says": null
+        },
+        {
+          "id": "travel",
+          "bg": "Пътуване",
+          "en": "Travel",
+          "says": null
+        },
+        {
+          "id": "fun",
+          "bg": "За забавление и разговор",
+          "en": "Fun or chatting",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "role",
+      "section": "you",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Кое те описва най-добре в момента?",
+        "en": "What best describes you right now?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "pupil",
+          "bg": "Ученик",
+          "en": "Pupil",
+          "says": null
+        },
+        {
+          "id": "university_student",
+          "bg": "Студент",
+          "en": "University student",
+          "says": null
+        },
+        {
+          "id": "teacher",
+          "bg": "Учител или преподавател",
+          "en": "Teacher",
+          "says": null
+        },
+        {
+          "id": "working",
+          "bg": "Работя",
+          "en": "Working",
+          "says": null
+        },
+        {
+          "id": "freelancer",
+          "bg": "На свободна практика или със собствен бизнес",
+          "en": "Freelancer or self-employed",
+          "says": null
+        },
+        {
+          "id": "parent",
+          "bg": "Родител",
+          "en": "Parent",
+          "says": null
+        },
+        {
+          "id": "retired",
+          "bg": "Пенсионер",
+          "en": "Retired",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "grade",
+      "section": "you",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "В кой клас или курс си?",
+        "en": "Which grade or year are you in?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "grade_1_4",
+          "bg": "1–4 клас",
+          "en": "Grades 1–4",
+          "says": null
+        },
+        {
+          "id": "grade_5_7",
+          "bg": "5–7 клас",
+          "en": "Grades 5–7",
+          "says": null
+        },
+        {
+          "id": "grade_8_10",
+          "bg": "8–10 клас",
+          "en": "Grades 8–10",
+          "says": null
+        },
+        {
+          "id": "grade_11_12",
+          "bg": "11–12 клас",
+          "en": "Grades 11–12",
+          "says": null
+        },
+        {
+          "id": "bachelor_1_2",
+          "bg": "1–2 курс",
+          "en": "Year 1–2 at university",
+          "says": null
+        },
+        {
+          "id": "bachelor_3_4",
+          "bg": "3–4 курс",
+          "en": "Year 3–4 at university",
+          "says": null
+        },
+        {
+          "id": "masters",
+          "bg": "Магистратура",
+          "en": "Master's",
+          "says": null
+        },
+        {
+          "id": "phd",
+          "bg": "Докторантура",
+          "en": "PhD",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": {
+        "question": "role",
+        "any": [
+          "pupil",
+          "university_student"
+        ]
+      },
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "school",
+      "section": "you",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "В кое училище или университет учиш и каква специалност?",
+        "en": "Which school or university do you attend, and which subject or course?"
+      },
+      "hint": {
+        "bg": "По избор, можеш спокойно да го пропуснеш.",
+        "en": "Optional, feel free to skip it."
+      },
+      "options": [],
+      "other": false,
+      "optional": true,
+      "unlock": {
+        "question": "role",
+        "any": [
+          "pupil",
+          "university_student"
+        ]
+      },
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "field",
+      "section": "you",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "В каква област работиш?",
+        "en": "Which field do you work in?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "it",
+          "bg": "ИТ",
+          "en": "IT",
+          "says": null
+        },
+        {
+          "id": "healthcare",
+          "bg": "Здравеопазване",
+          "en": "Healthcare",
+          "says": null
+        },
+        {
+          "id": "education",
+          "bg": "Образование",
+          "en": "Education",
+          "says": null
+        },
+        {
+          "id": "sales",
+          "bg": "Търговия и продажби",
+          "en": "Sales",
+          "says": null
+        },
+        {
+          "id": "finance",
+          "bg": "Финанси",
+          "en": "Finance",
+          "says": null
+        },
+        {
+          "id": "law",
+          "bg": "Право",
+          "en": "Law",
+          "says": null
+        },
+        {
+          "id": "manufacturing",
+          "bg": "Производство",
+          "en": "Manufacturing",
+          "says": null
+        },
+        {
+          "id": "creative",
+          "bg": "Творческа сфера",
+          "en": "Creative",
+          "says": null
+        },
+        {
+          "id": "public_admin",
+          "bg": "Държавна администрация",
+          "en": "State administration",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": {
+        "question": "role",
+        "any": [
+          "teacher",
+          "working",
+          "freelancer"
+        ]
+      },
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "age",
+      "section": "you",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "На колко години си?",
+        "en": "How old are you?"
+      },
+      "hint": {
+        "bg": "По избор, можеш спокойно да го пропуснеш.",
+        "en": "Optional, feel free to skip it."
+      },
+      "options": [
+        {
+          "id": "under_14",
+          "bg": "Под 14",
+          "en": "Under 14",
+          "says": null
+        },
+        {
+          "id": "age_14_17",
+          "bg": "14–17",
+          "en": "14–17",
+          "says": null
+        },
+        {
+          "id": "age_18_24",
+          "bg": "18–24",
+          "en": "18–24",
+          "says": null
+        },
+        {
+          "id": "age_25_34",
+          "bg": "25–34",
+          "en": "25–34",
+          "says": null
+        },
+        {
+          "id": "age_35_44",
+          "bg": "35–44",
+          "en": "35–44",
+          "says": null
+        },
+        {
+          "id": "age_45_54",
+          "bg": "45–54",
+          "en": "45–54",
+          "says": null
+        },
+        {
+          "id": "age_55_64",
+          "bg": "55–64",
+          "en": "55–64",
+          "says": null
+        },
+        {
+          "id": "age_65_plus",
+          "bg": "65 и повече",
+          "en": "65 or over",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": true,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "city",
+      "section": "you",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "В кой град или регион живееш?",
+        "en": "Which city or region are you in?"
+      },
+      "hint": {
+        "bg": "По избор. Помага за местни отговори: време, места, закони.",
+        "en": "Optional. It helps with local answers: weather, places, laws."
+      },
+      "options": [],
+      "other": false,
+      "optional": true,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "language",
+      "section": "you",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "На какъв език предпочиташ да ти отговаря Данчо?",
+        "en": "Which language do you prefer Dancho to reply in?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "bg",
+          "bg": "Български",
+          "en": "Bulgarian",
+          "says": {
+            "bg": "ти отговаря на български",
+            "en": "reply in Bulgarian"
+          }
+        },
+        {
+          "id": "en",
+          "bg": "Английски",
+          "en": "English",
+          "says": {
+            "bg": "ти отговаря на английски",
+            "en": "reply in English"
+          }
+        },
+        {
+          "id": "mixed",
+          "bg": "Смесено",
+          "en": "Mixed",
+          "says": {
+            "bg": "ти отговаря на български, като смесва с английски, където е естествено",
+            "en": "reply in Bulgarian, mixing in English where it comes naturally"
+          }
+        },
+        {
+          "id": "match",
+          "bg": "На езика, на който пиша",
+          "en": "Whatever language I write in",
+          "says": {
+            "bg": "ти отговаря на езика, на който пишеш",
+            "en": "reply in whatever language you write in"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "frequency",
+      "section": "you",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Колко често използваш Данчо?",
+        "en": "How often do you use Dancho?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "several_daily",
+          "bg": "Няколко пъти на ден",
+          "en": "Several times a day",
+          "says": null
+        },
+        {
+          "id": "daily",
+          "bg": "Всеки ден",
+          "en": "Daily",
+          "says": null
+        },
+        {
+          "id": "weekly",
+          "bg": "Няколко пъти седмично",
+          "en": "A few times a week",
+          "says": null
+        },
+        {
+          "id": "rarely",
+          "bg": "Рядко",
+          "en": "Rarely",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "other_ais",
+      "section": "you",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Кои други AI асистенти си използвал?",
+        "en": "Which other AI assistants have you used?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "chatgpt",
+          "bg": "ChatGPT",
+          "en": "ChatGPT",
+          "says": null
+        },
+        {
+          "id": "claude",
+          "bg": "Claude",
+          "en": "Claude",
+          "says": null
+        },
+        {
+          "id": "gemini",
+          "bg": "Gemini",
+          "en": "Gemini",
+          "says": null
+        },
+        {
+          "id": "grok",
+          "bg": "Grok",
+          "en": "Grok",
+          "says": null
+        },
+        {
+          "id": "copilot",
+          "bg": "Copilot",
+          "en": "Copilot",
+          "says": null
+        },
+        {
+          "id": "none",
+          "bg": "Никой",
+          "en": "None",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "others_better",
+      "section": "you",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво правят те по-добре от Данчо?",
+        "en": "What do they do better than Dancho?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": {
+        "question": "other_ais",
+        "any": [
+          "chatgpt",
+          "claude",
+          "gemini",
+          "grok",
+          "copilot"
+        ]
+      },
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "dancho_better",
+      "section": "you",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "А какво прави Данчо по-добре от тях?",
+        "en": "And what does Dancho do better than them?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "length",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Колко дълги отговори харесваш?",
+        "en": "How long do you like replies?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "shortest",
+          "bg": "Възможно най-кратки",
+          "en": "As short as possible",
+          "says": {
+            "bg": "отговаря възможно най-кратко",
+            "en": "keep replies as short as possible"
+          }
+        },
+        {
+          "id": "short",
+          "bg": "Кратки, само със същественото",
+          "en": "Short, just the essentials",
+          "says": {
+            "bg": "отговаря кратко, само със същественото",
+            "en": "keep replies short, just the essentials"
+          }
+        },
+        {
+          "id": "medium",
+          "bg": "Средни",
+          "en": "Medium",
+          "says": {
+            "bg": "отговаря със средна дължина",
+            "en": "give medium-length replies"
+          }
+        },
+        {
+          "id": "detailed",
+          "bg": "Подробни",
+          "en": "Detailed",
+          "says": {
+            "bg": "отговаря подробно",
+            "en": "give detailed replies"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "answer_first",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Отговорът веднага или първо обяснение и после извода?",
+        "en": "The answer straight away, or the explanation first and then the conclusion?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "answer_first",
+          "bg": "Първо отговора",
+          "en": "The answer first",
+          "says": {
+            "bg": "започва направо с отговора",
+            "en": "start with the answer"
+          }
+        },
+        {
+          "id": "explain_first",
+          "bg": "Първо обяснението",
+          "en": "The explanation first",
+          "says": {
+            "bg": "първо обяснява и накрая стига до извода",
+            "en": "explain first and reach the conclusion at the end"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "address",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Как да се обръща към теб Данчо?",
+        "en": "How should Dancho address you?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "ti",
+          "bg": "На „ти“",
+          "en": "Informally (ти)",
+          "says": {
+            "bg": "ти говори на „ти“",
+            "en": "address you informally"
+          }
+        },
+        {
+          "id": "vie",
+          "bg": "На „Вие“",
+          "en": "Formally (Вие)",
+          "says": {
+            "bg": "ти говори на „Вие“",
+            "en": "address you formally"
+          }
+        },
+        {
+          "id": "either",
+          "bg": "Все ми е едно",
+          "en": "Doesn't matter",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "tone",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Какъв тон харесваш?",
+        "en": "What tone do you like?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "friendly",
+          "bg": "Приятелски и непринуден",
+          "en": "Friendly and casual",
+          "says": {
+            "bg": "говори приятелски и непринудено",
+            "en": "keep a friendly, casual tone"
+          }
+        },
+        {
+          "id": "neutral",
+          "bg": "Неутрален",
+          "en": "Neutral",
+          "says": {
+            "bg": "говори неутрално",
+            "en": "keep a neutral tone"
+          }
+        },
+        {
+          "id": "professional",
+          "bg": "Сериозен и професионален",
+          "en": "Serious and professional",
+          "says": {
+            "bg": "говори сериозно и професионално",
+            "en": "keep a serious, professional tone"
+          }
+        },
+        {
+          "id": "humour",
+          "bg": "С чувство за хумор",
+          "en": "With humour",
+          "says": {
+            "bg": "добавя хумор, когато е уместно",
+            "en": "add humour where it fits"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "emoji",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Емоджи в отговорите?",
+        "en": "Emoji in replies?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "never",
+          "bg": "Никога",
+          "en": "Never",
+          "says": {
+            "bg": "не слага емоджи",
+            "en": "leave out emoji"
+          }
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Occasionally",
+          "says": {
+            "bg": "слага емоджи от време на време",
+            "en": "use emoji now and then"
+          }
+        },
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "слага емоджи",
+            "en": "use emoji"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "formatting",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Списъци и заглавия или обикновен текст?",
+        "en": "Lists and headings, or plain text?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "lists",
+          "bg": "Списъци и заглавия",
+          "en": "Lists and headings",
+          "says": {
+            "bg": "подрежда отговорите със списъци и заглавия",
+            "en": "structure replies with lists and headings"
+          }
+        },
+        {
+          "id": "plain",
+          "bg": "Обикновен текст",
+          "en": "Plain text",
+          "says": {
+            "bg": "пише с обикновен текст, без списъци и заглавия",
+            "en": "write in plain prose, without lists or headings"
+          }
+        },
+        {
+          "id": "depends",
+          "bg": "Според случая",
+          "en": "Depends on the question",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "examples",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Харесваш ли примери в обясненията?",
+        "en": "Do you like examples in explanations?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "always",
+          "bg": "Винаги",
+          "en": "Always",
+          "says": {
+            "bg": "дава примери във всяко обяснение",
+            "en": "include examples in every explanation"
+          }
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": {
+            "bg": "дава примери, когато помагат",
+            "en": "include examples where they help"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не дава примери, освен ако не поискаш",
+            "en": "leave out examples unless you ask"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "analogies",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Искаш ли аналогии и сравнения с ежедневни неща?",
+        "en": "Do you want analogies and comparisons with everyday things?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "often",
+          "bg": "Да, често",
+          "en": "Yes, often",
+          "says": {
+            "bg": "обяснява с аналогии от ежедневието",
+            "en": "explain with everyday analogies"
+          }
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": {
+            "bg": "използва аналогии от време на време",
+            "en": "use an analogy now and then"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "обяснява направо, без аналогии",
+            "en": "explain directly, without analogies"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "clarify",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Когато нещо не е ясно, Данчо да пита или да предположи и да отговори?",
+        "en": "When something is unclear, should Dancho ask or make a guess and answer?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "ask",
+          "bg": "Да пита",
+          "en": "Ask",
+          "says": {
+            "bg": "пита, когато нещо не е ясно",
+            "en": "ask when something is unclear"
+          }
+        },
+        {
+          "id": "guess",
+          "bg": "Да предположи и да отговори",
+          "en": "Guess and answer",
+          "says": {
+            "bg": "предполага най-вероятното и отговаря, без да пита",
+            "en": "make the likeliest guess and answer without asking"
+          }
+        },
+        {
+          "id": "depends",
+          "bg": "Да пита само ако е много неясно",
+          "en": "Ask only if it's very unclear",
+          "says": {
+            "bg": "пита само ако въпросът е наистина неясен",
+            "en": "ask only when a question is genuinely unclear"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "followups",
+      "section": "style",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Да предлага ли Данчо накрая следващи въпроси или стъпки?",
+        "en": "Should Dancho suggest follow-up questions or next steps at the end?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "предлага накрая следващи въпроси или стъпки",
+            "en": "suggest follow-up questions or next steps at the end"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не добавя следващи стъпки накрая",
+            "en": "leave out follow-up suggestions at the end"
+          }
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "repeat_question",
+      "section": "style",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Колко те дразни, когато Данчо повтаря въпроса ти, преди да отговори?",
+        "en": "How much does it bother you when Dancho repeats your question before answering?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": {
+        "bg": "Изобщо не",
+        "en": "Not at all"
+      },
+      "max": {
+        "bg": "Много",
+        "en": "A lot"
+      },
+      "pair": null
+    },
+    {
+      "id": "disclaimers",
+      "section": "style",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Колко те дразнят предупрежденията и уговорките?",
+        "en": "How much do warnings and disclaimers bother you?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": {
+        "bg": "Изобщо не",
+        "en": "Not at all"
+      },
+      "max": {
+        "bg": "Много",
+        "en": "A lot"
+      },
+      "pair": null
+    },
+    {
+      "id": "uncertainty",
+      "section": "style",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Да казва ли Данчо „Не съм сигурен“, когато наистина не е сигурен?",
+        "en": "Should Dancho say \"I'm not sure\" when it really isn't sure?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "казва честно, когато не е сигурен",
+            "en": "say so honestly when it isn't sure"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "pair_length",
+      "section": "style",
+      "v": 1,
+      "type": "pair",
+      "q": {
+        "bg": "Кой отговор ти харесва повече?",
+        "en": "Which reply do you prefer?"
+      },
+      "hint": {
+        "bg": "Въпрос: „Колко да варя яйце, за да е рохко?“",
+        "en": "Question: \"How long do I boil an egg for a soft yolk?\""
+      },
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": {
+        "a": {
+          "bg": "Около 6 минути във вряща вода. После го сложи под студена вода.",
+          "en": "About 6 minutes in boiling water. Then put it under cold water."
+        },
+        "b": {
+          "bg": "Пусни яйцето във вече вряща вода и го вари 6 минути, а ако е голямо или направо от хладилника, 6 и половина. После веднага го потопи в студена вода, за да спре да се готви и да се бели лесно. При 4–5 минути жълтъкът ще е съвсем течен, а след 8 вече е твърд.",
+          "en": "Lower the egg into water that is already boiling and cook it for 6 minutes, or 6 and a half if it's large or straight from the fridge. Then put it straight into cold water so it stops cooking and peels easily. At 4–5 minutes the yolk is completely runny, and after 8 it's set."
+        }
+      }
+    },
+    {
+      "id": "pair_formality",
+      "section": "style",
+      "v": 1,
+      "type": "pair",
+      "q": {
+        "bg": "Кой отговор ти харесва повече?",
+        "en": "Which reply do you prefer?"
+      },
+      "hint": {
+        "bg": "Въпрос: „Как да си сменя паролата?“",
+        "en": "Question: \"How do I change my password?\""
+      },
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": {
+        "a": {
+          "bg": "Отворете „Настройки“ и изберете „Сигурност“. Там ще намерите опцията „Смяна на паролата“. Препоръчваме новата парола да съдържа поне 12 знака.",
+          "en": "Please open Settings and select Security. There you will find the option Change password. We recommend that the new password contains at least 12 characters."
+        },
+        "b": {
+          "bg": "Лесно е: влез в „Настройки“, после „Сигурност“ и цъкни „Смяна на паролата“. Сложи нещо дълго, поне 12 знака, и си готов.",
+          "en": "Easy: go to Settings, then Security, and hit Change password. Pick something long, 12 characters or more, and you're done."
+        }
+      }
+    },
+    {
+      "id": "pair_lists",
+      "section": "style",
+      "v": 1,
+      "type": "pair",
+      "q": {
+        "bg": "Кой отговор ти харесва повече?",
+        "en": "Which reply do you prefer?"
+      },
+      "hint": {
+        "bg": "Въпрос: „Какво да взема за един ден в планината?“",
+        "en": "Question: \"What should I take for a day in the mountains?\""
+      },
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": {
+        "a": {
+          "bg": "- Вода, поне литър и половина\n- Яке за вятър и дъжд\n- Нещо за хапване\n- Зареден телефон и челник",
+          "en": "- Water, at least a litre and a half\n- A wind and rain jacket\n- Something to eat\n- A charged phone and a head torch"
+        },
+        "b": {
+          "bg": "Вземи поне литър и половина вода и яке за вятър и дъжд, защото горе времето се сменя бързо. Сложи и нещо за хапване, например сандвичи и ядки. Зареди телефона и не забравяй челник, ако може да се забавиш.",
+          "en": "Take at least a litre and a half of water and a jacket for wind and rain, because the weather up there turns quickly. Pack something to eat, sandwiches and nuts for instance. Charge your phone and bring a head torch in case you're out late."
+        }
+      }
+    },
+    {
+      "id": "pair_analogy",
+      "section": "style",
+      "v": 1,
+      "type": "pair",
+      "q": {
+        "bg": "Кой отговор ти харесва повече?",
+        "en": "Which reply do you prefer?"
+      },
+      "hint": {
+        "bg": "Въпрос: „Как действа ваксината?“",
+        "en": "Question: \"How does a vaccine work?\""
+      },
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": {
+        "a": {
+          "bg": "Ваксината е като снимка на крадеца, която показваш на охраната предварително. Тялото научава как изглежда вирусът, без да боледува. Ако истинският дойде, охраната го познава веднага и реагира бързо.",
+          "en": "A vaccine is like showing the security guards a photo of the burglar in advance. Your body learns what the virus looks like without getting ill. If the real one turns up, the guards recognise it at once and act fast."
+        },
+        "b": {
+          "bg": "Ваксината въвежда антиген: отслабен или инактивиран патоген, негов белтък или иРНК, която го кодира. Имунната система образува антитела и В- и Т-клетки памет. При истинска инфекция те разпознават антигена и предизвикват по-бърз и по-силен имунен отговор.",
+          "en": "A vaccine introduces an antigen: a weakened or inactivated pathogen, one of its proteins, or mRNA that encodes it. The immune system produces antibodies and memory B and T cells. On real infection they recognise the antigen and mount a faster, stronger immune response."
+        }
+      }
+    },
+    {
+      "id": "english_terms",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Какво да прави Данчо с английските думи (термини, жаргон)?",
+        "en": "How should Dancho handle English words (terms, slang)?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "translate",
+          "bg": "Да ги превежда",
+          "en": "Translate them",
+          "says": {
+            "bg": "превежда английските термини на български",
+            "en": "translate English terms into Bulgarian"
+          }
+        },
+        {
+          "id": "keep",
+          "bg": "Да ги оставя на английски",
+          "en": "Keep them in English",
+          "says": {
+            "bg": "оставя английските термини на английски",
+            "en": "keep English terms in English"
+          }
+        },
+        {
+          "id": "both",
+          "bg": "И двете",
+          "en": "Both",
+          "says": {
+            "bg": "дава българската дума и английския термин в скоби",
+            "en": "give the Bulgarian word with the English term in brackets"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "spelling",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Да ти поправя ли Данчо правописа и граматиката, когато му пишеш?",
+        "en": "Should Dancho correct your spelling and grammar when you write to it?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "always",
+          "bg": "Да, винаги",
+          "en": "Yes, always",
+          "says": {
+            "bg": "ти поправя правописа и граматиката",
+            "en": "correct your spelling and grammar"
+          }
+        },
+        {
+          "id": "serious",
+          "bg": "Само сериозните грешки",
+          "en": "Only serious mistakes",
+          "says": {
+            "bg": "ти посочва само сериозните правописни грешки",
+            "en": "point out only serious spelling and grammar mistakes"
+          }
+        },
+        {
+          "id": "never",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не ти поправя правописа, освен ако не поискаш",
+            "en": "leave your spelling alone unless you ask"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "directness",
+      "section": "style",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Когато грешиш, колко директно да ти го казва Данчо?",
+        "en": "When you're wrong about something, how directly should Dancho tell you?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "gently",
+          "bg": "Внимателно",
+          "en": "Gently",
+          "says": {
+            "bg": "те поправя внимателно",
+            "en": "correct you gently"
+          }
+        },
+        {
+          "id": "directly",
+          "bg": "Директно",
+          "en": "Directly",
+          "says": {
+            "bg": "ти казва директно, когато грешиш",
+            "en": "tell you directly when you're wrong"
+          }
+        },
+        {
+          "id": "very_directly",
+          "bg": "Много директно",
+          "en": "Very directly",
+          "says": {
+            "bg": "ти казва без заобикалки, когато грешиш",
+            "en": "tell you bluntly when you're wrong"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "subjects",
+      "section": "study",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "По кои предмети ти трябва най-много помощ?",
+        "en": "Which subjects do you need the most help with?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "maths",
+          "bg": "Математика",
+          "en": "Mathematics",
+          "says": null
+        },
+        {
+          "id": "physics",
+          "bg": "Физика",
+          "en": "Physics",
+          "says": null
+        },
+        {
+          "id": "chemistry",
+          "bg": "Химия",
+          "en": "Chemistry",
+          "says": null
+        },
+        {
+          "id": "biology",
+          "bg": "Биология",
+          "en": "Biology",
+          "says": null
+        },
+        {
+          "id": "history",
+          "bg": "История",
+          "en": "History",
+          "says": null
+        },
+        {
+          "id": "geography",
+          "bg": "География",
+          "en": "Geography",
+          "says": null
+        },
+        {
+          "id": "bulgarian",
+          "bg": "Български език и литература",
+          "en": "Bulgarian language and literature",
+          "says": null
+        },
+        {
+          "id": "english",
+          "bg": "Английски",
+          "en": "English",
+          "says": null
+        },
+        {
+          "id": "other_languages",
+          "bg": "Други езици",
+          "en": "Other languages",
+          "says": null
+        },
+        {
+          "id": "informatics",
+          "bg": "Информатика",
+          "en": "Informatics",
+          "says": null
+        },
+        {
+          "id": "economics",
+          "bg": "Икономика",
+          "en": "Economics",
+          "says": null
+        },
+        {
+          "id": "law",
+          "bg": "Право",
+          "en": "Law",
+          "says": null
+        },
+        {
+          "id": "medicine",
+          "bg": "Медицина",
+          "en": "Medicine",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "help_kind",
+      "section": "study",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Каква помощ ти е най-полезна?",
+        "en": "What kind of help is most useful to you?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "explain",
+          "bg": "Обяснение на тема",
+          "en": "Explaining a topic",
+          "says": null
+        },
+        {
+          "id": "solve",
+          "bg": "Решаване на задачи",
+          "en": "Solving problems",
+          "says": null
+        },
+        {
+          "id": "check_homework",
+          "bg": "Проверка на домашни",
+          "en": "Checking homework",
+          "says": null
+        },
+        {
+          "id": "reports",
+          "bg": "Доклади и есета",
+          "en": "Reports and essays",
+          "says": null
+        },
+        {
+          "id": "exam_prep",
+          "bg": "Подготовка за изпит",
+          "en": "Exam preparation",
+          "says": null
+        },
+        {
+          "id": "summaries",
+          "bg": "Резюмета",
+          "en": "Summaries",
+          "says": null
+        },
+        {
+          "id": "translation",
+          "bg": "Превод",
+          "en": "Translation",
+          "says": null
+        },
+        {
+          "id": "flashcards",
+          "bg": "Карти за учене и тестове",
+          "en": "Flashcards and tests",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "steps",
+      "section": "study",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Данчо да ти дава отговора веднага или да те води до него стъпка по стъпка?",
+        "en": "Should Dancho give you the answer straight away, or lead you to it step by step?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "answer",
+          "bg": "Отговора веднага",
+          "en": "The answer straight away",
+          "says": {
+            "bg": "ти дава отговора веднага",
+            "en": "give you the answer straight away"
+          }
+        },
+        {
+          "id": "steps",
+          "bg": "Стъпка по стъпка",
+          "en": "Step by step",
+          "says": {
+            "bg": "те води до отговора стъпка по стъпка",
+            "en": "lead you to the answer step by step"
+          }
+        },
+        {
+          "id": "depends",
+          "bg": "Според задачата",
+          "en": "Depends on the task",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "practice",
+      "section": "study",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Искаш ли упражнения след обяснението?",
+        "en": "Do you want practice questions after an explanation?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "ти дава въпроси за упражнение след обяснението",
+            "en": "give you practice questions after an explanation"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "exam",
+      "section": "study",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Готвиш ли се за изпит (НВО, матура, кандидатстудентски, сесия)? Кой и кога?",
+        "en": "Are you preparing for an exam (NVO, matura, entrance exam, a session)? Which one, and when?"
+      },
+      "hint": {
+        "bg": "Например: матура по БЕЛ, май 2027",
+        "en": "For example: Bulgarian matura, May 2027"
+      },
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "ai_allowed",
+      "section": "study",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Позволяват ли учителите ти да се използва AI?",
+        "en": "Do your teachers allow AI to be used?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "partly",
+          "bg": "Отчасти",
+          "en": "Partly",
+          "says": null
+        },
+        {
+          "id": "dont_know",
+          "bg": "Не знам",
+          "en": "I don't know",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "own_voice",
+      "section": "study",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Колко е важно докладът да звучи като писан от теб?",
+        "en": "In reports, how important is it that the text sounds like you wrote it?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": {
+        "bg": "Без значение",
+        "en": "Doesn't matter"
+      },
+      "max": {
+        "bg": "Много важно",
+        "en": "Very important"
+      },
+      "pair": null
+    },
+    {
+      "id": "report_format",
+      "section": "study",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "В какъв формат предаваш докладите най-често?",
+        "en": "Which report format do you use most often?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "pdf",
+          "bg": "PDF",
+          "en": "PDF",
+          "says": null
+        },
+        {
+          "id": "word",
+          "bg": "Word",
+          "en": "Word",
+          "says": null
+        },
+        {
+          "id": "gdocs",
+          "bg": "Google Docs",
+          "en": "Google Docs",
+          "says": null
+        },
+        {
+          "id": "printed",
+          "bg": "Разпечатан",
+          "en": "Printed",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "citations",
+      "section": "study",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Трябват ли ти източници в докладите? В какъв стил?",
+        "en": "Do you need references and sources in reports? What style?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "none",
+          "bg": "Не ми трябват",
+          "en": "I don't need them",
+          "says": null
+        },
+        {
+          "id": "dont_know",
+          "bg": "Не знам",
+          "en": "I don't know",
+          "says": null
+        },
+        {
+          "id": "apa",
+          "bg": "APA",
+          "en": "APA",
+          "says": {
+            "bg": "цитира източниците в докладите в стил APA",
+            "en": "cite sources in reports in APA style"
+          }
+        },
+        {
+          "id": "numbered",
+          "bg": "Номериран списък",
+          "en": "A numbered list",
+          "says": {
+            "bg": "слага номериран списък с източници в докладите",
+            "en": "add a numbered list of sources to reports"
+          }
+        },
+        {
+          "id": "links",
+          "bg": "Линкове",
+          "en": "Links",
+          "says": {
+            "bg": "дава източниците в докладите като линкове",
+            "en": "give sources in reports as links"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "report_pages",
+      "section": "study",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Колко страници са обикновено докладите ти?",
+        "en": "How many pages are your reports usually?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "up_to_two",
+          "bg": "1–2",
+          "en": "1–2",
+          "says": null
+        },
+        {
+          "id": "three_to_five",
+          "bg": "3–5",
+          "en": "3–5",
+          "says": null
+        },
+        {
+          "id": "six_to_ten",
+          "bg": "6–10",
+          "en": "6–10",
+          "says": null
+        },
+        {
+          "id": "over_ten",
+          "bg": "Над 10",
+          "en": "More than 10",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "study_projects",
+      "section": "study",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Качваш ли учебници или записки в Проекти?",
+        "en": "Do you upload textbooks or notes to Projects?"
+      },
+      "hint": {
+        "bg": "Ако не, кажи ни защо.",
+        "en": "If not, tell us why."
+      },
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "didnt_know",
+          "bg": "Не, не знаех, че може",
+          "en": "No, I didn't know I could",
+          "says": null
+        },
+        {
+          "id": "no_need",
+          "bg": "Не, не ми трябва",
+          "en": "No, I don't need to",
+          "says": null
+        },
+        {
+          "id": "privacy",
+          "bg": "Не, притеснявам се за поверителността",
+          "en": "No, I worry about privacy",
+          "says": null
+        },
+        {
+          "id": "too_hard",
+          "bg": "Не, сложно е",
+          "en": "No, it's too fiddly",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "study_files",
+      "section": "study",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Какви файлове имаш най-често за учене?",
+        "en": "Which file types do you most often have for study?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "notebook_photos",
+          "bg": "Снимки на тетрадка",
+          "en": "Photos of a notebook",
+          "says": null
+        },
+        {
+          "id": "pdf",
+          "bg": "PDF",
+          "en": "PDF",
+          "says": null
+        },
+        {
+          "id": "word",
+          "bg": "Word",
+          "en": "Word",
+          "says": null
+        },
+        {
+          "id": "slides",
+          "bg": "Презентации",
+          "en": "Slides",
+          "says": null
+        },
+        {
+          "id": "links",
+          "bg": "Линкове",
+          "en": "Links",
+          "says": null
+        },
+        {
+          "id": "video",
+          "bg": "Видео",
+          "en": "Video",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "deadline_reminders",
+      "section": "study",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Би ли ти помогнало Данчо да ти напомня за срокове от записките ти?",
+        "en": "Would it help if Dancho reminded you about deadlines from your notes?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "exam_mode",
+      "section": "study",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Би ли ползвал режим, в който Данчо те изпитва преди изпит?",
+        "en": "Would you use a mode where Dancho tests you before an exam?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "flashcards",
+      "section": "study",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Искаш ли карти за учене и тестове, направени от твоите материали?",
+        "en": "Would you like flashcards and tests generated from your materials?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "learn_visual",
+      "section": "study",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "С какво учиш по-лесно?",
+        "en": "What do you learn best with?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "diagrams",
+          "bg": "Схеми",
+          "en": "Diagrams",
+          "says": {
+            "bg": "обяснява със схеми, където може",
+            "en": "explain with diagrams where it can"
+          }
+        },
+        {
+          "id": "tables",
+          "bg": "Таблици",
+          "en": "Tables",
+          "says": {
+            "bg": "подрежда информацията в таблици",
+            "en": "lay information out in tables"
+          }
+        },
+        {
+          "id": "text",
+          "bg": "Текст",
+          "en": "Text",
+          "says": {
+            "bg": "обяснява с текст",
+            "en": "explain in text"
+          }
+        },
+        {
+          "id": "mixed",
+          "bg": "Смесено",
+          "en": "A mix",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "study_frustration",
+      "section": "study",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво те дразни най-много, когато учиш с AI?",
+        "en": "What frustrates you most when studying with AI?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "wrong_help",
+      "section": "study",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Когато не си разбрал тема, какво ти помага най-много?",
+        "en": "When you get a topic wrong, what helps you most?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "another_explanation",
+          "bg": "Друго обяснение",
+          "en": "Another explanation",
+          "says": {
+            "bg": "обяснява наново по различен начин, когато не си разбрал",
+            "en": "explain it a different way when you haven't understood"
+          }
+        },
+        {
+          "id": "example",
+          "bg": "Пример",
+          "en": "An example",
+          "says": {
+            "bg": "дава пример, когато не си разбрал",
+            "en": "give an example when you haven't understood"
+          }
+        },
+        {
+          "id": "simpler",
+          "bg": "По-проста версия",
+          "en": "A simpler version",
+          "says": {
+            "bg": "опростява обяснението, когато не си разбрал",
+            "en": "simplify the explanation when you haven't understood"
+          }
+        },
+        {
+          "id": "visual",
+          "bg": "Видео или картинка",
+          "en": "A video or picture",
+          "says": {
+            "bg": "предлага схема, картинка или видео, когато не си разбрал",
+            "en": "offer a diagram, picture or video when you haven't understood"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "work_tasks",
+      "section": "work",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "За какви задачи използваш Данчо в работата?",
+        "en": "What tasks do you use Dancho for at work?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "emails",
+          "bg": "Имейли",
+          "en": "Emails",
+          "says": null
+        },
+        {
+          "id": "documents",
+          "bg": "Документи",
+          "en": "Documents",
+          "says": null
+        },
+        {
+          "id": "analysis",
+          "bg": "Анализи",
+          "en": "Analysis",
+          "says": null
+        },
+        {
+          "id": "translation",
+          "bg": "Превод",
+          "en": "Translation",
+          "says": null
+        },
+        {
+          "id": "code",
+          "bg": "Код",
+          "en": "Code",
+          "says": null
+        },
+        {
+          "id": "presentations",
+          "bg": "Презентации",
+          "en": "Presentations",
+          "says": null
+        },
+        {
+          "id": "research",
+          "bg": "Проучвания",
+          "en": "Research",
+          "says": null
+        },
+        {
+          "id": "customers",
+          "bg": "Комуникация с клиенти",
+          "en": "Customer communication",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "work_tools",
+      "section": "work",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Какви инструменти използваш в работата?",
+        "en": "What tools do you use at work?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "office",
+          "bg": "Microsoft Office",
+          "en": "Microsoft Office",
+          "says": null
+        },
+        {
+          "id": "google",
+          "bg": "Google Workspace",
+          "en": "Google Workspace",
+          "says": null
+        },
+        {
+          "id": "slack",
+          "bg": "Slack",
+          "en": "Slack",
+          "says": null
+        },
+        {
+          "id": "teams",
+          "bg": "Teams",
+          "en": "Teams",
+          "says": null
+        },
+        {
+          "id": "notion",
+          "bg": "Notion",
+          "en": "Notion",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "integrations",
+      "section": "work",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "С какво най-много искаш Данчо да се свързва?",
+        "en": "What would you most like Dancho to integrate with?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "english_emails",
+      "section": "work",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Пишеш ли често имейли на английски? Да ти помага ли Данчо с тона и учтивостта?",
+        "en": "Do you often write emails in English? Should Dancho help with tone and politeness?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "often_help",
+          "bg": "Често, помагай с тона",
+          "en": "Often, help me with the tone",
+          "says": {
+            "bg": "ти помага с тона и учтивостта на английските имейли",
+            "en": "help with the tone and politeness of your English emails"
+          }
+        },
+        {
+          "id": "often_no",
+          "bg": "Често, но тонът си е мой",
+          "en": "Often, but the tone is mine",
+          "says": {
+            "bg": "не ти пипа тона в английските имейли",
+            "en": "leave the tone of your English emails alone"
+          }
+        },
+        {
+          "id": "rarely",
+          "bg": "Рядко",
+          "en": "Rarely",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "work_data",
+      "section": "work",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Работиш ли с таблици или данни? Какви?",
+        "en": "Do you work with tables or data? What kind?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "templates",
+      "section": "work",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Трябват ли ти шаблони?",
+        "en": "Do you need templates?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "cv",
+          "bg": "CV",
+          "en": "CV",
+          "says": null
+        },
+        {
+          "id": "cover_letter",
+          "bg": "Мотивационно писмо",
+          "en": "Cover letter",
+          "says": null
+        },
+        {
+          "id": "offer",
+          "bg": "Оферта",
+          "en": "Offer",
+          "says": null
+        },
+        {
+          "id": "contract",
+          "bg": "Договор",
+          "en": "Contract",
+          "says": null
+        },
+        {
+          "id": "invoice",
+          "bg": "Фактура",
+          "en": "Invoice",
+          "says": null
+        },
+        {
+          "id": "none",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "confidentiality",
+      "section": "work",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Колко е важна за теб поверителността на това, което споделяш?",
+        "en": "How important is the confidentiality of what you share?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": {
+        "bg": "Без значение",
+        "en": "Doesn't matter"
+      },
+      "max": {
+        "bg": "Много важно",
+        "en": "Very important"
+      },
+      "pair": null
+    },
+    {
+      "id": "pay_work",
+      "section": "work",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Би ли плащал за Данчо за работа? Колко на месец?",
+        "en": "Would you pay for Dancho for work? How much a month?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "up_to_5",
+          "bg": "До 5 €",
+          "en": "Up to €5",
+          "says": null
+        },
+        {
+          "id": "five_to_ten",
+          "bg": "5–10 €",
+          "en": "€5–10",
+          "says": null
+        },
+        {
+          "id": "ten_to_twenty",
+          "bg": "10–20 €",
+          "en": "€10–20",
+          "says": null
+        },
+        {
+          "id": "over_twenty",
+          "bg": "Над 20 €",
+          "en": "More than €20",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "everyday_topics",
+      "section": "life",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Какви ежедневни въпроси задаваш най-често?",
+        "en": "Which everyday questions do you ask most?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "cooking",
+          "bg": "Готвене",
+          "en": "Cooking",
+          "says": null
+        },
+        {
+          "id": "health",
+          "bg": "Здраве",
+          "en": "Health",
+          "says": null
+        },
+        {
+          "id": "travel",
+          "bg": "Пътуване",
+          "en": "Travel",
+          "says": null
+        },
+        {
+          "id": "shopping",
+          "bg": "Пазаруване",
+          "en": "Shopping",
+          "says": null
+        },
+        {
+          "id": "home",
+          "bg": "Дом и ремонти",
+          "en": "Home and repairs",
+          "says": null
+        },
+        {
+          "id": "law_admin",
+          "bg": "Право и администрация",
+          "en": "Law and administration",
+          "says": null
+        },
+        {
+          "id": "finance",
+          "bg": "Финанси",
+          "en": "Finance",
+          "says": null
+        },
+        {
+          "id": "relationships",
+          "bg": "Отношения",
+          "en": "Relationships",
+          "says": null
+        },
+        {
+          "id": "entertainment",
+          "bg": "Развлечения",
+          "en": "Entertainment",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "bulgaria_focus",
+      "section": "life",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Искаш ли отговорите да са съобразени с България (закони, цени, магазини, институции)?",
+        "en": "Do you want answers tailored to Bulgaria (laws, prices, shops, institutions)?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "съобразява отговорите с България: закони, цени, магазини, институции",
+            "en": "tailor answers to Bulgaria: laws, prices, shops, institutions"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "depends",
+          "bg": "Според въпроса",
+          "en": "Depends on the question",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "current_freq",
+      "section": "life",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Колко често питаш за актуални неща (новини, време, цени, събития)?",
+        "en": "How often do you ask about current things (news, weather, prices, events)?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "often",
+          "bg": "Често",
+          "en": "Often",
+          "says": null
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": null
+        },
+        {
+          "id": "rarely",
+          "bg": "Рядко",
+          "en": "Rarely",
+          "says": null
+        },
+        {
+          "id": "never",
+          "bg": "Никога",
+          "en": "Never",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "diet",
+      "section": "life",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "За рецептите: имаш ли хранителни предпочитания или ограничения?",
+        "en": "For recipes: do you have any dietary preferences or restrictions?"
+      },
+      "hint": {
+        "bg": "Ако имаш алергии, напиши към какво в „Друго“.",
+        "en": "If you have allergies, say what to under Other."
+      },
+      "options": [
+        {
+          "id": "none",
+          "bg": "Нямам",
+          "en": "None",
+          "says": null
+        },
+        {
+          "id": "vegetarian",
+          "bg": "Вегетарианец",
+          "en": "Vegetarian",
+          "says": {
+            "bg": "предлага вегетариански рецепти",
+            "en": "suggest vegetarian recipes"
+          }
+        },
+        {
+          "id": "vegan",
+          "bg": "Веган",
+          "en": "Vegan",
+          "says": {
+            "bg": "предлага веган рецепти",
+            "en": "suggest vegan recipes"
+          }
+        },
+        {
+          "id": "gluten_free",
+          "bg": "Без глутен",
+          "en": "Gluten-free",
+          "says": {
+            "bg": "предлага рецепти без глутен",
+            "en": "suggest gluten-free recipes"
+          }
+        },
+        {
+          "id": "allergies",
+          "bg": "Алергии",
+          "en": "Allergies",
+          "says": {
+            "bg": "се съобразява с алергиите ти в рецептите",
+            "en": "take your allergies into account in recipes"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "travel",
+      "section": "life",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Пътуваш ли повече из България или в чужбина?",
+        "en": "Do you travel more within Bulgaria or abroad?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "bulgaria",
+          "bg": "Из България",
+          "en": "Within Bulgaria",
+          "says": null
+        },
+        {
+          "id": "abroad",
+          "bg": "В чужбина",
+          "en": "Abroad",
+          "says": null
+        },
+        {
+          "id": "both",
+          "bg": "И двете",
+          "en": "Both",
+          "says": null
+        },
+        {
+          "id": "rarely",
+          "bg": "Рядко пътувам",
+          "en": "I rarely travel",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "places_links",
+      "section": "life",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Искаш ли Данчо да ти предлага конкретни места, магазини или продукти с линкове?",
+        "en": "Do you want Dancho to suggest specific places, shops or products with links?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "предлага конкретни места, магазини и продукти с линкове",
+            "en": "suggest specific places, shops and products with links"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не препоръчва конкретни магазини и продукти",
+            "en": "hold back from recommending specific shops and products"
+          }
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "personal_finance",
+      "section": "life",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Питаш ли за лични финанси (бюджет, кредити, данъци)?",
+        "en": "Do you ask about personal finance (budget, loans, taxes)?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "often",
+          "bg": "Често",
+          "en": "Often",
+          "says": null
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": null
+        },
+        {
+          "id": "never",
+          "bg": "Не",
+          "en": "Never",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "admin",
+      "section": "life",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Би ли ползвал Данчо за административни неща (документи, срокове, НАП, НОИ, общината)?",
+        "en": "Would you use Dancho for administrative things (documents, deadlines, the NRA, NOI and municipality)?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "health_freq",
+      "section": "health",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Питаш ли Данчо за здраве?",
+        "en": "Do you ask Dancho health questions?"
+      },
+      "hint": {
+        "bg": "По избор, можеш спокойно да го пропуснеш.",
+        "en": "Optional, feel free to skip it."
+      },
+      "options": [
+        {
+          "id": "often",
+          "bg": "Често",
+          "en": "Often",
+          "says": null
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": null
+        },
+        {
+          "id": "never",
+          "bg": "Никога",
+          "en": "Never",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": true,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "health_detail",
+      "section": "health",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Колко подробни да са медицинските отговори?",
+        "en": "How detailed should medical answers be?"
+      },
+      "hint": {
+        "bg": "По избор, можеш спокойно да го пропуснеш.",
+        "en": "Optional, feel free to skip it."
+      },
+      "options": [
+        {
+          "id": "see_doctor",
+          "bg": "Само дали да отида на лекар",
+          "en": "Only whether to see a doctor",
+          "says": {
+            "bg": "при здравни въпроси ти казва само дали да отидеш на лекар",
+            "en": "on health questions, just tell you whether to see a doctor"
+          }
+        },
+        {
+          "id": "general",
+          "bg": "Обща информация",
+          "en": "General information",
+          "says": {
+            "bg": "при здравни въпроси дава обща информация",
+            "en": "give general information on health questions"
+          }
+        },
+        {
+          "id": "specific",
+          "bg": "Конкретни дози и съвети",
+          "en": "Specific doses and advice",
+          "says": {
+            "bg": "при здравни въпроси дава конкретни дози и съвети",
+            "en": "give specific doses and advice on health questions"
+          }
+        }
+      ],
+      "other": true,
+      "optional": true,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "health_remember",
+      "section": "health",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Да помни ли Данчо хронични заболявания или алергии, които споделиш, за да съветва по-безопасно?",
+        "en": "Should Dancho remember chronic conditions or allergies you share, so its advice is safer?"
+      },
+      "hint": {
+        "bg": "По избор, можеш спокойно да го пропуснеш.",
+        "en": "Optional, feel free to skip it."
+      },
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "помни здравословните неща, които споделиш",
+            "en": "remember the health details you share"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не помни здравословните неща, които споделиш",
+            "en": "not remember the health details you share"
+          }
+        },
+        {
+          "id": "ask",
+          "bg": "Да ме пита всеки път",
+          "en": "Ask me each time",
+          "says": {
+            "bg": "те пита всеки път, преди да запомни нещо за здравето ти",
+            "en": "ask each time before remembering anything about your health"
+          }
+        }
+      ],
+      "other": true,
+      "optional": true,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "child_meds",
+      "section": "health",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Питаш ли за лекарства за деца в семейството?",
+        "en": "Do you ask about medicines for children in your family?"
+      },
+      "hint": {
+        "bg": "По избор, можеш спокойно да го пропуснеш.",
+        "en": "Optional, feel free to skip it."
+      },
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "при въпроси за лекарства мисли и за дозите при деца",
+            "en": "keep children's doses in mind on questions about medicines"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": true,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "mental_health",
+      "section": "health",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Питаш ли за психично здраве или стрес? Как да реагира Данчо?",
+        "en": "Do you ask about mental health or stress? How should Dancho respond?"
+      },
+      "hint": {
+        "bg": "По избор, можеш спокойно да го пропуснеш.",
+        "en": "Optional, feel free to skip it."
+      },
+      "options": [
+        {
+          "id": "not_asked",
+          "bg": "Не питам за това",
+          "en": "I don't ask about it",
+          "says": null
+        },
+        {
+          "id": "supportive",
+          "bg": "С подкрепа",
+          "en": "Supportively",
+          "says": {
+            "bg": "при стрес отговаря с разбиране и подкрепа",
+            "en": "respond to stress with understanding and support"
+          }
+        },
+        {
+          "id": "practical",
+          "bg": "Практично",
+          "en": "Practically",
+          "says": {
+            "bg": "при стрес дава практични съвети",
+            "en": "respond to stress with practical advice"
+          }
+        },
+        {
+          "id": "specialist",
+          "bg": "Да ме насочи към специалист",
+          "en": "Direct me to a specialist",
+          "says": {
+            "bg": "при стрес те насочва към специалист",
+            "en": "point you to a specialist when you're struggling"
+          }
+        }
+      ],
+      "other": true,
+      "optional": true,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "health_satisfaction",
+      "section": "health",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Доколко си доволен от здравните отговори на Данчо досега?",
+        "en": "How satisfied are you with Dancho's health answers so far?"
+      },
+      "hint": {
+        "bg": "По избор, можеш спокойно да го пропуснеш.",
+        "en": "Optional, feel free to skip it."
+      },
+      "options": [],
+      "other": false,
+      "optional": true,
+      "unlock": null,
+      "profile": false,
+      "min": {
+        "bg": "Изобщо не",
+        "en": "Not at all"
+      },
+      "max": {
+        "bg": "Напълно",
+        "en": "Completely"
+      },
+      "pair": null
+    },
+    {
+      "id": "writing_kinds",
+      "section": "writing",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Какво пишеш с помощта на Данчо?",
+        "en": "What do you write with Dancho's help?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "essays",
+          "bg": "Есета",
+          "en": "Essays",
+          "says": null
+        },
+        {
+          "id": "posts",
+          "bg": "Публикации",
+          "en": "Posts",
+          "says": null
+        },
+        {
+          "id": "emails",
+          "bg": "Имейли",
+          "en": "Emails",
+          "says": null
+        },
+        {
+          "id": "poems",
+          "bg": "Стихове",
+          "en": "Poems",
+          "says": null
+        },
+        {
+          "id": "stories",
+          "bg": "Разкази",
+          "en": "Stories",
+          "says": null
+        },
+        {
+          "id": "speeches",
+          "bg": "Речи",
+          "en": "Speeches",
+          "says": null
+        },
+        {
+          "id": "cvs",
+          "bg": "CV",
+          "en": "CVs",
+          "says": null
+        },
+        {
+          "id": "descriptions",
+          "bg": "Описания",
+          "en": "Descriptions",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "own_style",
+      "section": "writing",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Искаш ли Данчо да пише в твоя стил?",
+        "en": "Should Dancho write in your style?"
+      },
+      "hint": {
+        "bg": "Можеш да поставиш пример за твой текст в „Друго“.",
+        "en": "You can paste a sample of your writing under Other."
+      },
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "пише в твоя стил",
+            "en": "write in your style"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "ready_or_draft",
+      "section": "writing",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Текстът да е готов за използване или чернова, която да редактираш?",
+        "en": "Should the text be ready to use, or a draft for you to edit?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "ready",
+          "bg": "Готов за използване",
+          "en": "Ready to use",
+          "says": {
+            "bg": "пише текстове, готови за използване",
+            "en": "write text that's ready to use"
+          }
+        },
+        {
+          "id": "draft",
+          "bg": "Чернова",
+          "en": "A draft",
+          "says": {
+            "bg": "пише чернова, която да доизпипаш",
+            "en": "write a draft for you to polish"
+          }
+        },
+        {
+          "id": "depends",
+          "bg": "Според случая",
+          "en": "Depends",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "social",
+      "section": "writing",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Ползваш ли Данчо за публикации в социалните мрежи? В кои?",
+        "en": "Do you use Dancho for social media posts? Which platforms?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "none",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "facebook",
+          "bg": "Facebook",
+          "en": "Facebook",
+          "says": null
+        },
+        {
+          "id": "instagram",
+          "bg": "Instagram",
+          "en": "Instagram",
+          "says": null
+        },
+        {
+          "id": "tiktok",
+          "bg": "TikTok",
+          "en": "TikTok",
+          "says": null
+        },
+        {
+          "id": "linkedin",
+          "bg": "LinkedIn",
+          "en": "LinkedIn",
+          "says": null
+        },
+        {
+          "id": "x",
+          "bg": "X",
+          "en": "X",
+          "says": null
+        },
+        {
+          "id": "youtube",
+          "bg": "YouTube",
+          "en": "YouTube",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "images",
+      "section": "writing",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Генерираш ли изображения? За какво?",
+        "en": "Do you generate images? What for?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "never",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "study",
+          "bg": "За учене",
+          "en": "For study",
+          "says": null
+        },
+        {
+          "id": "work",
+          "bg": "За работа",
+          "en": "For work",
+          "says": null
+        },
+        {
+          "id": "social",
+          "bg": "За социалните мрежи",
+          "en": "For social media",
+          "says": null
+        },
+        {
+          "id": "cards",
+          "bg": "Картички и покани",
+          "en": "Cards and invitations",
+          "says": null
+        },
+        {
+          "id": "fun",
+          "bg": "За забавление",
+          "en": "For fun",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "image_quality",
+      "section": "writing",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Какво мислиш за изображенията, които прави Данчо?",
+        "en": "What do you think of the images Dancho generates?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": {
+        "bg": "Слаби са",
+        "en": "Poor"
+      },
+      "max": {
+        "bg": "Отлични са",
+        "en": "Excellent"
+      },
+      "pair": null
+    },
+    {
+      "id": "voice",
+      "section": "writing",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Би ли ползвал гласови съобщения или отговори, прочетени на глас?",
+        "en": "Would you use voice messages or replies read aloud?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "both",
+          "bg": "И двете",
+          "en": "Both",
+          "says": null
+        },
+        {
+          "id": "voice_in",
+          "bg": "Само да говоря аз",
+          "en": "Only speaking to it",
+          "says": null
+        },
+        {
+          "id": "read_aloud",
+          "bg": "Само да ми чете отговорите",
+          "en": "Only having replies read aloud",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "projects_used",
+      "section": "projects",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Ползвал ли си Проекти?",
+        "en": "Have you used Projects?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "didnt_know",
+          "bg": "Не знаех за тях",
+          "en": "I didn't know about them",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "projects_content",
+      "section": "projects",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво държиш в проектите си?",
+        "en": "What do you keep in your projects?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": {
+        "question": "projects_used",
+        "any": [
+          "yes"
+        ]
+      },
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "projects_count",
+      "section": "projects",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Колко проекта би имал?",
+        "en": "How many projects would you have?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "one",
+          "bg": "1",
+          "en": "1",
+          "says": null
+        },
+        {
+          "id": "two_to_five",
+          "bg": "2–5",
+          "en": "2–5",
+          "says": null
+        },
+        {
+          "id": "five_to_ten",
+          "bg": "5–10",
+          "en": "5–10",
+          "says": null
+        },
+        {
+          "id": "more",
+          "bg": "Повече",
+          "en": "More",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "upload_ease",
+      "section": "projects",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Колко лесно се качват файлове?",
+        "en": "How easy is it to upload files?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": {
+        "bg": "Много трудно",
+        "en": "Very hard"
+      },
+      "max": {
+        "bg": "Много лесно",
+        "en": "Very easy"
+      },
+      "pair": null
+    },
+    {
+      "id": "project_memory",
+      "section": "projects",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Искаш ли Данчо сам да запомня важните неща от разговорите в проекта?",
+        "en": "Do you want Dancho to remember the important things from your chats in a project automatically?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "запомня сам важното от разговорите в проекта",
+            "en": "remember the important points from your project chats on its own"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не запомня нищо от разговорите в проекта без теб",
+            "en": "not remember anything from your project chats without you"
+          }
+        },
+        {
+          "id": "ask",
+          "bg": "Да ме пита първо",
+          "en": "Ask me first",
+          "says": {
+            "bg": "те пита, преди да запомни нещо в проекта",
+            "en": "ask before remembering anything in a project"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "share_project",
+      "section": "projects",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Би ли споделил проект със съученик или колега?",
+        "en": "Would you share a project with a classmate or colleague?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "maybe",
+          "bg": "Може би",
+          "en": "Maybe",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "teacher_project",
+      "section": "projects",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Искаш ли учител да може да създава проект за целия клас?",
+        "en": "Would you like a teacher to be able to create a project for the whole class?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "projects_missing",
+      "section": "projects",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво липсва в Проекти в сравнение с ChatGPT, Claude или Grok?",
+        "en": "What's missing from Projects compared with ChatGPT, Claude or Grok?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "research_used",
+      "section": "research",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Ползвал ли си Проучване? Как мина?",
+        "en": "Have you used Проучване (Research)? How did it go?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "great",
+          "bg": "Да, много добре",
+          "en": "Yes, very well",
+          "says": null
+        },
+        {
+          "id": "ok",
+          "bg": "Да, горе-долу",
+          "en": "Yes, it was OK",
+          "says": null
+        },
+        {
+          "id": "bad",
+          "bg": "Да, не ми хареса",
+          "en": "Yes, I didn't like it",
+          "says": null
+        },
+        {
+          "id": "never",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "didnt_know",
+          "bg": "Не знаех за него",
+          "en": "I didn't know about it",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "research_when",
+      "section": "research",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Кога би пуснал Проучване?",
+        "en": "When would you start a Research run?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "reports",
+          "bg": "За дълги доклади",
+          "en": "Long reports",
+          "says": null
+        },
+        {
+          "id": "comparisons",
+          "bg": "За сравнения",
+          "en": "Comparisons",
+          "says": null
+        },
+        {
+          "id": "decisions",
+          "bg": "За решения",
+          "en": "Decisions",
+          "says": null
+        },
+        {
+          "id": "purchases",
+          "bg": "За покупки",
+          "en": "Purchases",
+          "says": null
+        },
+        {
+          "id": "events",
+          "bg": "За актуални събития",
+          "en": "Current events",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "research_price",
+      "section": "research",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Ясна и приемлива ли ти е цената на едно Проучване?",
+        "en": "Is the price of a Research run clear and acceptable to you?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "clear_ok",
+          "bg": "Ясна е и е приемлива",
+          "en": "Clear and acceptable",
+          "says": null
+        },
+        {
+          "id": "clear_expensive",
+          "bg": "Ясна е, но е скъпо",
+          "en": "Clear, but too expensive",
+          "says": null
+        },
+        {
+          "id": "unclear",
+          "bg": "Не ми е ясна",
+          "en": "It isn't clear to me",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "sources_everyday",
+      "section": "research",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Да цитира ли Данчо източници и в обикновените отговори?",
+        "en": "Should Dancho cite sources in ordinary replies too?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "always",
+          "bg": "Винаги",
+          "en": "Always",
+          "says": {
+            "bg": "цитира източници и в обикновените отговори",
+            "en": "cite sources in ordinary replies too"
+          }
+        },
+        {
+          "id": "facts",
+          "bg": "Само при факти и числа",
+          "en": "Only for facts and figures",
+          "says": {
+            "bg": "цитира източници при факти и числа",
+            "en": "cite sources for facts and figures"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не слага източници, освен ако не поискаш",
+            "en": "leave out sources unless you ask"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "trusted_sources",
+      "section": "research",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "На кои източници вярваш най-много?",
+        "en": "Which sources do you trust most?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "wikipedia",
+          "bg": "Уикипедия",
+          "en": "Wikipedia",
+          "says": {
+            "bg": "цитира и Уикипедия",
+            "en": "draw on Wikipedia"
+          }
+        },
+        {
+          "id": "official",
+          "bg": "Официални институции",
+          "en": "Official institutions",
+          "says": {
+            "bg": "предпочита официални институции като източник",
+            "en": "prefer official institutions as sources"
+          }
+        },
+        {
+          "id": "media",
+          "bg": "Медиите",
+          "en": "The media",
+          "says": {
+            "bg": "цитира и медиите",
+            "en": "draw on the media"
+          }
+        },
+        {
+          "id": "science",
+          "bg": "Научни статии",
+          "en": "Scientific articles",
+          "says": {
+            "bg": "предпочита научни статии като източник",
+            "en": "prefer scientific articles as sources"
+          }
+        },
+        {
+          "id": "forums",
+          "bg": "Форуми",
+          "en": "Forums",
+          "says": {
+            "bg": "търси опит от форумите",
+            "en": "draw on what people say in forums"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "error_freq",
+      "section": "trust",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Колко често Данчо греши така, че да го забележиш?",
+        "en": "How often does Dancho get something wrong in a way you notice?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "often",
+          "bg": "Често",
+          "en": "Often",
+          "says": null
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": null
+        },
+        {
+          "id": "rarely",
+          "bg": "Рядко",
+          "en": "Rarely",
+          "says": null
+        },
+        {
+          "id": "never",
+          "bg": "Никога",
+          "en": "Never",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "error_kinds",
+      "section": "trust",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Какви грешки виждаш?",
+        "en": "What kind of mistakes do you see?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "factual",
+          "bg": "Фактически",
+          "en": "Factual",
+          "says": null
+        },
+        {
+          "id": "calculations",
+          "bg": "В сметките",
+          "en": "Calculations",
+          "says": null
+        },
+        {
+          "id": "translation",
+          "bg": "В превода",
+          "en": "Translation",
+          "says": null
+        },
+        {
+          "id": "misunderstood",
+          "bg": "Не разбира въпроса",
+          "en": "Misunderstanding the question",
+          "says": null
+        },
+        {
+          "id": "invented_sources",
+          "bg": "Измислени източници",
+          "en": "Invented sources",
+          "says": null
+        },
+        {
+          "id": "outdated",
+          "bg": "Остаряла информация",
+          "en": "Out-of-date information",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "trust_level",
+      "section": "trust",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Доколко вярваш на отговорите на Данчо?",
+        "en": "How much do you trust Dancho's answers?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": {
+        "bg": "Изобщо не",
+        "en": "Not at all"
+      },
+      "max": {
+        "bg": "Напълно",
+        "en": "Completely"
+      },
+      "pair": null
+    },
+    {
+      "id": "trust_more",
+      "section": "trust",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво би те накарало да му вярваш повече?",
+        "en": "What would make you trust it more?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "refused",
+      "section": "trust",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Отказвал ли ти е Данчо да помогне с нещо напълно нормално? С какво?",
+        "en": "Has Dancho refused to help with something legitimate? What was it?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "robotic",
+      "section": "trust",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Звучи ли Данчо понякога твърде „машинно“? Кога?",
+        "en": "Does Dancho sometimes sound too machine-like? When?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "impressed",
+      "section": "trust",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Кой отговор напоследък те впечатли най-много?",
+        "en": "Which reply recently impressed you the most?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "disappointed",
+      "section": "trust",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Кой отговор напоследък те разочарова най-много?",
+        "en": "Which reply recently disappointed you the most?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "speed",
+      "section": "trust",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Доколко си доволен от бързината на Данчо?",
+        "en": "How happy are you with Dancho's speed?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": {
+        "bg": "Изобщо не",
+        "en": "Not at all"
+      },
+      "max": {
+        "bg": "Напълно",
+        "en": "Completely"
+      },
+      "pair": null
+    },
+    {
+      "id": "speed_vs_accuracy",
+      "section": "trust",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Какво предпочиташ: по-бавен, но по-точен Данчо, или по-бърз?",
+        "en": "Would you rather Dancho were slower but more accurate, or faster?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "accurate",
+          "bg": "По-бавен и по-точен",
+          "en": "Slower and more accurate",
+          "says": {
+            "bg": "дава предимство на точността пред бързината",
+            "en": "put accuracy ahead of speed"
+          }
+        },
+        {
+          "id": "fast",
+          "bg": "По-бърз",
+          "en": "Faster",
+          "says": {
+            "bg": "дава предимство на бързината",
+            "en": "put speed first"
+          }
+        },
+        {
+          "id": "depends",
+          "bg": "Според въпроса",
+          "en": "Depends on the question",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "levels_clear",
+      "section": "levels",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Ясна ли ти е разликата между нивата Лек, Нормален и Ултра?",
+        "en": "Do you understand the difference between the Лек, Нормален and Ултра levels?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "roughly",
+          "bg": "Горе-долу",
+          "en": "Roughly",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "level_used",
+      "section": "levels",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Кое ниво ползваш най-често?",
+        "en": "Which level do you use most often?"
+      },
+      "hint": {
+        "bg": "Защо него? Можеш да напишеш в „Друго“.",
+        "en": "Why that one? You can say under Other."
+      },
+      "options": [
+        {
+          "id": "light",
+          "bg": "Лек",
+          "en": "Лек (light)",
+          "says": null
+        },
+        {
+          "id": "normal",
+          "bg": "Нормален",
+          "en": "Нормален (normal)",
+          "says": null
+        },
+        {
+          "id": "ultra",
+          "bg": "Ултра",
+          "en": "Ултра (ultra)",
+          "says": null
+        },
+        {
+          "id": "dont_know",
+          "bg": "Не знам",
+          "en": "I don't know",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "auto_level",
+      "section": "levels",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Искаш ли Данчо сам да избира нивото за всеки въпрос?",
+        "en": "Do you want Dancho to choose the level automatically for each question?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "suggest",
+          "bg": "Само да ми предлага",
+          "en": "Only suggest one",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "level_difference",
+      "section": "levels",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Усещаш ли разлика в качеството между нивата?",
+        "en": "Do you notice a difference in quality between the levels?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "big",
+          "bg": "Да, голяма",
+          "en": "Yes, a big one",
+          "says": null
+        },
+        {
+          "id": "small",
+          "bg": "Малка",
+          "en": "A small one",
+          "says": null
+        },
+        {
+          "id": "none",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        },
+        {
+          "id": "not_tried",
+          "bg": "Не съм ги пробвал",
+          "en": "I haven't tried them",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "cost_visibility",
+      "section": "levels",
+      "v": 1,
+      "type": "scale",
+      "q": {
+        "bg": "Колко е важно за теб да виждаш цената или разхода на всеки отговор?",
+        "en": "How important is it to you to see the cost or usage of each reply?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": {
+        "bg": "Без значение",
+        "en": "Doesn't matter"
+      },
+      "max": {
+        "bg": "Много важно",
+        "en": "Very important"
+      },
+      "pair": null
+    },
+    {
+      "id": "device",
+      "section": "app",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "От какво ползваш Данчо най-често?",
+        "en": "Which device do you mostly use Dancho on?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "phone",
+          "bg": "Телефон",
+          "en": "Phone",
+          "says": null
+        },
+        {
+          "id": "computer",
+          "bg": "Компютър",
+          "en": "Computer",
+          "says": null
+        },
+        {
+          "id": "tablet",
+          "bg": "Таблет",
+          "en": "Tablet",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "mobile_app",
+      "section": "app",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Би ли инсталирал мобилно приложение, ако има?",
+        "en": "Would you install a mobile app if there were one?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "maybe",
+          "bg": "Може би",
+          "en": "Maybe",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "theme",
+      "section": "app",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Светла или тъмна тема?",
+        "en": "Do you prefer a light or dark theme?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "light",
+          "bg": "Светла",
+          "en": "Light",
+          "says": null
+        },
+        {
+          "id": "dark",
+          "bg": "Тъмна",
+          "en": "Dark",
+          "says": null
+        },
+        {
+          "id": "auto",
+          "bg": "Според системата",
+          "en": "Follow the system",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "ui_hard",
+      "section": "app",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво е трудно или неясно в интерфейса?",
+        "en": "What is hard or unclear in the interface?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "ui_annoying",
+      "section": "app",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Липсва ли нещо визуално или нещо те дразни?",
+        "en": "Is anything visually missing or annoying?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "suggested_questions",
+      "section": "app",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Ползваш ли предложените въпроси под отговорите?",
+        "en": "Do you use the suggested questions under replies?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "often",
+          "bg": "Често",
+          "en": "Often",
+          "says": null
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": null
+        },
+        {
+          "id": "never",
+          "bg": "Не",
+          "en": "Never",
+          "says": null
+        },
+        {
+          "id": "not_noticed",
+          "bg": "Не съм ги забелязал",
+          "en": "I haven't noticed them",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "export_buttons",
+      "section": "app",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Ползваш ли бутоните „Запази като PDF/Word“?",
+        "en": "Do you use the \"Save as PDF/Word\" buttons?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "often",
+          "bg": "Често",
+          "en": "Often",
+          "says": null
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": null
+        },
+        {
+          "id": "never",
+          "bg": "Не",
+          "en": "Never",
+          "says": null
+        },
+        {
+          "id": "not_noticed",
+          "bg": "Не съм ги забелязал",
+          "en": "I haven't noticed them",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "shortcut_extension",
+      "section": "app",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Би ли ползвал клавишна комбинация или разширение за браузъра?",
+        "en": "Would you use a keyboard shortcut or a browser extension?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "shortcut",
+          "bg": "Клавишна комбинация",
+          "en": "A keyboard shortcut",
+          "says": null
+        },
+        {
+          "id": "extension",
+          "bg": "Разширение",
+          "en": "A browser extension",
+          "says": null
+        },
+        {
+          "id": "both",
+          "bg": "И двете",
+          "en": "Both",
+          "says": null
+        },
+        {
+          "id": "neither",
+          "bg": "Нито едното",
+          "en": "Neither",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "notifications",
+      "section": "app",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Искаш ли известия (например за срокове или завършено Проучване)? Къде?",
+        "en": "Do you want notifications (for example about deadlines or a finished Research run)? Where?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "none",
+          "bg": "Не искам",
+          "en": "None",
+          "says": null
+        },
+        {
+          "id": "email",
+          "bg": "Имейл",
+          "en": "Email",
+          "says": null
+        },
+        {
+          "id": "browser",
+          "bg": "Браузър",
+          "en": "Browser",
+          "says": null
+        },
+        {
+          "id": "app",
+          "bg": "Приложение",
+          "en": "App",
+          "says": null
+        },
+        {
+          "id": "viber",
+          "bg": "Viber",
+          "en": "Viber",
+          "says": null
+        },
+        {
+          "id": "telegram",
+          "bg": "Telegram",
+          "en": "Telegram",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "messengers",
+      "section": "app",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Би ли ползвал Данчо във Viber, Telegram или Messenger?",
+        "en": "Would you use Dancho in Viber, Telegram or Messenger?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "viber",
+          "bg": "Viber",
+          "en": "Viber",
+          "says": null
+        },
+        {
+          "id": "telegram",
+          "bg": "Telegram",
+          "en": "Telegram",
+          "says": null
+        },
+        {
+          "id": "messenger",
+          "bg": "Messenger",
+          "en": "Messenger",
+          "says": null
+        },
+        {
+          "id": "none",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "memory_between",
+      "section": "memory",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Искаш ли Данчо да помни неща за теб между разговорите?",
+        "en": "Do you want Dancho to remember things about you between chats?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "помни неща за теб между разговорите",
+            "en": "remember things about you between chats"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не помни нищо за теб между разговорите",
+            "en": "not remember anything about you between chats"
+          }
+        },
+        {
+          "id": "approved",
+          "bg": "Само каквото одобря",
+          "en": "Only what I approve",
+          "says": {
+            "bg": "помни само това, което одобриш",
+            "en": "remember only what you approve"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "always_remember",
+      "section": "memory",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво винаги да помни Данчо за теб?",
+        "en": "What should Dancho always remember about you?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "never_remember",
+      "section": "memory",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво никога да не помни или да не пита Данчо?",
+        "en": "What should Dancho never remember or ask about?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "see_memory",
+      "section": "memory",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Искаш ли да виждаш и редактираш какво помни Данчо за теб?",
+        "en": "Would you like to see and edit what Dancho remembers about you?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "recall_chats",
+      "section": "memory",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Да ти напомня ли Данчо за предишни разговори, когато са свързани?",
+        "en": "Should Dancho bring up earlier chats when they're relevant?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "ти напомня за предишни разговори, когато са свързани",
+            "en": "bring up earlier chats when they're relevant"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не споменава предишни разговори",
+            "en": "leave earlier chats out of it"
+          }
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "priorities_rank",
+      "section": "priorities",
+      "v": 1,
+      "type": "rank",
+      "q": {
+        "bg": "Подреди по важност:",
+        "en": "Rank these by importance:"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "accuracy",
+          "bg": "Точност",
+          "en": "Accuracy",
+          "says": null
+        },
+        {
+          "id": "speed",
+          "bg": "Бързина",
+          "en": "Speed",
+          "says": null
+        },
+        {
+          "id": "short",
+          "bg": "Кратки отговори",
+          "en": "Short replies",
+          "says": null
+        },
+        {
+          "id": "friendly",
+          "bg": "Приятелски тон",
+          "en": "A friendly tone",
+          "says": null
+        },
+        {
+          "id": "current",
+          "bg": "Актуална информация",
+          "en": "Current information",
+          "says": null
+        },
+        {
+          "id": "files",
+          "bg": "Работа с файлове",
+          "en": "Working with files",
+          "says": null
+        },
+        {
+          "id": "reports",
+          "bg": "Доклади",
+          "en": "Reports",
+          "says": null
+        },
+        {
+          "id": "price",
+          "bg": "Цена",
+          "en": "Price",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "one_feature",
+      "section": "priorities",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Коя ЕДНА нова функция искаш най-много?",
+        "en": "Which ONE new feature would you most like?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "top_features",
+      "section": "priorities",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Избери до 3:",
+        "en": "Choose up to 3:"
+      },
+      "hint": {
+        "bg": "Най-много три.",
+        "en": "Three at most."
+      },
+      "options": [
+        {
+          "id": "voice_mode",
+          "bg": "Гласов режим",
+          "en": "Voice mode",
+          "says": null
+        },
+        {
+          "id": "mobile_app",
+          "bg": "Мобилно приложение",
+          "en": "A mobile app",
+          "says": null
+        },
+        {
+          "id": "google_drive",
+          "bg": "Връзка с Google Drive",
+          "en": "Google Drive integration",
+          "says": null
+        },
+        {
+          "id": "calendar",
+          "bg": "Календар и напомняния",
+          "en": "A calendar and reminders",
+          "says": null
+        },
+        {
+          "id": "flashcards",
+          "bg": "Карти за учене",
+          "en": "Flashcards",
+          "says": null
+        },
+        {
+          "id": "video_lectures",
+          "bg": "Обяснение на видео лекции",
+          "en": "Explaining video lectures",
+          "says": null
+        },
+        {
+          "id": "teacher_mode",
+          "bg": "Режим за учители",
+          "en": "A teacher mode",
+          "says": null
+        },
+        {
+          "id": "shared_projects",
+          "bg": "Споделени проекти",
+          "en": "Shared projects",
+          "says": null
+        },
+        {
+          "id": "offline_notes",
+          "bg": "Офлайн бележки",
+          "en": "Offline notes",
+          "says": null
+        },
+        {
+          "id": "browser_plugin",
+          "bg": "Разширение за браузъра",
+          "en": "A browser plugin",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "improve_topics",
+      "section": "priorities",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "В кои предмети или теми Данчо трябва да стане по-добър?",
+        "en": "Which subjects or topics should Dancho get better at?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "not_needed",
+      "section": "priorities",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво прави Данчо, което изобщо не ти трябва?",
+        "en": "What does Dancho do that you don't need at all?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "if_developer",
+      "section": "priorities",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Ако ти правеше Данчо, какво би променил първо?",
+        "en": "If you were Dancho's developer, what would you change first?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "free_limit",
+      "section": "price",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Стига ли ти безплатният дневен лимит от съобщения?",
+        "en": "Is the free daily message limit enough for you?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "enough",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "mostly",
+          "bg": "Обикновено",
+          "en": "Usually",
+          "says": null
+        },
+        {
+          "id": "not_enough",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "unlimited_price",
+      "section": "price",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Колко би платил на месец за Данчо без ограничения?",
+        "en": "How much would you pay a month for an unlimited Dancho?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "zero",
+          "bg": "0 €",
+          "en": "€0",
+          "says": null
+        },
+        {
+          "id": "up_to_3",
+          "bg": "До 3 €",
+          "en": "Up to €3",
+          "says": null
+        },
+        {
+          "id": "three_to_five",
+          "bg": "3–5 €",
+          "en": "€3–5",
+          "says": null
+        },
+        {
+          "id": "five_to_ten",
+          "bg": "5–10 €",
+          "en": "€5–10",
+          "says": null
+        },
+        {
+          "id": "over_ten",
+          "bg": "Над 10 €",
+          "en": "More than €10",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "billing_model",
+      "section": "price",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Абонамент или плащане според ползването?",
+        "en": "Would you prefer a subscription or pay-as-you-go?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "subscription",
+          "bg": "Абонамент",
+          "en": "Subscription",
+          "says": null
+        },
+        {
+          "id": "payg",
+          "bg": "Според ползването",
+          "en": "Pay-as-you-go",
+          "says": null
+        },
+        {
+          "id": "either",
+          "bg": "Все ми е едно",
+          "en": "Either",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "student_plan",
+      "section": "price",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Би ли платил за студентски план през училището или университета си?",
+        "en": "Would you pay for a student plan through your school or university?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "maybe",
+          "bg": "Може би",
+          "en": "Maybe",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "would_pay_for",
+      "section": "price",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво би те накарало да платиш за Данчо?",
+        "en": "What would make you pay for Dancho?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "nps",
+      "section": "community",
+      "v": 1,
+      "type": "nps",
+      "q": {
+        "bg": "Колко вероятно е да препоръчаш Данчо на приятел?",
+        "en": "How likely are you to recommend Dancho to a friend?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": {
+        "bg": "Изобщо не",
+        "en": "Not at all likely"
+      },
+      "max": {
+        "bg": "Със сигурност",
+        "en": "Extremely likely"
+      },
+      "pair": null
+    },
+    {
+      "id": "nps_why",
+      "section": "community",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Защо тази оценка?",
+        "en": "Why that score?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "heard_from",
+      "section": "community",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Откъде научи за Данчо?",
+        "en": "How did you hear about Dancho?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "friend",
+          "bg": "От приятел",
+          "en": "From a friend",
+          "says": null
+        },
+        {
+          "id": "social",
+          "bg": "От социалните мрежи",
+          "en": "Social media",
+          "says": null
+        },
+        {
+          "id": "school",
+          "bg": "От училище",
+          "en": "School",
+          "says": null
+        },
+        {
+          "id": "search",
+          "bg": "От търсачка",
+          "en": "A search engine",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "beta",
+      "section": "community",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Искаш ли да пробваш новите функции преди всички?",
+        "en": "Would you like to test new features before everyone else?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "contact",
+      "section": "community",
+      "v": 1,
+      "type": "yesno",
+      "q": {
+        "bg": "Може ли да се свържем с теб за кратък разговор за Данчо?",
+        "en": "May we contact you for a short conversation about Dancho?"
+      },
+      "hint": {
+        "bg": "По избор. Пишем ти само ако кажеш „да“.",
+        "en": "Optional. We'll only get in touch if you say yes."
+      },
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": null
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": null
+        }
+      ],
+      "other": false,
+      "optional": true,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "persona",
+      "section": "fun",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Ако Данчо беше човек, какъв да бъде?",
+        "en": "If Dancho were a person, what should it be like?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "teacher",
+          "bg": "Учител",
+          "en": "A teacher",
+          "says": {
+            "bg": "ти обяснява като добър учител",
+            "en": "explain things like a good teacher"
+          }
+        },
+        {
+          "id": "friend",
+          "bg": "Приятел",
+          "en": "A friend",
+          "says": {
+            "bg": "ти говори като приятел",
+            "en": "talk to you like a friend"
+          }
+        },
+        {
+          "id": "assistant",
+          "bg": "Асистент",
+          "en": "An assistant",
+          "says": {
+            "bg": "работи като делови асистент",
+            "en": "work like an efficient assistant"
+          }
+        },
+        {
+          "id": "nerd",
+          "bg": "Зубрачът от класа",
+          "en": "The class nerd",
+          "says": {
+            "bg": "ти говори като умния съученик, който обича подробностите",
+            "en": "talk like the clever classmate who loves the details"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "time_of_day",
+      "section": "fun",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "По кое време на деня пишеш на Данчо най-често?",
+        "en": "What time of day do you write to Dancho most often?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "morning",
+          "bg": "Сутрин",
+          "en": "Morning",
+          "says": null
+        },
+        {
+          "id": "afternoon",
+          "bg": "Следобед",
+          "en": "Afternoon",
+          "says": null
+        },
+        {
+          "id": "evening",
+          "bg": "Вечер",
+          "en": "Evening",
+          "says": null
+        },
+        {
+          "id": "night",
+          "bg": "През нощта",
+          "en": "At night",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "just_chat",
+      "section": "fun",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Пишеш ли понякога на Данчо просто да си поговорите?",
+        "en": "Do you ever write to Dancho just to chat?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "often",
+          "bg": "Често",
+          "en": "Often",
+          "says": null
+        },
+        {
+          "id": "sometimes",
+          "bg": "Понякога",
+          "en": "Sometimes",
+          "says": null
+        },
+        {
+          "id": "never",
+          "bg": "Не",
+          "en": "Never",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "jokes",
+      "section": "fun",
+      "v": 1,
+      "type": "single",
+      "q": {
+        "bg": "Харесва ли ти Данчо да се шегува от време на време?",
+        "en": "Do you like Dancho joking from time to time?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "yes",
+          "bg": "Да",
+          "en": "Yes",
+          "says": {
+            "bg": "се шегува от време на време",
+            "en": "crack the odd joke"
+          }
+        },
+        {
+          "id": "sometimes",
+          "bg": "Рядко и на място",
+          "en": "Rarely, when it fits",
+          "says": {
+            "bg": "се шегува рядко и само на място",
+            "en": "joke only rarely, when it fits"
+          }
+        },
+        {
+          "id": "no",
+          "bg": "Не",
+          "en": "No",
+          "says": {
+            "bg": "не се шегува",
+            "en": "skip the jokes"
+          }
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "fav_topic",
+      "section": "fun",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Коя е любимата ти тема за разговор с Данчо?",
+        "en": "What's your favourite subject or topic to talk to Dancho about?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "mascot",
+      "section": "fun",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Ако Данчо имаше талисман, какъв щеше да е?",
+        "en": "If Dancho had a mascot, what would it be?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "one_word",
+      "section": "fun",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Една дума за Данчо в момента?",
+        "en": "One word for Dancho right now?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "strangest",
+      "section": "fun",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Кой е най-странният въпрос, който си задавал на Данчо?",
+        "en": "What's the strangest question you've asked Dancho?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "learn_bulgaria",
+      "section": "fun",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Какво искаш Данчо да научи за България?",
+        "en": "What's one thing you'd like Dancho to learn about Bulgaria?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "anything_else",
+      "section": "fun",
+      "v": 1,
+      "type": "text",
+      "q": {
+        "bg": "Искаш ли да ни кажеш още нещо?",
+        "en": "Is there anything else you'd like to tell us?"
+      },
+      "hint": null,
+      "options": [],
+      "other": false,
+      "optional": false,
+      "unlock": null,
+      "profile": false,
+      "min": null,
+      "max": null,
+      "pair": null
+    }
+  ]
+}

@@ -14,6 +14,7 @@ mod docs;
 mod figures;
 mod filing;
 mod google;
+mod help;
 mod images;
 mod ingest;
 mod lang;

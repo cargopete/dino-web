@@ -2,6 +2,7 @@
 
 import { useRelease, Version } from "./Version";
 import Link from "next/link";
+import type { HelpProgress } from "@/lib/help";
 import { useI18n } from "@/lib/i18n";
 import type { ChatSummary, Me, ProjectSummary, SnippetPart } from "@/lib/types";
 import { useChatSearch, type ChatSearch } from "@/lib/useChatSearch";
@@ -25,6 +26,8 @@ type Props = {
   onSignOut: () => void;
   onDeleteAccount: () => void;
   onMemory: () => void;
+  onHelp: () => void;
+  help: HelpProgress | null;
   projects: ProjectSummary[];
   projectsFailed: boolean;
   // The project open, or the one the open chat is in.
@@ -68,6 +71,8 @@ export function Sidebar({
   onSignOut,
   onDeleteAccount,
   onMemory,
+  onHelp,
+  help,
   projects,
   projectsFailed,
   activeProject,
@@ -276,7 +281,8 @@ export function Sidebar({
             )}
           </div>
         </nav>
-        <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} onMemory={onMemory} release={release} />
+        <HelpButton progress={help} onOpen={onHelp} />
+        <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} onMemory={onMemory} onHelp={onHelp} release={release} />
       </aside>
     </>
   );
@@ -337,9 +343,34 @@ export function Marked({ parts }: { parts: SnippetPart[] }) {
   );
 }
 
-type AccountProps = { me: Me; onSignOut: () => void; onDeleteAccount: () => void; onMemory: () => void; release: ReturnType<typeof useRelease> };
+// Answering the Help Dancho questions, with how far the person has got.
+function HelpButton({ progress, onOpen }: { progress: HelpProgress | null; onOpen: () => void }) {
+  const { t } = useI18n();
+  const share = progress?.total ? (progress.answered + progress.declined) / progress.total : 0;
+  const r = 9;
+  const round = 2 * Math.PI * r;
+  return (
+    <div className="border-t border-line px-3 pt-3">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-haspopup="dialog"
+        className="flex w-full items-center gap-2.5 rounded-[8px] border border-accent bg-wash-blue px-2.5 py-2 text-left text-sm text-ink transition hover:bg-accent hover:text-bg"
+      >
+        <svg width={22} height={22} viewBox="0 0 22 22" className="shrink-0 -rotate-90" aria-hidden="true">
+          <circle cx={11} cy={11} r={r} fill="none" stroke="currentColor" strokeOpacity={0.2} strokeWidth={2.5} />
+          <circle cx={11} cy={11} r={r} fill="none" stroke="currentColor" strokeWidth={2.5} strokeDasharray={round} strokeDashoffset={round * (1 - share)} strokeLinecap="round" />
+        </svg>
+        <span className="min-w-0 flex-1 leading-snug">{t.helpButton}</span>
+        {progress && <span className="label shrink-0 opacity-70">{t.helpProgress(progress.answered + progress.declined, progress.total)}</span>}
+      </button>
+    </div>
+  );
+}
 
-function Account({ me, onSignOut, onDeleteAccount, onMemory, release }: AccountProps) {
+type AccountProps = { me: Me; onSignOut: () => void; onDeleteAccount: () => void; onMemory: () => void; onHelp: () => void; release: ReturnType<typeof useRelease> };
+
+function Account({ me, onSignOut, onDeleteAccount, onMemory, onHelp, release }: AccountProps) {
   const { t } = useI18n();
   const { used, limit, images_used, images_limit } = me.usage;
   const [menu, setMenu] = useState(false);
@@ -399,6 +430,9 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory, release }: AccountP
             <div className="my-1 border-t border-line" />
             <button type="button" role="menuitem" onClick={pick(onMemory)} aria-haspopup="dialog" className={ITEM}>
               {t.memory}
+            </button>
+            <button type="button" role="menuitem" onClick={pick(onHelp)} aria-haspopup="dialog" className={ITEM}>
+              {t.helpTitle}
             </button>
             <InstallButton className={ITEM} />
             {me.admin && (

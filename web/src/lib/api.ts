@@ -1,6 +1,7 @@
 import { readSse } from "./sse";
 import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, GoogleStatus, Grade, Me, MemoryMode, Model, NewCard, PasswordRequest, PlanUsage, Project, ProjectFile, ProjectFolder, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
 import type { Lang } from "./i18n";
+import type { HelpPage, HelpProgress, HelpResults, HelpValue } from "./help";
 
 // Empty means same origin, through the Next rewrite.
 const BASE = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
@@ -122,6 +123,14 @@ export const api = {
   stopReply: (id: string) => call<void>(`/chats/${id}/stop`, { method: "POST" }),
   memory: () => call<{ memory: string }>("/me/memory"),
   setMemory: (memory: string) => call<{ memory: string }>("/me/memory", { method: "PUT", body: JSON.stringify({ memory }) }),
+  help: {
+    get: () => call<HelpPage>("/help"),
+    progress: () => call<HelpProgress>("/help/progress"),
+    answer: (id: string, value: HelpValue) => call<HelpPage>(`/help/answers/${id}`, { method: "PUT", body: JSON.stringify({ value }) }),
+    put: (id: string, status: "later" | "never") => call<HelpPage>(`/help/answers/${id}`, { method: "PUT", body: JSON.stringify({ status }) }),
+    forget: (id: string) => call<HelpPage>(`/help/answers/${id}`, { method: "DELETE" }),
+    forgetAll: () => call<HelpPage>("/help/answers", { method: "DELETE" }),
+  },
   google: {
     status: () => call<GoogleStatus>("/google"),
     token: () => call<{ access_token: string }>("/google/token", { method: "POST" }),
@@ -206,6 +215,7 @@ export const api = {
   },
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
+    help: () => call<HelpResults>("/admin/help"),
     family: () => call<{ note: string }>("/admin/family"),
     setFamily: (note: string) =>
       call<{ note: string }>("/admin/family", { method: "PUT", body: JSON.stringify({ note }) }),

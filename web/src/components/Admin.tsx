@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Cost, ModelUsage, PasswordRequest, PlanUsage, Trace, TraceTool, UserUsage } from "@/lib/types";
+import { AdminHelp } from "./AdminHelp";
 import { IconChevron } from "./Icons";
 import { Markdown } from "./Markdown";
 
@@ -135,6 +136,7 @@ export function Admin() {
         )}
         {!user && <Usage usage={usage} />}
         {!user && <FamilyNote />}
+        {!user && <AdminHelp />}
         <nav className="mb-6 flex flex-wrap items-center gap-2 text-sm" aria-label="Breadcrumb">
           <button type="button" className={user ? crumb : "text-ink"} onClick={() => {
               setUser(null);
