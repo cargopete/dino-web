@@ -3573,7 +3573,7 @@ async fn research_stops_looking_near_its_cost_cap() {
     let hits = Arc::new(AtomicUsize::new(0));
     let endpoint = fake_serper(hits.clone(), Arc::default()).await;
     let mut first = searching("s1");
-    // $2.60 of Kimi's tokens: past the share of the $3 cap kept for looking.
+    // $2.60 of Kimi's tokens: past the share of even a full plan's $3 cap kept for looking.
     first.insert(
         1,
         ModelEvent::Usage {
@@ -3614,7 +3614,7 @@ async fn research_stops_looking_near_its_cost_cap() {
 }
 
 #[tokio::test]
-async fn the_research_cap_is_whatever_the_deployment_sets() {
+async fn the_research_cap_is_whatever_the_deployment_sets_for_a_full_plan() {
     let factory = scripted(vec![vec![saying("# Weather\n\nA long report.")]]);
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
@@ -3628,12 +3628,115 @@ async fn the_research_cap_is_whatever_the_deployment_sets() {
         "POST",
         &format!("/api/chats/{id}/messages"),
         Some(json!({ "content": "Start the research", "research": true,
-                     "plan": ["How warm is Sofia?"] })),
+                     "plan": ["1?", "2?", "3?", "4?", "5?", "6?", "7?", "8?"] })),
     )
     .await;
     let events = sse_events(&body);
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
     assert_eq!(done["cost"]["cap"], 50.0, "{done}");
+}
+
+#[test]
+fn a_shorter_plan_gets_its_share_of_the_cap() {
+    use crate::chat::plan_cap;
+    assert!(
+        (plan_cap(3.0, 1) - 0.75).abs() < 1e-9,
+        "two questions' worth at least"
+    );
+    assert!((plan_cap(3.0, 2) - 0.75).abs() < 1e-9);
+    assert!((plan_cap(3.0, 4) - 1.5).abs() < 1e-9);
+    assert!((plan_cap(3.0, 8) - 3.0).abs() < 1e-9);
+    assert!(
+        (plan_cap(3.0, 10) - 3.0).abs() < 1e-9,
+        "never past the whole cap"
+    );
+}
+
+#[tokio::test]
+async fn a_quick_question_with_research_on_is_answered_without_a_plan() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits.clone(), Arc::default()).await;
+    let factory = scripted(vec![
+        vec![
+            searching("s1"),
+            saying("Това не иска проучване. В Павликени е слънчево, 12 °C [1]."),
+        ],
+        vec![saying("Утре също.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app =
+        api::router(Engine::new(pool, tools, factory.clone()).with_model("kimi-k3.1-pro".into()));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Какво е времето в Павликени?", "research": true })),
+    )
+    .await;
+    assert!(
+        factory
+            .prompt
+            .lock()
+            .unwrap()
+            .contains("needed no research")
+    );
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(offered.contains(&"plan_research".to_owned()), "{offered:?}");
+    assert!(offered.contains(&"web_search".to_owned()), "{offered:?}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    let content = done["content"].as_str().unwrap();
+    assert!(content.contains("12 °C"), "{content}");
+    assert!(!content.contains("research-plan"));
+    assert!(done["cost"].get("cap").is_none(), "{done}");
+    assert!(events.iter().all(|(n, _)| n != "document"), "no report");
+
+    // Answered like any reply, so the next turn has it as history.
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "А утре?" })),
+    )
+    .await;
+    assert!(factory.restored.lock().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_plan_drafted_beside_a_search_looks_nothing_up() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits.clone(), Arc::default()).await;
+    let mut round = calling(
+        "p1",
+        "plan_research",
+        json!({ "questions": ["How warm is Sofia?", "Will it rain?"] }),
+    );
+    round.insert(1, searching("s1").remove(0));
+    let factory = scripted(vec![vec![round, saying("never reached")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(pool, tools, factory));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Research the weather", "research": true })),
+    )
+    .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let events = sse_events(&body);
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert!(
+        done["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("```research-plan"),
+        "{done}"
+    );
 }
 
 #[tokio::test]
@@ -3649,11 +3752,11 @@ async fn a_research_plan_is_approved_then_searched_far_more_within_its_cap() {
     let mut round: Vec<ModelEvent> = (0..12)
         .flat_map(|i| searching(&format!("s{i}")).into_iter().take(1))
         .collect();
-    // About $1 of Kimi's tokens so far: under the cap, and listed on the reply.
+    // About $0.50 of Kimi's tokens so far: under a two-question plan's cap, and listed on the reply.
     round.push(ModelEvent::Usage {
         usage: dancho_protocol::TokenUsage {
-            input_tokens: 200_000,
-            output_tokens: 10_000,
+            input_tokens: 100_000,
+            output_tokens: 5_000,
             ..Default::default()
         },
     });
@@ -3677,10 +3780,12 @@ async fn a_research_plan_is_approved_then_searched_far_more_within_its_cap() {
         Some(json!({ "content": "Research the weather", "research": true })),
     )
     .await;
-    assert_eq!(
-        *factory.tools_offered.lock().unwrap(),
-        ["plan_research"],
-        "the plan is drafted alone"
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .contains(&"plan_research".to_owned())
     );
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     let events = sse_events(&body);
@@ -3692,7 +3797,7 @@ async fn a_research_plan_is_approved_then_searched_far_more_within_its_cap() {
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
     assert_eq!(
         done["content"],
-        "```research-plan\n{\"questions\":[\"How warm is Sofia?\",\"Will it rain?\"]}\n```"
+        "```research-plan\n{\"cap\":3.0,\"questions\":[\"How warm is Sofia?\",\"Will it rain?\"]}\n```"
     );
     assert!(
         done["cost"].get("cap").is_none(),
@@ -3726,14 +3831,14 @@ async fn a_research_plan_is_approved_then_searched_far_more_within_its_cap() {
     let events = sse_events(&body);
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
     let cost = &done["cost"];
-    assert_eq!(cost["cap"], 3.0);
-    assert!((cost["usd"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{cost}");
+    assert_eq!(cost["cap"], 0.75, "two questions' share of $3");
+    assert!((cost["usd"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{cost}");
     let report = events.iter().find(|(n, _)| n == "document").unwrap();
     assert_eq!(report.1["title"], "Weather");
     let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
     let stored: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
-        stored["messages"][3]["cost"]["cap"], 3.0,
+        stored["messages"][3]["cost"]["cap"], 0.75,
         "kept with the reply"
     );
     let (_, body) = send(
