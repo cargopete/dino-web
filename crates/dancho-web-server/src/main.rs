@@ -494,7 +494,13 @@ fn cors(app_url: &str) -> anyhow::Result<CorsLayer> {
     Ok(CorsLayer::new()
         .allow_origin(HeaderValue::from_str(app_url).context("DANCHO_WEB_APP_URL")?)
         .allow_credentials(true)
-        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
         // An upload names its file in `x-filename`; refused here, the browser never sends it.
         .allow_headers([
             header::CONTENT_TYPE,

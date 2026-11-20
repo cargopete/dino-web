@@ -203,7 +203,7 @@ export function HelpDancho({ onProgress, onClose }: Props) {
   } else if (pause?.kind === "today" || !current) {
     body = (
       <Centre>
-        <p className="mb-6 text-[1.05rem] text-ink">{current ? t.helpDoneToday : t.helpAllDone}</p>
+        <p className="mb-6 text-[1.05rem] text-ink">{!current ? t.helpAllDone : failed ? t.helpDoneUnsaved : t.helpDoneToday}</p>
         <button type="button" autoFocus onClick={() => dialog.current?.close()} className="w-fit rounded-[6px] border border-line-hi px-4 py-1.5 text-sm text-ink hover:border-accent hover:text-accent">
           {t.close}
         </button>

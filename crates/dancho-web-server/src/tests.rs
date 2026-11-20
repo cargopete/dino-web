@@ -6714,6 +6714,50 @@ async fn a_cross_origin_upload_may_name_its_file() {
 }
 
 #[tokio::test]
+async fn every_method_the_web_app_sends_passes_the_preflight() {
+    let sources = [
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web/src/lib/api.ts"
+        )),
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web/src/components/AuthGate.tsx"
+        )),
+    ];
+    let mut methods: Vec<&str> = sources
+        .iter()
+        .flat_map(|s| s.split("method: \"").skip(1))
+        .filter_map(|rest| rest.split_once('"').map(|(m, _)| m))
+        .collect();
+    methods.sort_unstable();
+    methods.dedup();
+    assert!(methods.contains(&"PUT"), "{methods:?}");
+    for method in methods {
+        let app = Router::new()
+            .route("/api/x", axum::routing::any(|| async { "" }))
+            .layer(crate::cors("https://dancho.online").unwrap());
+        let request = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/x")
+            .header("origin", "https://dancho.online")
+            .header("access-control-request-method", method)
+            .header("access-control-request-headers", "content-type")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let allowed = response.headers()["access-control-allow-methods"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            allowed.split(',').any(|m| m.trim() == method),
+            "{method} not in {allowed}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_range_request_preflight_is_cached() {
     let app = Router::new()
         .route("/api/files/f", axum::routing::get(|| async { "" }))
@@ -6728,6 +6772,36 @@ async fn a_range_request_preflight_is_cached() {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.headers()["access-control-max-age"], "7200");
+}
+
+#[tokio::test]
+async fn the_first_reply_names_the_chat_without_calling_it_a_new_subject() {
+    let factory = scripted(vec![vec![saying(
+        "Oak, by the look of it.\n<topic>Дъбов скрин</topic>",
+    )]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Is this chest real oak?" })),
+    )
+    .await;
+    let titles: Vec<Value> = sse_events(&body)
+        .into_iter()
+        .filter(|(name, _)| name == "title")
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert_eq!(
+        titles[1],
+        json!({ "title": "Дъбов скрин", "changed": false })
+    );
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(stored["title"], "Дъбов скрин");
 }
 
 #[tokio::test]

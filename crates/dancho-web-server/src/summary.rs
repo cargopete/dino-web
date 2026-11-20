@@ -38,7 +38,7 @@ const OVERVIEW_PROMPT: &str = "You write a short overview of a person's study pr
     summaries of its files, so that a question about the whole collection can be answered. Write \
     three to six sentences of plain prose, no headings or lists: what the project is about, how \
     its files are organised, and its main topics, naming the files that cover each where that \
-    helps.";
+    helps. No labels such as Summary or Topics.";
 
 /// The person reads these on the project page: Bulgarian for a Bulgarian file or for a project
 /// whose files were added with the interface in Bulgarian.
@@ -291,7 +291,7 @@ async fn overview(engine: &Engine, project: &str, due: i64) -> anyhow::Result<()
             .await?;
         let prompt = in_language(OVERVIEW_PROMPT, written_in(&input, &lang));
         match ask(engine, &prompt, input, MAX_OVERVIEW_CHARS).await {
-            Ok(text) => text,
+            Ok(text) => plain(&text),
             Err(error) => {
                 // Given up until the files change again, so a failing model is not asked in a loop.
                 tracing::info!(project, "no project overview: {error}");
@@ -391,13 +391,49 @@ pub async fn overview_of(pool: &SqlitePool, project: &str) -> anyhow::Result<Str
             .bind(project)
             .fetch_optional(pool)
             .await?
+            .map(|text: String| plain(&text))
             .unwrap_or_default(),
     )
+}
+
+/// An overview as prose, for a model that answers in the file summaries' labelled form anyway.
+fn plain(text: &str) -> String {
+    let topics = if Lang::of_text(text) == Lang::Bg {
+        "Теми"
+    } else {
+        "Topics"
+    };
+    text.lines()
+        .map(|line| {
+            if let Some(listed) = labelled(line, &["topics", "теми", "основни теми"])
+            {
+                format!("{topics}: {listed}")
+            } else {
+                labelled(line, &["summary", "резюме", "обобщение"])
+                    .unwrap_or_else(|| line.to_owned())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overview_drops_the_labels_a_model_echoes() {
+        assert_eq!(
+            plain("Summary: Проектът е за генетика.\nTopics: Закони на Мендел; кръстоски"),
+            "Проектът е за генетика.\nТеми: Закони на Мендел; кръстоски"
+        );
+        assert_eq!(
+            plain("The project covers rent."),
+            "The project covers rent."
+        );
+    }
 
     #[test]
     fn a_reply_gives_its_summary_and_topics_in_either_language() {
