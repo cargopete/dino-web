@@ -7,7 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { LangToggle } from "./LangToggle";
 import { Markdown } from "./Markdown";
 
-type Phase = "ready" | "waiting" | "asking" | "thinking" | "answering" | "reading" | "writing" | "done" | "failed";
+type Phase = "ready" | "waiting" | "asking" | "thinking" | "searching" | "answering" | "reading" | "writing" | "done" | "failed";
 type Card = { text: string; phase: Phase; started: number; ended: number; cost: number | null; error: string | null };
 type Gate = { kind: "loading" } | { kind: "out" } | { kind: "off" } | { kind: "ok"; models: ChorusModel[] };
 
@@ -81,7 +81,10 @@ export function Chorus() {
         const at = performance.now();
         const summary = e.model === SUMMARY;
         if (summary) update(SUMMARY, (c) => (c.phase === "waiting" ? { phase: "reading", started: at } : {}));
-        if (e.kind === "thinking") update(e.model, () => ({ phase: "thinking" }));
+        if (e.kind === "thinking" || e.kind === "searching") {
+          const phase = e.kind;
+          update(e.model, () => ({ phase }));
+        }
         else if (e.kind === "text")
           update(e.model, (c) => ({ phase: summary ? "writing" : "answering", text: c.text + e.text }));
         else if (e.kind === "cost") update(e.model, () => ({ cost: Number(e.text) }));
@@ -185,7 +188,7 @@ export function Chorus() {
 
       <section className="grid items-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))]" aria-live="polite">
         {models.map((m) => (
-          <ModelCard key={m.id} name={m.name} card={cards[m.id] ?? blank("ready")} now={now} />
+          <ModelCard key={m.id} name={m.name} search={m.search !== false} card={cards[m.id] ?? blank("ready")} now={now} />
         ))}
       </section>
       <p className="label mt-10 border-t border-line pt-4 text-faint">{t.chorusFooter}</p>
@@ -218,11 +221,15 @@ function Body({ card, text }: { card: Card; text: string }) {
   );
 }
 
-function ModelCard({ name, card, now }: { name: string; card: Card; now: number }) {
+function ModelCard({ name, search, card, now }: { name: string; search: boolean; card: Card; now: number }) {
+  const { t } = useI18n();
   return (
     <article className="min-h-36 rounded-[10px] border border-line bg-elev px-5 pt-5 pb-4">
       <header className="mb-3 flex items-baseline justify-between gap-3 border-b border-line pb-3">
-        <h2 className="label text-rust">{name}</h2>
+        <h2 className="label text-rust">
+          {name}
+          {!search && <span className="text-faint"> · {t.chorusNoSearch}</span>}
+        </h2>
         <State card={card} now={now} />
       </header>
       <Body card={card} text={card.text} />
