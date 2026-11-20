@@ -330,6 +330,13 @@ struct Research {
     side_usd: f64,
 }
 
+impl Research {
+    /// The reply is a plan; a quick question answered directly is not.
+    fn drafted(&self) -> bool {
+        self.planning && self.plan.is_some()
+    }
+}
+
 impl Draft {
     /// What this reply has cost so far, at list price.
     fn spent(&self) -> f64 {
@@ -1439,7 +1446,7 @@ impl Engine {
         } = draft;
         let finished = matches!(ending, Ending::Finished);
         let truncated = matches!(ending, Ending::Truncated);
-        if finished && !research.planning {
+        if finished && !research.drafted() {
             self.own_up(&mut text, &made, unchecked, lang, &mut recorder)
                 .await;
             if let Some(project) = &project {
@@ -1485,7 +1492,7 @@ impl Engine {
             }
             // A drafted plan is not history: the research it starts reads it as text.
             if let (Ending::Finished, Some(session), false) =
-                (&ending, session.as_mut(), research.planning)
+                (&ending, session.as_mut(), research.drafted())
             {
                 self.save_history(session.as_mut(), &chat.id, &reply.id)
                     .await?;
@@ -1942,7 +1949,7 @@ impl Engine {
             sees_pages: false,
             returned: 0,
             deadline: Instant::now()
-                + if ask.research {
+                + if ask.research && ask.plan.is_some() {
                     Limits::RESEARCH.time
                 } else {
                     self.research_budget
@@ -1956,7 +1963,8 @@ impl Engine {
             resume: false,
             covered: false,
             must_cover: Vec::new(),
-            limits: if ask.research {
+            // Until a plan is approved, a research reply is a plan or a quick answer.
+            limits: if ask.research && ask.plan.is_some() {
                 Limits::RESEARCH
             } else {
                 Limits::REPLY
@@ -2019,17 +2027,17 @@ impl Engine {
         }
         if ask.research {
             match &ask.plan {
-                // The plan is drafted alone, so the person can change it before
-                // minutes and dollars go on it.
+                // The plan comes first, so the person can change it before minutes
+                // and dollars go on it; a quick question is answered with the usual tools.
                 None => {
                     prompt.push_str(PLANNING_RULE);
-                    tools = vec![plan_definition()];
+                    tools.push(plan_definition());
                     draft.research.planning = true;
                 }
                 Some(plan) => {
                     prompt.push_str(&research_rule(plan));
                     draft.research.plan = Some(plan.clone());
-                    draft.research.cap = Some(self.research_cap);
+                    draft.research.cap = Some(plan_cap(self.research_cap, plan.len()));
                 }
             }
         }
@@ -2557,6 +2565,10 @@ impl Engine {
                     return cut_off(draft, continuations);
                 }
             }
+            // Nothing is looked up for a plan the person has yet to see.
+            if draft.research.planning && calls.iter().any(|c| c.name == PLAN_RESEARCH) {
+                calls.retain(|c| c.name == PLAN_RESEARCH);
+            }
             for id in &announced {
                 if !calls.iter().any(|call| call.id == *id) {
                     let cut = Event::ToolDone {
@@ -2654,7 +2666,7 @@ impl Engine {
             if draft.research.planning
                 && let Some(plan) = &draft.research.plan
             {
-                draft.text = plan_block(plan);
+                draft.text = plan_block(plan, self.research_cap);
                 return Ending::Finished;
             }
             input = TurnInput::ToolResults {
@@ -5928,7 +5940,8 @@ fn plan_definition() -> ToolDefinition {
     ToolDefinition {
         name: PLAN_RESEARCH.into(),
         description: "Set out the research before looking anything up: the sub-questions \
-                      that together answer the request. The person sees them as the plan."
+                      that together answer the request. The person sees them as the plan. \
+                      Not for a quick question, which is answered directly."
             .into(),
         input_schema: json!({
             "type": "object",
@@ -5962,9 +5975,13 @@ pub fn plan_questions(list: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The planning reply: the plan as a block the browser shows for editing.
-fn plan_block(plan: &[String]) -> String {
-    format!("```research-plan\n{}\n```", json!({ "questions": plan }))
+/// The planning reply: the plan as a block the browser shows for editing, with
+/// the cap of a full plan, which the browser scales as `plan_cap` does.
+fn plan_block(plan: &[String], cap: f64) -> String {
+    format!(
+        "```research-plan\n{}\n```",
+        json!({ "questions": plan, "cap": cap })
+    )
 }
 
 fn research_plan(call: &ToolCall) -> Result<(String, String), String> {
@@ -5991,12 +6008,29 @@ fn research_plan(call: &ToolCall) -> Result<(String, String), String> {
 pub const RESEARCH_CAP_USD: f64 = 3.0;
 /// Of the cap, what looking things up may take; the rest is for writing.
 const GATHER_SHARE: f64 = 0.8;
+/// Sub-questions that get the whole cap; a shorter plan gets its share (#331).
+const FULL_PLAN: u32 = 8;
 
-const PLANNING_RULE: &str = "\n\nThe person switched on Research: they want a long, thorough \
-     and fully cited report and will wait several minutes for it. First the plan, which they \
-     will see and may change before the research starts: call plan_research once with four to \
-     eight sub-questions, in their language, that together answer the request, drawing on the \
-     project's files where there are any. Do not look anything up and write nothing else now.";
+/// What a plan of `questions` may spend, of the cap for a full plan. Never
+/// less than two questions' worth, which is a plan's least.
+pub fn plan_cap(full: f64, questions: usize) -> f64 {
+    let counted = u32::try_from(questions)
+        .unwrap_or(FULL_PLAN)
+        .clamp(2, FULL_PLAN);
+    full * f64::from(counted) / f64::from(FULL_PLAN)
+}
+
+const PLANNING_RULE: &str = "\n\nThe person switched on Research, which makes a long, thorough \
+     and fully cited report over several minutes, at a cost. First decide whether the request \
+     needs that. A quick factual or live-data question does not: the weather, the time, an \
+     exchange rate or a price, one fact, a definition, a short calculation. Answer such a \
+     question directly as an ordinary reply, with the tools as usual, beginning with one short \
+     sentence in their language saying it needed no research, and do not call plan_research. \
+     Anything that needs several sources gets the plan, which they will see and may change \
+     before the research starts: call plan_research once, alone, with two to eight \
+     sub-questions, as many as the request needs, in their language, that together answer \
+     it, drawing on the project's files where there are any. Then look nothing up and write \
+     nothing else.";
 
 fn research_rule(plan: &[String]) -> String {
     let listed: Vec<String> = plan
