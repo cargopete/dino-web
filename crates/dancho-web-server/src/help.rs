@@ -136,6 +136,27 @@ impl Bank {
                 .section(&question.section)
                 .is_some_and(|s| open(&s.unlock))
     }
+
+    /// Shown now or still able to be: no answer so far has ruled it out.
+    fn possible(&self, question: &Question, answers: &Answers) -> bool {
+        let open = |unlock: &Option<Unlock>| {
+            unlock
+                .as_ref()
+                .is_none_or(|u| match answers.get(&u.question) {
+                    Some(a) if a.status == "answered" => {
+                        a.choices().iter().any(|c| u.any.iter().any(|w| w == c))
+                    }
+                    Some(a) if a.status == "never" => false,
+                    _ => self
+                        .question(&u.question)
+                        .is_none_or(|gate| self.possible(gate, answers)),
+                })
+        };
+        open(&question.unlock)
+            && self
+                .section(&question.section)
+                .is_some_and(|s| open(&s.unlock))
+    }
 }
 
 pub static BANK: LazyLock<Bank> = LazyLock::new(|| {
@@ -204,10 +225,15 @@ fn progress(bank: &Bank, answers: &Answers) -> Progress {
             .filter(|q| answers.get(&q.id).is_some_and(|a| a.status == status))
             .count()
     };
+    // Counted out of every question that may still come, so answering never adds to the total.
     Progress {
         answered: with("answered"),
         declined: with("never"),
-        total: shown.len(),
+        total: bank
+            .questions
+            .iter()
+            .filter(|q| bank.possible(q, answers))
+            .count(),
     }
 }
 
@@ -762,24 +788,39 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_section_counts_once_unlocked() {
+    fn the_total_only_shrinks_as_answers_rule_questions_out() {
         let bank = &*BANK;
-        let (gate, section) = bank
+        let gate = bank
             .sections
             .iter()
-            .find_map(|s| s.unlock.as_ref().map(|u| (u, s)))
+            .find_map(|s| s.unlock.as_ref())
             .unwrap();
-        let none = Answers::new();
-        let before = progress(bank, &none).total;
+        let before = progress(bank, &Answers::new());
+        assert_eq!(before.total, bank.questions.len());
         let opened: Answers = [given(&gate.question, json!({ "choices": [gate.any[0]] }))].into();
         let after = progress(bank, &opened);
-        let inside = bank
-            .questions
-            .iter()
-            .filter(|q| q.section == section.id)
-            .count();
-        assert!(after.total >= before + inside.min(1), "{before} {after:?}");
+        assert!(after.total <= before.total, "{after:?}");
         assert_eq!(after.answered, 1);
+        let section = bank
+            .sections
+            .iter()
+            .find(|s| s.unlock.as_ref().is_some_and(|u| std::ptr::eq(u, gate)))
+            .unwrap();
+        assert!(
+            bank.questions
+                .iter()
+                .filter(|q| q.section == section.id && q.unlock.is_none())
+                .all(|q| bank.possible(q, &opened))
+        );
+        let elsewhere = bank
+            .question(&gate.question)
+            .unwrap()
+            .options
+            .iter()
+            .find(|o| !gate.any.contains(&o.id))
+            .unwrap();
+        let closed: Answers = [given(&gate.question, json!({ "choices": [elsewhere.id] }))].into();
+        assert!(progress(bank, &closed).total < before.total);
     }
 
     #[test]

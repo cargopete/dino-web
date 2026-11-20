@@ -291,6 +291,12 @@
           "says": null
         },
         {
+          "id": "job_seeking",
+          "bg": "Безработен / търся работа",
+          "en": "Unemployed or looking for work",
+          "says": null
+        },
+        {
           "id": "parent",
           "bg": "Родител",
           "en": "Parent",
@@ -1345,8 +1351,8 @@
       "v": 1,
       "type": "pair",
       "q": {
-        "bg": "Кой отговор ти харесва повече?",
-        "en": "Which reply do you prefer?"
+        "bg": "Кой отговор ти харесва повече? (дължина)",
+        "en": "Which reply do you prefer? (length)"
       },
       "hint": {
         "bg": "Въпрос: „Колко да варя яйце, за да е рохко?“",
@@ -1376,8 +1382,8 @@
       "v": 1,
       "type": "pair",
       "q": {
-        "bg": "Кой отговор ти харесва повече?",
-        "en": "Which reply do you prefer?"
+        "bg": "Кой отговор ти харесва повече? (тон)",
+        "en": "Which reply do you prefer? (tone)"
       },
       "hint": {
         "bg": "Въпрос: „Как да си сменя паролата?“",
@@ -1407,8 +1413,8 @@
       "v": 1,
       "type": "pair",
       "q": {
-        "bg": "Кой отговор ти харесва повече?",
-        "en": "Which reply do you prefer?"
+        "bg": "Кой отговор ти харесва повече? (списък или текст)",
+        "en": "Which reply do you prefer? (list or prose)"
       },
       "hint": {
         "bg": "Въпрос: „Какво да взема за един ден в планината?“",
@@ -1438,8 +1444,8 @@
       "v": 1,
       "type": "pair",
       "q": {
-        "bg": "Кой отговор ти харесва повече?",
-        "en": "Which reply do you prefer?"
+        "bg": "Кой отговор ти харесва повече? (сравнения)",
+        "en": "Which reply do you prefer? (analogies)"
       },
       "hint": {
         "bg": "Въпрос: „Как действа ваксината?“",
@@ -1850,13 +1856,63 @@
       "pair": null
     },
     {
-      "id": "exam",
+      "id": "exam_kind",
+      "section": "study",
+      "v": 1,
+      "type": "multi",
+      "q": {
+        "bg": "Готвиш ли се за изпит?",
+        "en": "Are you preparing for an exam?"
+      },
+      "hint": null,
+      "options": [
+        {
+          "id": "nvo",
+          "bg": "НВО",
+          "en": "NVO",
+          "says": null
+        },
+        {
+          "id": "matura",
+          "bg": "Матура",
+          "en": "Matura",
+          "says": null
+        },
+        {
+          "id": "entrance",
+          "bg": "Кандидатстудентски",
+          "en": "Entrance exam",
+          "says": null
+        },
+        {
+          "id": "session",
+          "bg": "Сесия",
+          "en": "University session",
+          "says": null
+        },
+        {
+          "id": "none",
+          "bg": "Не, в момента не",
+          "en": "Not right now",
+          "says": null
+        }
+      ],
+      "other": true,
+      "optional": false,
+      "unlock": null,
+      "profile": true,
+      "min": null,
+      "max": null,
+      "pair": null
+    },
+    {
+      "id": "exam_when",
       "section": "study",
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Готвиш ли се за изпит (НВО, матура, кандидатстудентски, сесия)? Кой и кога?",
-        "en": "Are you preparing for an exam (NVO, matura, entrance exam, a session)? Which one, and when?"
+        "bg": "Кога е изпитът и по какъв предмет?",
+        "en": "When is the exam, and in what subject?"
       },
       "hint": {
         "bg": "Например: матура по БЕЛ, май 2027",
@@ -1865,7 +1921,15 @@
       "options": [],
       "other": false,
       "optional": false,
-      "unlock": null,
+      "unlock": {
+        "question": "exam_kind",
+        "any": [
+          "nvo",
+          "matura",
+          "entrance",
+          "session"
+        ]
+      },
       "profile": true,
       "min": null,
       "max": null,
@@ -1877,8 +1941,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Позволяват ли учителите ти да се използва AI?",
-        "en": "Do your teachers allow AI to be used?"
+        "bg": "Разрешават ли ти учителите да ползваш AI?",
+        "en": "Do your teachers let you use AI?"
       },
       "hint": null,
       "options": [

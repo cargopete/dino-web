@@ -25,6 +25,8 @@ export function HelpDancho({ onProgress, onClose }: Props) {
   const [pause, setPause] = useState<Pause>(null);
   const [saving, setSaving] = useState(false);
   const [confirmAll, setConfirmAll] = useState(false);
+  // The answer just deleted from the list, to put back.
+  const [undo, setUndo] = useState<{ q: HelpQuestion; was: HelpAnswer } | null>(null);
   const say = (w: Words) => w[lang];
 
   useEffect(() => {
@@ -61,16 +63,28 @@ export function HelpDancho({ onProgress, onClose }: Props) {
     if (answeredNow && left.done === left.total && next.said.some((s) => s.section === q.section)) setPause({ kind: "said", section: q.section });
   };
 
-  const run = async (q: HelpQuestion, call: () => Promise<HelpPage>, answeredNow: boolean) => {
+  const run = async (q: HelpQuestion, call: () => Promise<HelpPage>, answeredNow: boolean, guess?: HelpAnswer) => {
     setSaving(true);
+    setUndo(null);
+    const before = page;
+    // Shown straight away; the server's count replaces it, or the old one comes back on failure.
+    if (guess) {
+      setAfter(q.id);
+      const fresh = page.answers[q.id]?.status !== "answered" && guess.status === "answered";
+      setPage({ ...page, answers: { ...page.answers, [q.id]: guess }, progress: { ...page.progress, answered: page.progress.answered + (fresh ? 1 : 0) } });
+    }
     try {
       saved(await call(), q, answeredNow);
+      return true;
     } catch {
+      setPage(before);
       setFailed(t.helpFailed);
+      return false;
     } finally {
       setSaving(false);
     }
   };
+  const answering = (status: HelpAnswer["status"], value: HelpValue | null): HelpAnswer => ({ status, value, updated_at: new Date().toISOString() });
 
   const percent = known(page.progress);
   const header = (
@@ -145,7 +159,15 @@ export function HelpDancho({ onProgress, onClose }: Props) {
                       {t.helpEdit}
                     </button>
                     {answers[q.id] && (
-                      <button type="button" disabled={saving} onClick={() => void run(q, () => api.help.forget(q.id), false)} className={`${QUIET} hover:text-rust`}>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => {
+                          const was = answers[q.id];
+                          void run(q, () => api.help.forget(q.id), false).then((ok) => ok && setUndo({ q, was }));
+                        }}
+                        className={`${QUIET} hover:text-rust`}
+                      >
                         {t.helpForget}
                       </button>
                     )}
@@ -155,6 +177,22 @@ export function HelpDancho({ onProgress, onClose }: Props) {
             </details>
           );
         })}
+        {undo && (
+          <p role="status" className="mb-3 flex items-center gap-3 rounded-[8px] border border-line px-3 py-2 text-sm text-muted">
+            <span className="flex-1">{t.helpForgotten}</span>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                const { q, was } = undo;
+                void run(q, () => (was.status === "answered" && was.value ? api.help.answer(q.id, was.value) : api.help.put(q.id, was.status === "never" ? "never" : "later")), false);
+              }}
+              className="text-accent underline underline-offset-4"
+            >
+              {t.helpUndo}
+            </button>
+          </p>
+        )}
         <p className="mt-4 text-xs leading-relaxed text-muted">{t.helpHow}</p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           {confirmAll ? (
@@ -223,14 +261,14 @@ export function HelpDancho({ onProgress, onClose }: Props) {
           <p className="mb-1 text-[1.15rem] leading-snug font-medium text-ink">{say(current.q)}</p>
           {current.hint && <p className="mb-2 text-sm text-muted">{say(current.hint)}</p>}
           <div className="mt-3">
-            <Ask key={current.id} question={current} given={answers[current.id]?.value ?? null} busy={saving} onAnswer={(value) => void run(current, () => api.help.answer(current.id, value), true)} />
+            <Ask key={current.id} question={current} given={answers[current.id]?.value ?? null} busy={saving} onAnswer={(value) => void run(current, () => api.help.answer(current.id, value), true, answering("answered", value))} />
           </div>
           {failed && <p role="alert" className="mt-3 text-sm text-rust">{failed}</p>}
           <div className="mt-auto flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line pt-4">
-            <button type="button" disabled={saving} onClick={() => void run(current, () => api.help.put(current.id, "later"), false)} className={QUIET}>
+            <button type="button" disabled={saving} onClick={() => void run(current, () => api.help.put(current.id, "later"), false, answering("later", null))} className={QUIET}>
               {t.helpSkip}
             </button>
-            <button type="button" disabled={saving} onClick={() => void run(current, () => api.help.put(current.id, "never"), false)} className={QUIET}>
+            <button type="button" disabled={saving} onClick={() => void run(current, () => api.help.put(current.id, "never"), false, answering("never", null))} className={QUIET}>
               {t.helpNever}
             </button>
             <button type="button" onClick={() => setPause({ kind: "today" })} className={`${QUIET} ml-auto`}>
@@ -325,6 +363,7 @@ function Ask({ question: q, given, busy, onAnswer }: { question: HelpQuestion; g
     case "multi":
       return (
         <div>
+          <p className="mb-2 text-xs text-muted">{t.helpPickMany}</p>
           <div className="flex flex-wrap gap-2">
             {q.options.map((o) => (
               <button key={o.id} type="button" aria-pressed={on(o.id)} onClick={() => setChoices((c) => (c.includes(o.id) ? c.filter((x) => x !== o.id) : [...c, o.id]))} className={chip(on(o.id))}>
@@ -340,7 +379,7 @@ function Ask({ question: q, given, busy, onAnswer }: { question: HelpQuestion; g
     case "nps": {
       const [low, high] = q.type === "scale" ? [1, 5] : [0, 10];
       return (
-        <div>
+        <div className="w-fit max-w-full">
           <div className="flex flex-wrap gap-1.5">
             {Array.from({ length: high - low + 1 }, (_, i) => low + i).map((n) => (
               <button key={n} type="button" disabled={busy} onClick={() => onAnswer({ number: n })} className={`${chip(given?.number === n)} grid min-w-10 place-items-center font-mono`}>
@@ -350,8 +389,8 @@ function Ask({ question: q, given, busy, onAnswer }: { question: HelpQuestion; g
           </div>
           {(q.min || q.max) && (
             <div className="mt-1.5 flex justify-between gap-4 text-xs text-muted">
-              <span>{q.min && say(q.min)}</span>
-              <span className="text-right">{q.max && say(q.max)}</span>
+              <span>{q.min && `${low} = ${say(q.min)}`}</span>
+              <span className="text-right">{q.max && `${high} = ${say(q.max)}`}</span>
             </div>
           )}
         </div>
