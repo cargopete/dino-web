@@ -3661,6 +3661,10 @@ impl Engine {
         };
         let name = call.arguments["name"].as_str().unwrap_or_default();
         let task = call.arguments["task"].as_str().unwrap_or(asked);
+        let named = call.arguments["sections"].as_str();
+        let name = self
+            .file_on_subject(project, name, &format!("{task} {asked}"), named)
+            .await;
         let sections = call.arguments["sections"]
             .as_str()
             .map(str::trim)
@@ -3674,12 +3678,53 @@ impl Engine {
         };
         self.cover_named(
             project.to_owned(),
-            name.to_owned(),
+            name,
             CoverAsk { task, sections },
             tx,
             reply_model.to_owned(),
         )
         .await
+    }
+
+    /// The file to cover: the one named, unless another file's headings for the
+    /// same sections match the subject asked about better.
+    async fn file_on_subject(
+        &self,
+        project: &str,
+        name: &str,
+        task: &str,
+        sections: Option<&str>,
+    ) -> String {
+        let Ok(files) = crate::projects::ready_files(&self.pool, project).await else {
+            return name.to_owned();
+        };
+        if files.len() < 2 {
+            return name.to_owned();
+        }
+        // The model's spelling of the name may differ from the file's.
+        let Ok((name, _)) = crate::projects::file_text(&self.pool, project, name).await else {
+            return name.to_owned();
+        };
+        let mut best: Option<(usize, String)> = None;
+        let mut own = 0;
+        for file in &files {
+            let Ok((file_name, text)) =
+                crate::projects::file_text(&self.pool, project, &file.name).await
+            else {
+                continue;
+            };
+            let score =
+                crate::cover::subject_score(&crate::cover::outline_sections(&text), task, sections);
+            if file_name == name {
+                own = score;
+            } else if best.as_ref().is_none_or(|(top, _)| score > *top) {
+                best = Some((score, file_name));
+            }
+        }
+        match best {
+            Some((score, other)) if score > own => other,
+            _ => name,
+        }
     }
 
     async fn cover_named(

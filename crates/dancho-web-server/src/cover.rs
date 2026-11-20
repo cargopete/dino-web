@@ -488,6 +488,33 @@ fn heading_number(title: &str) -> (bool, Option<String>) {
     )
 }
 
+/// How many of the task's longer words the headings it picks name: with two
+/// books holding a §5.3, only the subject tells which one is meant (#323).
+pub fn subject_score(sections: &[Section], task: &str, named: Option<&str>) -> usize {
+    let wanted = match named {
+        Some(named) => wanted(named, true),
+        None => wanted(task, false),
+    };
+    let picked = select(sections, &wanted);
+    if picked.is_empty() {
+        return 0;
+    }
+    let titles: String = picked
+        .iter()
+        .map(|&i| sections[i].title.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut seen: Vec<String> = Vec::new();
+    for word in task.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        // A stem, so "series" finds "Series" and "редове" finds "редовете".
+        let stem: String = word.chars().take(6).collect();
+        if word.chars().count() >= 4 && !seen.contains(&stem) && titles.contains(&stem) {
+            seen.push(stem);
+        }
+    }
+    seen.len()
+}
+
 /// The sections the question names, each with its subsections, in order.
 /// Empty when it names none, or none the outline has.
 pub fn select(sections: &[Section], wanted: &[Wanted]) -> Vec<usize> {
@@ -1142,6 +1169,39 @@ mod tests {
         assert!(joined.contains("Глава 1. Тема"), "{joined}");
         assert!(joined.contains("Глава 50. Тема"), "{joined}");
         assert_eq!(range_label(&sections), "pages 1–50");
+    }
+
+    #[test]
+    fn the_subject_tells_two_books_with_the_same_sections_apart() {
+        let book = |a: &str, b: &str| {
+            vec![
+                Section {
+                    title: "5 Chapter".into(),
+                    level: 1,
+                    ..Section::default()
+                },
+                Section {
+                    title: format!("5.3 {a}"),
+                    level: 2,
+                    ..Section::default()
+                },
+                Section {
+                    title: format!("5.4 {b}"),
+                    level: 2,
+                    ..Section::default()
+                },
+            ]
+        };
+        let integrals = book(
+            "The Fundamental Theorem of Calculus",
+            "Integration Formulas",
+        );
+        let series = book("The Divergence and Integral Tests", "Comparison Tests");
+        let task = "Study guide for the sequences and series chapter: convergence tests, 5.3-5.4";
+        assert!(
+            subject_score(&series, task, Some("5.3-5.4"))
+                > subject_score(&integrals, task, Some("5.3-5.4"))
+        );
     }
 
     #[test]
