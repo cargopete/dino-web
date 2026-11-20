@@ -1,14 +1,12 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import { useI18n } from "@/lib/i18n";
-import { textOf, type Turn, withoutSuggestions } from "@/lib/thread";
+import { copyableText, textOf, type Turn, withoutSuggestions } from "@/lib/thread";
+import { CopyReply } from "./Copy";
 import { Feedback } from "./Feedback";
-import { HintButton, HintText } from "./Hint";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
+import { ReplyActions } from "./ReplyActions";
 import { ReportFile } from "./ReportFile";
-import { SaveAsPdf } from "./SaveAsPdf";
-import { SaveAsMarkdown, SaveAsWord } from "./SaveAsWord";
-import { SaveToProject } from "./SaveToProject";
 import { Pictures, Sources } from "./Sources";
 import { StudyContext } from "./Study";
 import { Thinking } from "./Thinking";
@@ -82,8 +80,8 @@ function UserTurn({ turn }: { turn: Turn }) {
 function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
-  const [hint, setHint] = useState<"document" | "branch" | null>(null);
-  const toggle = (h: "document" | "branch") => setHint((open) => (open === h ? null : h));
+  const actions = !!turn.messageId && !turn.streaming && turn.parts.some((p) => p.kind === "text" || p.kind === "image");
+  const copyable = actions ? copyableText(turn) : "";
   const offer = asked && turn.parts.some((p) => p.kind === "text" && p.text.trim()) ? asked : null;
   const study = useMemo(
     () => ({ sources: turn.sources, project: ghost ? null : project, messageId: turn.messageId, onSend: latest ? onSend : undefined, onResearch: latest && !turn.streaming ? onResearch : undefined }),
@@ -94,10 +92,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
   return (
     <StudyContext value={study}>
     <article ref={article} className="turn min-w-0">
-      <p className="mb-2 flex items-baseline gap-3">
-        <span className="kicker">dancho</span>
-        {turn.model && <span className="label text-faint">{names[turn.model] ?? turn.model}</span>}
-      </p>
+      {turn.model && <p className="label mb-2 text-faint">{names[turn.model] ?? turn.model}</p>}
       {turn.parts.map((p, i) => {
         if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? withoutSuggestions(p.text) : p.text} streaming={turn.streaming} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;
@@ -115,7 +110,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
         </div>
       )}
       {turn.stopped && <p className="label mt-3 text-muted">{t.stopped}</p>}
-      {turn.cost && !turn.streaming && (
+      {turn.cost && !turn.streaming && !actions && (
         <p className="label mt-3 text-faint">
           {turn.cost.cap != null ? t.researchCost(turn.cost.usd, turn.cost.cap, turn.cost.billed) : t.replyCost(turn.cost.usd, turn.cost.billed)}
         </p>
@@ -166,39 +161,14 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
       {!turn.streaming && <Pictures sources={turn.sources} text={textOf(turn)} />}
       <Sources sources={turn.sources} />
       {turn.messageId && !turn.streaming && (
-        <div className="flex flex-wrap items-start gap-x-5 gap-y-1">
-          {!ghost && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />}
-          {turn.parts.some((p) => p.kind === "text" || p.kind === "image") && (
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
-              {offer === "pdf" && <SaveAsPdf turn={turn} article={article} ghost={ghost} primary />}
-              {offer === "docx" && <SaveAsWord turn={turn} primary />}
-              {offer !== "pdf" && <SaveAsPdf turn={turn} article={article} ghost={ghost} />}
-              {turn.parts.some((p) => p.kind === "text" && p.text.trim()) && (
-                <>
-                  {offer !== "docx" && <SaveAsWord turn={turn} />}
-                  <SaveAsMarkdown turn={turn} />
-                </>
-              )}
-              {onOpenDocument && turn.parts.some((p) => p.kind === "text" && p.text.trim()) && (
-                <span className="inline-flex items-center gap-0.5">
-                  <button type="button" onClick={() => onOpenDocument(turn)} title={t.openDocumentHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
-                    {t.openDocument}
-                  </button>
-                  <HintButton hint={t.openDocumentHint} open={hint === "document"} onToggle={() => toggle("document")} />
-                </span>
-              )}
-              {onBranch && (
-                <span className="inline-flex items-center gap-0.5">
-                  <button type="button" onClick={() => onBranch(turn.messageId!)} title={t.branchHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
-                    {t.branch}
-                  </button>
-                  <HintButton hint={t.branchHint} open={hint === "branch"} onToggle={() => toggle("branch")} />
-                </span>
-              )}
-              {project && !ghost && <SaveToProject project={project} messageId={turn.messageId} />}
-              {hint && <HintText text={hint === "branch" ? t.branchHint : t.openDocumentHint} className="basis-full" />}
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
+          {copyable && (
+            <div className="mt-3 flex min-h-10 items-center">
+              <CopyReply text={copyable} />
             </div>
           )}
+          {!ghost && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />}
+          {actions && <ReplyActions turn={turn} article={article} ghost={ghost} project={project} offer={offer} onOpenDocument={onOpenDocument} onBranch={onBranch} />}
         </div>
       )}
       {latest && onSplit && !turn.streaming && turn.newSubject && turn.messageId && (

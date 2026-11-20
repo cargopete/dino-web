@@ -6,6 +6,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import { useI18n } from "@/lib/i18n";
 import { normaliseMath, plugins, rehypePositions } from "@/lib/markdown";
 import { STUDY_LANGUAGES, type StudyKind } from "@/lib/study";
+import { CopyCode } from "./Copy";
 import { ResearchPlan } from "./ResearchPlan";
 import { SourceViewerContext, preload } from "./SourceViewer";
 import { StudyBlock, StudyContext } from "./Study";
@@ -60,7 +61,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, inline
         if (block?.lang === "research-plan") return <ResearchPlan source={block.source} streaming={streaming} />;
         if (block && (STUDY_LANGUAGES as readonly string[]).includes(block.lang))
           return <StudyBlock kind={block.lang as StudyKind} source={block.source} streaming={streaming} />;
-        return <pre>{children}</pre>;
+        return <CodeBlock>{children}</CodeBlock>;
       },
     }),
     [streaming, inline],
@@ -74,6 +75,16 @@ export const Markdown = memo(function Markdown({ text, streaming = false, inline
     </Wrapper>
   );
 });
+
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const pre = useRef<HTMLPreElement>(null);
+  return (
+    <div className="code">
+      <pre ref={pre}>{children}</pre>
+      <CopyCode text={() => pre.current?.textContent ?? ""} />
+    </div>
+  );
+}
 
 function fenced(pre: Element | undefined): { lang: string; source: string } | null {
   const code = pre?.children[0];

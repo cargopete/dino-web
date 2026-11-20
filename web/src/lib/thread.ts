@@ -90,6 +90,18 @@ export function textOf(turn: Turn): string {
   return turn.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
 }
 
+// What Copy puts on the clipboard: the reply's Markdown, without any trailing tags.
+export function copyableText(turn: Turn): string {
+  const text = turn.parts.flatMap((p) => (p.kind === "text" && p.text.trim() ? [p.text.trim()] : [])).join("\n\n");
+  return withoutSuggestions(text).trim();
+}
+
+// Space above a turn: close to the question it answers, wide before the next exchange.
+export function spaceBefore(turns: Turn[], i: number): "none" | "answer" | "exchange" {
+  if (i === 0) return "none";
+  return turns[i].role === "assistant" && turns[i - 1].role === "user" ? "answer" : "exchange";
+}
+
 function appendText(parts: Part[], kind: "text" | "reasoning", text: string): Part[] {
   const last = parts.at(-1);
   if (last?.kind === kind) return [...parts.slice(0, -1), { kind, text: last.text + text }];

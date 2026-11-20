@@ -10,15 +10,10 @@ import { PRIMARY } from "./SaveAsPdf";
 
 export function SaveAsWord({ turn, primary }: { turn: Turn; primary?: boolean }) {
   const { t } = useI18n();
-  const save = () => {
-    const markdown = markdownOf(turn, t);
-    const bytes = docxFromMarkdown(markdown, turn.sources);
-    download(new Blob([bytes as BlobPart], { type: DOCX_TYPE }), filename(titleOf(markdown), "docx"));
-  };
   return (
     <button
       type="button"
-      onClick={save}
+      onClick={() => saveWord(turn, t)}
       title={t.saveAsWord}
       className={primary ? PRIMARY : "label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink"}
     >
@@ -28,23 +23,15 @@ export function SaveAsWord({ turn, primary }: { turn: Turn; primary?: boolean })
   );
 }
 
-export function SaveAsMarkdown({ turn }: { turn: Turn }) {
-  const { t } = useI18n();
-  const save = () => {
-    const markdown = markdownOf(turn, t);
-    download(new Blob([markdownFile(markdown, turn.sources)], { type: "text/markdown;charset=utf-8" }), filename(titleOf(markdown), "md"));
-  };
-  return (
-    <button
-      type="button"
-      onClick={save}
-      title={t.saveAsMarkdown}
-      className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink"
-    >
-      <IconDownload width={13} height={13} />
-      {t.saveAsMarkdown}
-    </button>
-  );
+export function saveWord(turn: Turn, t: Strings) {
+  const markdown = markdownOf(turn, t);
+  const bytes = docxFromMarkdown(markdown, turn.sources);
+  download(new Blob([bytes as BlobPart], { type: DOCX_TYPE }), filename(titleOf(markdown), "docx"));
+}
+
+export function saveMarkdown(turn: Turn, t: Strings) {
+  const markdown = markdownOf(turn, t);
+  download(new Blob([markdownFile(markdown, turn.sources)], { type: "text/markdown;charset=utf-8" }), filename(titleOf(markdown), "md"));
 }
 
 // A quiz or a set of cards is written out as text, not as the block the page draws.
