@@ -407,11 +407,15 @@ const RUSSIAN: &[&str] = &[
 ];
 
 /// Words a reply should not contain: any that mixes Latin and Cyrillic letters,
-/// like "Изbral", and in a Bulgarian reply any in a CJK script or in Russian:
-/// with ы, э or ё, which Bulgarian lacks, or on the [`RUSSIAN`] list. An English
-/// reply may quote Japanese or Chinese on purpose.
+/// like "Изbral", and in a Bulgarian reply any in a CJK script, in Russian (with
+/// ы, э or ё, which Bulgarian lacks, or on the [`RUSSIAN`] list) or a
+/// [`latin_filler`] word. An English reply may quote Japanese or Chinese on purpose.
 pub fn foreign_words(text: &str, lang: Lang) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
+    let mut found: Vec<String> = if lang == Lang::Bg {
+        latin_filler(text)
+    } else {
+        Vec::new()
+    };
     for word in text.split(|c: char| !c.is_alphanumeric()) {
         let cjk = word.chars().any(is_cjk);
         let cyrillic = word.chars().any(is_cyrillic);
@@ -425,6 +429,53 @@ pub fn foreign_words(text: &str, lang: Lang) -> Vec<String> {
                 || RUSSIAN.contains(&word.to_lowercase().as_str()));
         if ((cjk && bg) || (cyrillic && latin) || russian) && !found.iter().any(|f| f == word) {
             found.push(word.to_owned());
+        }
+    }
+    found
+}
+
+/// Lower-case Latin-letter words set in running Bulgarian, like "а netto резултатът":
+/// a Cyrillic word on each side with only spaces between. A name or brand has a
+/// capital, and a gloss, code, formula or link is set off by punctuation.
+fn latin_filler(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let mut words: Vec<(usize, &str)> = Vec::new();
+        let mut start = None;
+        for (at, c) in line.char_indices().chain([(line.len(), ' ')]) {
+            match (c.is_alphanumeric(), start) {
+                (true, None) => start = Some(at),
+                (false, Some(from)) => {
+                    words.push((from, &line[from..at]));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        let spaced = |a: (usize, &str), b: (usize, &str)| {
+            line[a.0 + a.1.len()..b.0].chars().all(|c| c == ' ')
+        };
+        let cyrillic = |w: &str| w.chars().all(is_cyrillic);
+        for i in 1..words.len().saturating_sub(1) {
+            let word = words[i].1;
+            let filler = word.len() >= 3 && word.bytes().all(|b| b.is_ascii_lowercase());
+            if filler
+                && cyrillic(words[i - 1].1)
+                && cyrillic(words[i + 1].1)
+                && spaced(words[i - 1], words[i])
+                && spaced(words[i], words[i + 1])
+                && !found.iter().any(|f| f == word)
+            {
+                found.push(word.to_owned());
+            }
         }
     }
     found
@@ -747,6 +798,29 @@ mod tests {
             ["есть", "это"]
         );
         assert!(foreign_words("It is то есть in Russian.", Lang::En).is_empty());
+    }
+
+    #[test]
+    fn a_latin_word_in_running_bulgarian_is_found_and_a_set_off_one_is_not() {
+        assert_eq!(
+            foreign_words(
+                "Дишането дава енергия, а netto резултатът са две АТФ.",
+                Lang::Bg
+            ),
+            ["netto"]
+        );
+        for kept in [
+            "Митохондриите (mitochondria) са в клетката.",
+            "Виж файла photosynthesis-notes.md за схемата.",
+            "Изпълни `cargo test` в папката.",
+            "Пазарувай от eBag или от Kaufland.",
+            "Формулата $ax + b$ е линейна.",
+            "Тежи 5 kg на кутия.",
+            "```\nа netto резултатът\n```",
+        ] {
+            assert!(foreign_words(kept, Lang::Bg).is_empty(), "{kept}");
+        }
+        assert!(foreign_words("а netto резултатът", Lang::En).is_empty());
     }
 
     #[test]

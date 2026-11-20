@@ -123,8 +123,8 @@ pub const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
      wholly in the wrong letters or language by mistake, such as \"Изbral\" for \"Избрал\", \
-     \"Данail\" for \"Данаил\", \"锁定\" for \"запазиш\", or the Russian \"то есть\" for \"тоест\" \
-     in Bulgarian. Replace each such word with the word it was meant to be, in the language of its \
+     \"Данail\" for \"Данаил\", \"锁定\" for \"запазиш\", the Russian \"то есть\" for \"тоест\" \
+     or the Latin \"netto\" for \"нетният\" in Bulgarian. Replace each such word with the word it was meant to be, in the language of its \
      line and in the same grammatical form the sentence needs (person, number, tense, mood, case), \
      so \"почиваj\" in a list of instructions is \"почивай\", not \"почиваш\". Change nothing else: \
      keep names, brands, URLs, numbers and Markdown exactly. Reply with the corrected lines only, \

@@ -11,6 +11,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Notify;
 
 use crate::chat::Engine;
+use crate::lang::Lang;
 
 /// Characters of a file the model is shown: its start and a few stretches further in.
 const SAMPLE_CHARS: usize = 12_000;
@@ -29,15 +30,35 @@ pub const MAX_TRIES: i64 = 3;
 const IDLE: Duration = Duration::from_secs(30);
 
 const FILE_PROMPT: &str = "You describe one file from a person's study project, so that it can \
-    be found again among the others. Reply in the file's own language, in exactly this form and \
-    nothing else:\nSummary: two to four sentences on what the file is and what it covers.\n\
+    be found again among the others. Reply in exactly this form and nothing else:\n\
+    Summary: two to four sentences on what the file is and what it covers.\n\
     Topics: its three to eight main topics, separated by semicolons.";
 
 const OVERVIEW_PROMPT: &str = "You write a short overview of a person's study project from the \
-    summaries of its files, so that a question about the whole collection can be answered. In \
-    the files' language, write three to six sentences of plain prose, no headings or lists: what \
-    the project is about, how its files are organised, and its main topics, naming the files that \
-    cover each where that helps.";
+    summaries of its files, so that a question about the whole collection can be answered. Write \
+    three to six sentences of plain prose, no headings or lists: what the project is about, how \
+    its files are organised, and its main topics, naming the files that cover each where that \
+    helps.";
+
+/// The person reads these on the project page: Bulgarian for a Bulgarian file or for a project
+/// whose files were added with the interface in Bulgarian.
+fn written_in(text: &str, project: &str) -> Lang {
+    if project == Lang::Bg.code() || Lang::of_text(text) == Lang::Bg {
+        Lang::Bg
+    } else {
+        Lang::En
+    }
+}
+
+fn in_language(prompt: &str, lang: Lang) -> String {
+    match lang {
+        Lang::Bg => format!(
+            "{prompt} Write it all in Bulgarian, in Cyrillic, the topics too, whatever the \
+             language of the file; keep the labels Summary and Topics as they are."
+        ),
+        Lang::En => format!("{prompt} Write it all in English."),
+    }
+}
 
 static WAKE: Notify = Notify::const_new();
 
@@ -104,9 +125,10 @@ enum Done {
 /// Summarises one file, or else makes one project's overview. None when nothing is due.
 async fn step(engine: &Engine, started: &str) -> anyhow::Result<Option<Done>> {
     let due: Option<Due> = sqlx::query_as(
-        "SELECT project_id, file_id, name, tag, pages, text, added_at >= ? AS fresh \
-         FROM project_files WHERE status = 'ready' AND summary IS NULL AND summary_tries < ? \
-         ORDER BY fresh DESC, added_at DESC LIMIT 1",
+        "SELECT pf.project_id, pf.file_id, pf.name, pf.tag, pf.pages, pf.text, \
+         pf.added_at >= ? AS fresh, p.lang FROM project_files pf JOIN projects p ON p.id = pf.project_id \
+         WHERE pf.status = 'ready' AND pf.summary IS NULL AND pf.summary_tries < ? \
+         ORDER BY fresh DESC, pf.added_at DESC LIMIT 1",
     )
     .bind(started)
     .bind(MAX_TRIES)
@@ -145,6 +167,7 @@ struct Due {
     pages: Option<i64>,
     text: String,
     fresh: bool,
+    lang: String,
 }
 
 fn model(engine: &Engine) -> String {
@@ -198,7 +221,11 @@ async fn summarise(engine: &Engine, due: Due) -> anyhow::Result<()> {
         let _ = write!(input, "\nChapters:\n{}\n", titles.join("\n"));
     }
     let _ = write!(input, "\nText:\n{}", sample(&due.text, SAMPLE_CHARS));
-    let made = ask(engine, FILE_PROMPT, input, 4 * MAX_SUMMARY_CHARS)
+    let prompt = in_language(
+        FILE_PROMPT,
+        written_in(&sample(&due.text, SAMPLE_CHARS), &due.lang),
+    );
+    let made = ask(engine, &prompt, input, 4 * MAX_SUMMARY_CHARS)
         .await
         .and_then(|reply| parse(&reply).ok_or_else(|| format!("no summary in: {reply}")));
     match made {
@@ -258,7 +285,12 @@ async fn overview(engine: &Engine, project: &str, due: i64) -> anyhow::Result<()
             };
             let _ = writeln!(input, "- {path}: {summary} Topics: {topics}");
         }
-        match ask(engine, OVERVIEW_PROMPT, input, MAX_OVERVIEW_CHARS).await {
+        let lang: String = sqlx::query_scalar("SELECT lang FROM projects WHERE id = ?")
+            .bind(project)
+            .fetch_one(&engine.pool)
+            .await?;
+        let prompt = in_language(OVERVIEW_PROMPT, written_in(&input, &lang));
+        match ask(engine, &prompt, input, MAX_OVERVIEW_CHARS).await {
             Ok(text) => text,
             Err(error) => {
                 // Given up until the files change again, so a failing model is not asked in a loop.
@@ -388,6 +420,18 @@ mod tests {
             parse("Just a sentence about it.").unwrap(),
             ("Just a sentence about it.".to_owned(), Vec::new())
         );
+    }
+
+    #[test]
+    fn a_summary_is_bulgarian_for_a_bulgarian_file_or_project() {
+        assert_eq!(
+            written_in("Генетиката изучава наследствеността.", ""),
+            Lang::Bg
+        );
+        assert_eq!(written_in("Genetics studies heredity.", "bg"), Lang::Bg);
+        assert_eq!(written_in("Genetics studies heredity.", "en"), Lang::En);
+        assert_eq!(written_in("Genetics studies heredity.", ""), Lang::En);
+        assert!(in_language(FILE_PROMPT, Lang::Bg).contains("in Bulgarian"));
     }
 
     #[test]

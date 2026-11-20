@@ -1,17 +1,9 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { amount, pickLang, type Lang } from "./lang";
 
-export type Lang = "en" | "bg";
-
-function amount(n: number): string {
-  if (n >= 1_000_000) {
-    const millions = n / 1_000_000;
-    const text = millions >= 10 || Number.isInteger(millions) ? String(Math.round(millions)) : millions.toFixed(1);
-    return `${text}M`;
-  }
-  return n.toLocaleString("en");
-}
+export type { Lang };
 
 function dollars(usd: number): string {
   if (usd < 0.001) return "<$0.001";
@@ -476,7 +468,7 @@ const en = {
   fileSearched: "searched",
   fileNotAdded: "Not added",
   projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
-    `${files} of ${maxFiles} files, ${amount(chars)} of ${amount(maxChars)} characters`,
+    `${files} of ${maxFiles} files, ${amount(chars)} of ${amount(maxChars)} characters.`,
   projectWhileReading: "Chats can start while a file is still being read.",
   dropFiles: "Drop files, folders or a .zip to add them",
   startSubject: "Drop this subject's material here: a whole folder, files or a .zip. Every file is read, so you can ask about any of it, and a new project takes the folder's name.",
@@ -1056,13 +1048,13 @@ const bg: Strings = {
   projectWhole: "Достатъчно кратки, за да се четат изцяло във всеки чат.",
   projectSearch: "Твърде дълги, за да се четат изцяло, затова dancho търси в тях при всеки въпрос.",
   projectMixed: (inFiles: number, inChars: number, searched: number, searchedChars: number) =>
-    `Четат се изцяло във всеки чат: ${inFiles === 1 ? "1 файл" : `${inFiles} файла`} (${amount(inChars)} знака). Търси се в тях при всеки въпрос: ${searched === 1 ? "1 файл" : `${searched} файла`} (${amount(searchedChars)}).`,
+    `Четат се изцяло във всеки чат: ${inFiles === 1 ? "1 файл" : `${inFiles} файла`} (${amount(inChars, "bg")} знака). Търси се в тях при всеки въпрос: ${searched === 1 ? "1 файл" : `${searched} файла`} (${amount(searchedChars, "bg")}).`,
   fileInContext: "чете се изцяло",
   filePinned: "закачен",
   fileSearched: "търси се в него",
   fileNotAdded: "Не е добавен",
   projectUsage: (files: number, maxFiles: number, chars: number, maxChars: number) =>
-    `${files} от ${maxFiles} файла, ${amount(chars)} от ${amount(maxChars)} знака`,
+    `${files} от ${maxFiles} файла, ${amount(chars, "bg")} от ${amount(maxChars, "bg")} знака.`,
   projectWhileReading: "Чатовете могат да започнат, докато файлът още се чете.",
   dropFiles: "Пусни файлове, папки или .zip, за да ги добавиш",
   startSubject: "Пусни тук материалите по предмета: цяла папка, файлове или .zip. Всеки файл се прочита, за да питаш за всичко в него, а новият проект взима името на папката.",
@@ -1198,11 +1190,15 @@ type I18n = { lang: Lang; setLang: (lang: Lang) => void; t: Strings; chatTitle: 
 const I18nContext = createContext<I18n | null>(null);
 
 function initialLang(): Lang {
+  let stored: string | null = null;
   try {
-    const stored = localStorage.getItem(KEY);
-    if (stored === "en" || stored === "bg") return stored;
+    stored = localStorage.getItem(KEY);
   } catch {}
-  return navigator.language.toLowerCase().startsWith("bg") ? "bg" : "en";
+  let zone = "";
+  try {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {}
+  return pickLang(stored, navigator.languages?.length ? navigator.languages : [navigator.language], zone);
 }
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
