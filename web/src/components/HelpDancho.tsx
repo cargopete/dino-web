@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { type HelpAnswer, type HelpPage, type HelpProgress, type HelpQuestion, type HelpValue, type Words, known, nextQuestion, sectionProgress, unlocked } from "@/lib/help";
+import { type HelpAnswer, type HelpBank, type HelpPage, type HelpProgress, type HelpQuestion, type HelpValue, type Unlock, type Words, known, nextQuestion, possible, sectionProgress, unlocked } from "@/lib/help";
 import { useI18n } from "@/lib/i18n";
 import { IconChevron, IconClose } from "./Icons";
 
@@ -129,7 +129,7 @@ export function HelpDancho({ onProgress, onClose }: Props) {
     body = (
       <div className="flex-1 overflow-y-auto px-5 py-4">
         {bank.sections.map((section) => {
-          const shown = bank.questions.filter((q) => q.section === section.id && unlocked(bank, q, answers));
+          const shown = bank.questions.filter((q) => q.section === section.id && possible(bank, q, answers));
           if (!shown.length) return null;
           const { done, total } = sectionProgress(bank, section.id, answers);
           return (
@@ -141,7 +141,13 @@ export function HelpDancho({ onProgress, onClose }: Props) {
                 <span className="label text-faint">{t.helpProgress(done, total)}</span>
               </summary>
               <ul className="flex flex-col border-t border-line">
-                {shown.map((q) => (
+                {shown.map((q) =>
+                  !unlocked(bank, q, answers) ? (
+                    <li key={q.id} className="border-b border-line px-3 py-2.5 last:border-b-0">
+                      <p className="text-sm text-faint">{say(q.q)}</p>
+                      <p className="mt-0.5 text-xs text-faint">{t.helpLocked(gateOf(bank, q, answers, lang))}</p>
+                    </li>
+                  ) : (
                   <li key={q.id} className="flex items-start gap-3 border-b border-line px-3 py-2.5 last:border-b-0">
                     <div className="min-w-0 flex-1">
                       <p className="text-sm text-ink">{say(q.q)}</p>
@@ -172,7 +178,8 @@ export function HelpDancho({ onProgress, onClose }: Props) {
                       </button>
                     )}
                   </li>
-                ))}
+                  ),
+                )}
               </ul>
             </details>
           );
@@ -307,6 +314,14 @@ function Centre({ children }: { children: React.ReactNode }) {
 
 type Strings = ReturnType<typeof useI18n>["t"];
 
+// The question still to be answered before `q` is shown.
+function gateOf(bank: HelpBank, q: HelpQuestion, answers: Record<string, HelpAnswer>, lang: "bg" | "en"): string {
+  const section = bank.sections.find((s) => s.id === q.section);
+  const met = (u: Unlock) => answers[u.question]?.status === "answered" && (answers[u.question].value?.choices ?? []).some((c) => u.any.includes(c));
+  const unlock = section?.unlock && !met(section.unlock) ? section.unlock : q.unlock;
+  return (unlock && bank.questions.find((g) => g.id === unlock.question)?.q[lang]) ?? "";
+}
+
 function shownAnswer(q: HelpQuestion, a: HelpAnswer | undefined, lang: "bg" | "en", t: Strings): string {
   if (!a) return t.helpUnanswered;
   if (a.status === "later") return t.helpSkipped;
@@ -324,6 +339,7 @@ function Ask({ question: q, given, busy, onAnswer }: { question: HelpQuestion; g
   const { t, lang } = useI18n();
   const [choices, setChoices] = useState<string[]>(given?.choices ?? []);
   const [other, setOther] = useState(given?.other ?? "");
+  const [writing, setWriting] = useState(!!given?.other);
   const [text, setText] = useState(given?.text ?? "");
   const [order, setOrder] = useState<string[]>(given?.order ?? q.options.map((o) => o.id));
   const say = (w: Words) => w[lang];
@@ -332,8 +348,16 @@ function Ask({ question: q, given, busy, onAnswer }: { question: HelpQuestion; g
       {t.helpNext}
     </button>
   );
-  const otherBox = q.other && (
+  const on = (id: string) => choices.includes(id);
+  const chip = (active: boolean) => `${CHIP} ${active ? "border-accent bg-wash-blue text-ink" : "border-line text-ink hover:border-line-hi"}`;
+  const otherChip = q.other && (
+    <button type="button" aria-pressed={writing} onClick={() => setWriting((w) => !w)} className={chip(writing)}>
+      {t.helpOtherChip}
+    </button>
+  );
+  const otherBox = q.other && writing && (
     <input
+      autoFocus
       value={other}
       onChange={(e) => setOther(e.target.value)}
       placeholder={t.helpOther}
@@ -341,8 +365,6 @@ function Ask({ question: q, given, busy, onAnswer }: { question: HelpQuestion; g
       className="mt-3 w-full rounded-[8px] border border-line bg-bg px-3 py-2 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none"
     />
   );
-  const on = (id: string) => choices.includes(id);
-  const chip = (active: boolean) => `${CHIP} ${active ? "border-accent bg-wash-blue text-ink" : "border-line text-ink hover:border-line-hi"}`;
 
   switch (q.type) {
     case "single":
@@ -355,6 +377,7 @@ function Ask({ question: q, given, busy, onAnswer }: { question: HelpQuestion; g
                 {o[lang]}
               </button>
             ))}
+            {otherChip}
           </div>
           {otherBox}
           {q.other && other.trim() && next(false, () => ({ choices: [], other: other.trim() }))}
@@ -370,6 +393,7 @@ function Ask({ question: q, given, busy, onAnswer }: { question: HelpQuestion; g
                 {o[lang]}
               </button>
             ))}
+            {otherChip}
           </div>
           {otherBox}
           {next(!choices.length && !other.trim(), () => ({ choices, other: other.trim() || null }))}

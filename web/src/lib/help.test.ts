@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type HelpAnswer, type HelpBank, type HelpQuestion, nextQuestion, sectionProgress } from "./help.ts";
+import { type HelpAnswer, type HelpBank, type HelpQuestion, nextQuestion, possible, sectionProgress } from "./help.ts";
 
 const w = (s: string) => ({ bg: s, en: s });
 const q = (id: string, section: string, extra: Partial<HelpQuestion> = {}): HelpQuestion => ({
@@ -48,4 +48,13 @@ test("a question put off comes back once the rest are met, but not straight away
   assert.equal(nextQuestion(bank, answers)?.id, "age");
   assert.equal(nextQuestion(bank, answers, "age"), null);
   assert.deepEqual(sectionProgress(bank, "you", answers), { done: 1, total: 2 });
+});
+
+test("the sections add up to every question that may still come", () => {
+  const sum = (answers: Record<string, HelpAnswer>) => bank.sections.reduce((n, s) => n + sectionProgress(bank, s.id, answers).total, 0);
+  const count = (answers: Record<string, HelpAnswer>) => bank.questions.filter((q) => possible(bank, q, answers)).length;
+  assert.equal(sum({}), bank.questions.length);
+  const retired = { role: a("answered", { choices: ["retired"] }) };
+  assert.equal(count(retired), 2);
+  assert.equal(sum(retired), 2);
 });

@@ -39,6 +39,20 @@ export function unlocked(bank: HelpBank, q: HelpQuestion, answers: Record<string
   return !!section && open(section.unlock, answers) && open(q.unlock, answers);
 }
 
+// Shown now or still able to be: no answer so far has ruled it out. The server counts its total the same way.
+export function possible(bank: HelpBank, q: HelpQuestion, answers: Record<string, HelpAnswer>): boolean {
+  const may = (unlock: Unlock | null): boolean => {
+    if (!unlock) return true;
+    const a = answers[unlock.question];
+    if (a?.status === "answered") return (a.value?.choices ?? []).some((c) => unlock.any.includes(c));
+    if (a?.status === "never") return false;
+    const gate = bank.questions.find((g) => g.id === unlock.question);
+    return !gate || possible(bank, gate, answers);
+  };
+  const section = bank.sections.find((s) => s.id === q.section);
+  return !!section && may(section.unlock) && may(q.unlock);
+}
+
 // Unmet questions in the bank's order, then those put off for later, oldest first.
 export function nextQuestion(bank: HelpBank, answers: Record<string, HelpAnswer>, after?: string): HelpQuestion | null {
   const shown = bank.questions.filter((q) => unlocked(bank, q, answers));
@@ -51,8 +65,9 @@ export function nextQuestion(bank: HelpBank, answers: Record<string, HelpAnswer>
 }
 
 export function sectionProgress(bank: HelpBank, section: string, answers: Record<string, HelpAnswer>) {
-  const shown = bank.questions.filter((q) => q.section === section && unlocked(bank, q, answers));
-  return { done: shown.filter((q) => answers[q.id] && answers[q.id].status !== "later").length, total: shown.length };
+  const shown = bank.questions.filter((q) => q.section === section && possible(bank, q, answers));
+  const done = shown.filter((q) => unlocked(bank, q, answers) && answers[q.id] && answers[q.id].status !== "later");
+  return { done: done.length, total: shown.length };
 }
 
 // The share of shown questions answered, as "Dancho knows you N%".

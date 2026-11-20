@@ -5340,8 +5340,8 @@
       "v": 1,
       "type": "rank",
       "q": {
-        "bg": "Подреди по важност:",
-        "en": "Rank these by importance:"
+        "bg": "Кое е най-важно за теб в Данчо? Подреди по важност.",
+        "en": "What matters most to you in Dancho? Rank by importance."
       },
       "hint": null,
       "options": [
@@ -5427,13 +5427,10 @@
       "v": 1,
       "type": "multi",
       "q": {
-        "bg": "Избери до 3:",
-        "en": "Choose up to 3:"
+        "bg": "Кои нови функции искаш най-много? Избери до 3.",
+        "en": "Which new features do you want most? Choose up to 3."
       },
-      "hint": {
-        "bg": "Най-много три.",
-        "en": "Three at most."
-      },
+      "hint": null,
       "options": [
         {
           "id": "voice_mode",
@@ -5775,8 +5772,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Защо тази оценка?",
-        "en": "Why that score?"
+        "bg": "Защо даде тази оценка на препоръката?",
+        "en": "Why that score for recommending Dancho?"
       },
       "hint": null,
       "options": [],
