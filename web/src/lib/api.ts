@@ -314,8 +314,8 @@ export async function* sendMessage(
 }
 
 
-export type ChorusModel = { id: string; name: string };
-export type ChorusEvent = { model: string; kind: "text" | "thinking" | "cost" | "done" | "error"; text: string };
+export type ChorusModel = { id: string; name: string; search?: boolean };
+export type ChorusEvent = { model: string; kind: "text" | "thinking" | "searching" | "cost" | "done" | "error"; text: string };
 
 export const chorusModels = () => call<ChorusModel[]>("/chorus/models");
 
