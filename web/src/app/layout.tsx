@@ -29,8 +29,11 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     // The script below sets data-text-size on <html> before React hydrates.
-    <html lang="en" className={`${sans.variable} ${cyrillic.variable} ${mono.variable}`} suppressHydrationWarning>
+    // A browser's translator rewrote Bulgarian replies it took for English ("цъбти"), and React
+    // then streamed into the nodes it replaced, leaving half-words; Dancho answers in either language.
+    <html lang="en" translate="no" className={`${sans.variable} ${cyrillic.variable} ${mono.variable}`} suppressHydrationWarning>
       <head>
+        <meta name="google" content="notranslate" />
         <script dangerouslySetInnerHTML={{ __html: TEXT_SIZE_SCRIPT }} />
       </head>
       <body>{children}</body>
