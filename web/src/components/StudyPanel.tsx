@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { Grade, StudyCard, StudyOverview } from "@/lib/types";
+import { HintButton, HintText } from "./Hint";
 import { Markdown } from "./Markdown";
 
 const GRADES: Grade[] = ["again", "hard", "good", "easy"];
@@ -18,6 +19,7 @@ export function StudyPanel({ project }: { project: string }) {
   const [overview, setOverview] = useState<StudyOverview | null>(null);
   const [queue, setQueue] = useState<StudyCard[] | null>(null);
   const [back, setBack] = useState(false);
+  const [ankiHint, setAnkiHint] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -64,9 +66,13 @@ export function StudyPanel({ project }: { project: string }) {
               {t.studyReview}
             </button>
           )}
-          <a href={api.projects.ankiUrl(project)} download title={t.ankiHint} className="label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent">
-            {t.ankiExport}
-          </a>
+          <span className="inline-flex items-center gap-0.5">
+            <a href={api.projects.ankiUrl(project)} download title={t.ankiHint} className="label text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent">
+              {t.ankiExport}
+            </a>
+            <HintButton hint={t.ankiHint} open={ankiHint} onToggle={() => setAnkiHint(!ankiHint)} />
+          </span>
+          {ankiHint && <HintText text={t.ankiHint} className="basis-full" />}
         </div>
       )}
       {queue && !card && <p className="mt-2 text-sm text-muted">{t.studyFinished}</p>}
