@@ -87,7 +87,7 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete, projects,
         }}
         aria-current={active ? "page" : undefined}
         className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-sm transition-colors duration-150 ${
-          filing ? "pr-24" : "pr-16"
+          active || menu ? (filing ? "pr-24" : "pr-16") : filing ? HOVER_ROOM.filing : HOVER_ROOM.plain
         } ${active ? "border-line bg-elev text-ink" : "border-transparent text-muted hover:bg-elev hover:text-ink"}`}
       >
         {active && <span className="mr-2 inline-block size-1.5 rounded-full bg-rust align-middle" aria-hidden="true" />}
@@ -153,6 +153,12 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete, projects,
     </li>
   );
 }
+
+// The row keeps room for its buttons only while they show, or the title stops a third short.
+const HOVER_ROOM = {
+  filing: "pr-24 sm:pr-2.5 sm:group-hover:pr-24 sm:group-focus-within:pr-24",
+  plain: "pr-16 sm:pr-2.5 sm:group-hover:pr-16 sm:group-focus-within:pr-16",
+};
 
 const ITEM = "block w-full rounded-[6px] px-2.5 py-1.5 text-left text-sm text-ink hover:bg-inset";
 

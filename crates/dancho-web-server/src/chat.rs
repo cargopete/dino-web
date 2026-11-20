@@ -121,6 +121,15 @@ const UNCITED_FAILED: &str = "citation taken off a page that failed to load";
 const PLAN_CHARS: usize = 300;
 pub const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// The model's repair could not be used, so a half-Latin word at least gets its letters.
+fn spell_out(text: &str, recorder: &mut Recorder) -> String {
+    let (spelled, words) = reply_text::cyrillic_spelling(text);
+    if !words.is_empty() {
+        recorder.note(format!("spelled in Cyrillic: {}", words.join(", ")));
+    }
+    spelled
+}
+
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
      wholly in the wrong letters or language by mistake, such as \"Изbral\" for \"Избрал\", \
      \"Данail\" for \"Данаил\", \"锁定\" for \"запазиш\", the Russian \"то есть\" for \"тоест\" \
@@ -2253,22 +2262,27 @@ impl Engine {
                 Ok(Ok(fixed)) => fixed,
                 Ok(Err(error)) => {
                     recorder.note(format!("script repair failed: {error}"));
-                    return text;
+                    return spell_out(&text, recorder);
                 }
                 Err(_) => {
                     recorder.note("script repair timed out");
-                    return text;
+                    return spell_out(&text, recorder);
                 }
             };
-        let fixed: Vec<&str> = fixed.lines().filter(|l| !l.trim().is_empty()).collect();
-        if fixed.len() != lines.len()
-            || fixed
+        let answer: Vec<&str> = fixed.lines().filter(|l| !l.trim().is_empty()).collect();
+        if answer.len() != lines.len()
+            || answer
                 .iter()
                 .any(|l| !reply_text::foreign_words(l, lang).is_empty())
         {
-            recorder.note(format!("script repair rejected for: {}", words.join(", ")));
-            return text;
+            let shown: String = fixed.chars().take(200).collect();
+            recorder.note(format!(
+                "script repair rejected for: {} (answer: {shown})",
+                words.join(", ")
+            ));
+            return spell_out(&text, recorder);
         }
+        let fixed = answer;
         let mut repaired = text.clone();
         for (old, new) in lines.iter().zip(fixed) {
             repaired = repaired.replace(old, new);

@@ -498,6 +498,114 @@ pub fn spoken_latin(text: &str, lang: Lang) -> Vec<String> {
 }
 
 /// The lines holding any of `words`, in order and without repeats.
+/// Spells the Latin letters of a half-Cyrillic word in Cyrillic, "мrazове" as
+/// "мразове", for when the repair model's answer could not be used. A word with
+/// a letter of no single reading (q, w, x, y) is left alone.
+pub fn cyrillic_spelling(text: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(text.len());
+    let mut fixed: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut flush = |word: &mut String, out: &mut String| {
+        let mixed = word.chars().any(is_cyrillic) && word.chars().any(|c| c.is_ascii_alphabetic());
+        match mixed.then(|| spelled(word)).flatten() {
+            Some(spelling) => {
+                if !fixed.contains(word) {
+                    fixed.push(word.clone());
+                }
+                out.push_str(&spelling);
+            }
+            None => out.push_str(word),
+        }
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    (out, fixed)
+}
+
+fn spelled(word: &str) -> Option<String> {
+    const PAIRS: [(&str, char); 9] = [
+        ("sht", 'щ'),
+        ("sh", 'ш'),
+        ("ch", 'ч'),
+        ("zh", 'ж'),
+        ("ts", 'ц'),
+        ("yu", 'ю'),
+        ("ya", 'я'),
+        ("ju", 'ю'),
+        ("ja", 'я'),
+    ];
+    let chars: Vec<char> = word.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    'next: while i < chars.len() {
+        let c = chars[i];
+        if !c.is_ascii_alphabetic() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let upper = c.is_ascii_uppercase();
+        let case = |l: char| {
+            if upper {
+                l.to_uppercase().next().unwrap_or(l)
+            } else {
+                l
+            }
+        };
+        for (latin, letter) in PAIRS {
+            let n = latin.len();
+            if i + n <= chars.len()
+                && chars[i..i + n].iter().all(char::is_ascii_alphabetic)
+                && chars[i..i + n]
+                    .iter()
+                    .collect::<String>()
+                    .to_ascii_lowercase()
+                    == latin
+            {
+                out.push(case(letter));
+                i += n;
+                continue 'next;
+            }
+        }
+        let letter = match c.to_ascii_lowercase() {
+            'a' => 'а',
+            'b' => 'б',
+            'c' => 'ц',
+            'd' => 'д',
+            'e' => 'е',
+            'f' => 'ф',
+            'g' => 'г',
+            'h' => 'х',
+            'i' => 'и',
+            'j' => 'й',
+            'k' => 'к',
+            'l' => 'л',
+            'm' => 'м',
+            'n' => 'н',
+            'o' => 'о',
+            'p' => 'п',
+            'r' => 'р',
+            's' => 'с',
+            't' => 'т',
+            'u' => 'у',
+            'v' => 'в',
+            'z' => 'з',
+            _ => return None,
+        };
+        out.push(case(letter));
+        i += 1;
+    }
+    Some(out)
+}
+
 pub fn lines_with<'a>(text: &'a str, words: &[String]) -> Vec<&'a str> {
     let mut lines: Vec<&str> = Vec::new();
     for line in text.lines() {
@@ -563,6 +671,16 @@ pub fn hedges(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_half_latin_word_is_spelled_in_cyrillic() {
+        let (text, fixed) = cyrillic_spelling("когато силните мrazове отминат, Изbral и Шushчe");
+        assert_eq!(text, "когато силните мразове отминат, Избрал и Шушче");
+        assert_eq!(fixed, ["мrazове", "Изbral", "Шushчe"]);
+        // A whole Latin word, a name or a letter of two readings stays as it was.
+        let kept = "Clean the iPhone, вxод и netto";
+        assert_eq!(cyrillic_spelling(kept), (kept.to_owned(), Vec::new()));
+    }
 
     #[test]
     fn a_reply_not_for_dancho_is_marked_and_a_hedge_is_found() {
