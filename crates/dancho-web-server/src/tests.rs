@@ -13923,7 +13923,7 @@ async fn help_dancho_answers_shape_replies_and_add_up_for_the_operators() {
     let (status, _, body) = call(&app, "GET", "/api/help", None, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let first = json(&body);
-    assert_eq!(first["bank"]["questions"].as_array().unwrap().len(), 148);
+    assert_eq!(first["bank"]["questions"].as_array().unwrap().len(), 149);
     assert_eq!(first["progress"]["answered"], 0);
 
     let (status, _, body) = put("length", json!({ "value": { "choices": ["shortest"] } })).await;
