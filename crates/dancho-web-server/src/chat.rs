@@ -275,6 +275,8 @@ struct Draft {
     headlines: usize,
     project_searches: usize,
     project_reads: usize,
+    /// The project parts read so far in this reply, by the name a read returns.
+    parts_read: Vec<String>,
     page_views: usize,
     /// The reply model takes pictures, so a page looked at is shown to it.
     sees_pages: bool,
@@ -1542,6 +1544,7 @@ impl Engine {
             headlines: 0,
             project_searches: 0,
             project_reads: 0,
+            parts_read: Vec::new(),
             page_views: 0,
             sees_pages: false,
             returned: 0,
@@ -1924,6 +1927,7 @@ impl Engine {
             headlines: 0,
             project_searches: 0,
             project_reads: 0,
+            parts_read: Vec::new(),
             page_views: 0,
             sees_pages: false,
             returned: 0,
@@ -2801,6 +2805,21 @@ impl Engine {
                     }
                     Err(message) => Outcome::Read(Err(message)),
                 },
+                Outcome::Read(Ok((name, _)))
+                    if call.name == crate::projects::READ && draft.parts_read.contains(&name) =>
+                {
+                    // Neighbouring pages often fall in a part already read: a benchmark
+                    // reply read one three times, each a read spent and 12k characters more.
+                    draft.project_reads = draft.project_reads.saturating_sub(1);
+                    let again = format!(
+                        "[{name} was already read above in this reply and is unchanged; use it from there.]"
+                    );
+                    Outcome::Read(Ok((name, again)))
+                }
+                Outcome::Read(Ok((name, text))) if call.name == crate::projects::READ => {
+                    draft.parts_read.push(name.clone());
+                    Outcome::Read(Ok((name, text)))
+                }
                 other => other,
             };
             let (mut done, extra) = settle(call, outcome, &mut draft.sources, lang);

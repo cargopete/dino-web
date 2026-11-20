@@ -13493,3 +13493,107 @@ async fn deleting_a_chat_takes_the_files_only_it_shows() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn a_project_part_read_twice_in_a_reply_is_not_given_again() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "r1",
+                "read_project_file",
+                json!({ "name": "book.pdf", "page": 22 }),
+            ),
+            calling(
+                "r2",
+                "read_project_file",
+                json!({ "name": "book.pdf", "page": 21 }),
+            ),
+            saying("It is 1000 euro."),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let id = json(&body)["id"].as_str().unwrap().to_owned();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/uploads")
+        .header("content-type", "application/octet-stream")
+        .header("x-filename", "book.pdf")
+        .body(Body::from(&b"%PDF-1.7 printed"[..]))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let file = serde_json::from_slice::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/projects/{id}/files"),
+        None,
+        Some(json!({ "file": file })),
+    )
+    .await;
+    assert_eq!(await_file(&app, &id, &file).await["status"], "ready");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={id}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Колко е депозитът?" })),
+    )
+    .await;
+    let results: Vec<String> = factory
+        .inputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => Some(results[0].output.content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        results[0].contains("Наемателят плаща депозит"),
+        "{}",
+        results[0]
+    );
+    assert!(results[1].contains("already read above"), "{}", results[1]);
+    assert!(
+        !results[1].contains("Наемателят плаща депозит"),
+        "{}",
+        results[1]
+    );
+}
