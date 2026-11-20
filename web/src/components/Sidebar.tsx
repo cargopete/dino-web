@@ -8,6 +8,7 @@ import { useChatSearch, type ChatSearch } from "@/lib/useChatSearch";
 import { CHAT_DRAG, ChatItem, pinnedFirst } from "./ChatItem";
 import { IconClose, IconPlus, IconRefresh, IconSearch } from "./Icons";
 import { InstallButton } from "./InstallButton";
+import { LangToggle } from "./LangToggle";
 import { useEffect, useRef, useState } from "react";
 import { TEXT_SIZES, useTextSize } from "@/lib/textSize";
 
@@ -391,6 +392,10 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory, release }: AccountP
             className="absolute bottom-full left-0 z-50 mb-2 flex w-full flex-col gap-0.5 rounded-[10px] border border-line-hi bg-elev p-1.5 shadow-lg shadow-black/20"
           >
             <TextSizePicker />
+            <div className="flex items-center justify-between gap-2 px-2.5 pb-1.5">
+              <p className="label text-faint">{t.language}</p>
+              <LangToggle />
+            </div>
             <div className="my-1 border-t border-line" />
             <button type="button" role="menuitem" onClick={pick(onMemory)} aria-haspopup="dialog" className={ITEM}>
               {t.memory}

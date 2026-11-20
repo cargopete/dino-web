@@ -206,7 +206,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
   const aside = "mt-2 px-1 text-center text-[0.8rem] text-muted";
   const act = "ml-1.5 text-accent underline decoration-line-hi underline-offset-4 hover:decoration-accent";
 
-  const tool = "grid size-8 shrink-0 place-items-center rounded-[6px] text-muted transition-colors hover:bg-inset hover:text-ink disabled:text-faint disabled:hover:bg-transparent";
+  const tool = "grid size-10 shrink-0 sm:size-8 place-items-center rounded-[6px] text-muted transition-colors hover:bg-inset hover:text-ink disabled:text-faint disabled:hover:bg-transparent";
 
   return (
     <form
@@ -286,112 +286,114 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
           placeholder={t.placeholder}
           className="block max-h-60 min-h-[2.25rem] w-full resize-none bg-transparent px-2 py-1.5 leading-relaxed text-ink outline-none placeholder:text-faint focus-visible:outline-none"
         />
-        <div className="mt-1 flex items-center gap-1">
-          <input
-            ref={picker}
-            type="file"
-            accept={sensitive ? undefined : ACCEPT}
-            multiple
-            hidden
-            onChange={(e) => {
-              attach([...(e.target.files ?? [])]);
-              e.target.value = "";
-            }}
-          />
-          {/* A phone opens its own camera from `capture`; a computer ignores it, so it gets the webcam dialog. */}
-          <input
-            ref={camera}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            hidden
-            onChange={(e) => {
-              attach([...(e.target.files ?? [])]);
-              e.target.value = "";
-            }}
-          />
-          {!sensitive && (
+        <div className="mt-1 flex items-end gap-1">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            <input
+              ref={picker}
+              type="file"
+              accept={sensitive ? undefined : ACCEPT}
+              multiple
+              hidden
+              onChange={(e) => {
+                attach([...(e.target.files ?? [])]);
+                e.target.value = "";
+              }}
+            />
+            {/* A phone opens its own camera from `capture`; a computer ignores it, so it gets the webcam dialog. */}
+            <input
+              ref={camera}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={(e) => {
+                attach([...(e.target.files ?? [])]);
+                e.target.value = "";
+              }}
+            />
+            {!sensitive && (
+              <button
+                type="button"
+                onClick={() => (matchMedia("(pointer: coarse)").matches ? camera.current?.click() : setWebcam(true))}
+                disabled={photos.length >= MAX_PHOTOS}
+                aria-label={t.takePhoto}
+                title={t.takePhoto}
+                className={tool}
+              >
+                <IconCamera />
+              </button>
+            )}
+            {webcam && <CameraDialog onShot={(photo) => attach([photo])} onClose={() => setWebcam(false)} />}
             <button
               type="button"
-              onClick={() => (matchMedia("(pointer: coarse)").matches ? camera.current?.click() : setWebcam(true))}
-              disabled={photos.length >= MAX_PHOTOS}
-              aria-label={t.takePhoto}
-              title={t.takePhoto}
+              onClick={() => picker.current?.click()}
+              disabled={photos.length >= MAX_PHOTOS && docs.length >= MAX_FILES}
+              aria-label={t.attach}
+              title={t.attach}
               className={tool}
             >
-              <IconCamera />
+              <IconImage />
             </button>
-          )}
-          {webcam && <CameraDialog onShot={(photo) => attach([photo])} onClose={() => setWebcam(false)} />}
-          <button
-            type="button"
-            onClick={() => picker.current?.click()}
-            disabled={photos.length >= MAX_PHOTOS && docs.length >= MAX_FILES}
-            aria-label={t.attach}
-            title={t.attach}
-            className={tool}
-          >
-            <IconImage />
-          </button>
-          {dictation.supported && (
-            <button
-              type="button"
-              onClick={() => dictation.toggle(text)}
-              disabled={dictation.transcribing}
-              aria-busy={dictation.transcribing}
-              aria-label={dictation.transcribing ? t.transcribing : dictation.listening ? t.stopDictating : t.dictate}
-              aria-pressed={dictation.listening}
-              title={dictation.transcribing ? t.transcribing : dictation.listening ? t.stopDictating : t.dictate}
-              className={`${tool} ${dictation.listening ? "bg-wash-rust text-rust hover:bg-wash-rust hover:text-rust" : ""}`}
-            >
-              <IconMic className={dictation.listening || dictation.transcribing ? "pulse" : undefined} />
-            </button>
-          )}
-          {onCall && (
-            <button type="button" onClick={onCall} aria-label={t.call.start} title={t.call.start} className={tool}>
-              <IconPhone />
-            </button>
-          )}
-          {!ghost && (
-            <button
-              type="button"
-              onClick={() => setResearch((r) => !r)}
-              aria-pressed={research}
-              title={t.researchHint}
-              className={`rounded-[6px] px-2 py-1 font-mono text-[0.7rem] tracking-[0.06em] uppercase transition ${research ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
-            >
-              {t.research}
-            </button>
-          )}
-          {socratic && (
-            <button
-              type="button"
-              onClick={() => {
-                setSocraticHint(!socratic.on);
-                socratic.toggle();
-              }}
-              aria-pressed={socratic.on}
-              aria-label={t.socratic}
-              title={`${t.socratic}: ${t.socraticHint}`}
-              className={`rounded-[6px] px-2 py-1 font-mono text-[0.7rem] tracking-[0.06em] uppercase transition ${socratic.on ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
-            >
-              {t.socraticShort}
-            </button>
-          )}
-          {models.current && (
-            <ModelPicker
-              models={models.list}
-              current={models.current}
-              onPick={models.choose}
-            />
-          )}
-          <span className="flex-1" />
+            {dictation.supported && (
+              <button
+                type="button"
+                onClick={() => dictation.toggle(text)}
+                disabled={dictation.transcribing}
+                aria-busy={dictation.transcribing}
+                aria-label={dictation.transcribing ? t.transcribing : dictation.listening ? t.stopDictating : t.dictate}
+                aria-pressed={dictation.listening}
+                title={dictation.transcribing ? t.transcribing : dictation.listening ? t.stopDictating : t.dictate}
+                className={`${tool} ${dictation.listening ? "bg-wash-rust text-rust hover:bg-wash-rust hover:text-rust" : ""}`}
+              >
+                <IconMic className={dictation.listening || dictation.transcribing ? "pulse" : undefined} />
+              </button>
+            )}
+            {onCall && (
+              <button type="button" onClick={onCall} aria-label={t.call.start} title={t.call.start} className={tool}>
+                <IconPhone />
+              </button>
+            )}
+            {!ghost && (
+              <button
+                type="button"
+                onClick={() => setResearch((r) => !r)}
+                aria-pressed={research}
+                title={t.researchHint}
+                className={`min-h-10 rounded-[6px] px-2 py-1 font-mono sm:min-h-0 text-[0.7rem] tracking-[0.06em] uppercase transition ${research ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
+              >
+                {t.research}
+              </button>
+            )}
+            {socratic && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSocraticHint(!socratic.on);
+                  socratic.toggle();
+                }}
+                aria-pressed={socratic.on}
+                aria-label={t.socratic}
+                title={`${t.socratic}: ${t.socraticHint}`}
+                className={`min-h-10 rounded-[6px] px-2 py-1 font-mono sm:min-h-0 text-[0.7rem] tracking-[0.06em] uppercase transition ${socratic.on ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
+              >
+                {t.socraticShort}
+              </button>
+            )}
+            {models.current && (
+              <ModelPicker
+                models={models.list}
+                current={models.current}
+                onPick={models.choose}
+              />
+            )}
+          </div>
           {busy && !filled ? (
             <button
               type="button"
               onClick={onStop}
               aria-label={t.stop}
-              className="grid size-9 shrink-0 place-items-center rounded-[8px] border border-line-hi bg-inset text-ink transition hover:border-rust hover:text-rust active:scale-[0.98]"
+              title={t.stop}
+              className="grid size-10 shrink-0 place-items-center rounded-[8px] sm:size-9 border border-line-hi bg-inset text-ink transition hover:border-rust hover:text-rust active:scale-[0.98]"
             >
               <IconStop />
             </button>
@@ -399,8 +401,9 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
             <button
               type="submit"
               aria-label={t.send}
+              title={t.send}
               disabled={!sendable}
-              className="grid size-9 shrink-0 place-items-center rounded-[8px] bg-accent text-bg transition active:scale-[0.98] disabled:bg-inset disabled:text-faint"
+              className="grid size-10 shrink-0 place-items-center rounded-[8px] sm:size-9 bg-accent text-bg transition active:scale-[0.98] disabled:bg-inset disabled:text-faint"
             >
               <IconArrowUp />
             </button>
