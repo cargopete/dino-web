@@ -89,6 +89,7 @@ pub fn router(engine: Engine) -> Router {
         .merge(crate::canvas::routes())
         .merge(crate::push::routes())
         .merge(crate::help::routes())
+        .merge(crate::chorus::routes())
         .layer(axum::middleware::map_response(untransformed))
         .with_state(engine)
 }

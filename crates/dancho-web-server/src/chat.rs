@@ -213,6 +213,8 @@ pub struct Engine {
     draining: Arc<AtomicBool>,
     alerter: Option<Arc<crate::alert::Alerter>>,
     pub moonshot: Option<Arc<crate::balance::Moonshot>>,
+    /// The chorus service's base URL, for `/api/chorus`.
+    pub chorus: Option<Arc<str>>,
     /// Embeds project passages. Absent, project search is keyword-only.
     pub embeddings: Option<Arc<crate::retrieve::Embeddings>>,
     /// Grades a project search's shortlist. Absent, the fused order stands.
@@ -864,6 +866,7 @@ impl Engine {
             draining: Arc::default(),
             alerter: None,
             moonshot: None,
+            chorus: None,
             embeddings: None,
             reranker: None,
             vision: None,
@@ -882,6 +885,12 @@ impl Engine {
     #[must_use]
     pub fn with_summaries(mut self, backfill_gap: std::time::Duration) -> Self {
         self.summaries = Some(backfill_gap);
+        self
+    }
+
+    #[must_use]
+    pub fn with_chorus(mut self, base: &str) -> Self {
+        self.chorus = Some(base.trim_end_matches('/').into());
         self
     }
 
