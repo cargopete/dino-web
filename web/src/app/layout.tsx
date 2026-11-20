@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Onest, Space_Grotesk } from "next/font/google";
 import "katex/dist/katex.min.css";
 import "./globals.css";
+import { LANG_SCRIPT } from "@/lib/lang";
 import { TEXT_SIZE_SCRIPT } from "@/lib/textSizeScript";
 
 // next/font downloads at build time and serves the files from this origin.
@@ -31,9 +32,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     // The script below sets data-text-size on <html> before React hydrates.
     // A browser's translator rewrote Bulgarian replies it took for English ("цъбти"), and React
     // then streamed into the nodes it replaced, leaving half-words; Dancho answers in either language.
-    <html lang="en" translate="no" className={`${sans.variable} ${cyrillic.variable} ${mono.variable}`} suppressHydrationWarning>
+    <html lang="bg" translate="no" className={`${sans.variable} ${cyrillic.variable} ${mono.variable}`} suppressHydrationWarning>
       <head>
         <meta name="google" content="notranslate" />
+        <script dangerouslySetInnerHTML={{ __html: LANG_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: TEXT_SIZE_SCRIPT }} />
       </head>
       <body>{children}</body>

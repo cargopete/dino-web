@@ -31,11 +31,17 @@ export function Chorus() {
 
   useEffect(() => {
     (async () => {
-      try {
-        await api.me();
-        setGate({ kind: "ok", models: await chorusModels() });
-      } catch (e) {
-        setGate(e instanceof ApiError && e.status === 401 ? { kind: "out" } : { kind: "off" });
+      // One retry: a release restarts the API for a few seconds, and a visit then saw "not available".
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await api.me();
+          setGate({ kind: "ok", models: await chorusModels() });
+          return;
+        } catch (e) {
+          const out = e instanceof ApiError && e.status === 401;
+          if (out || attempt > 0) return setGate(out ? { kind: "out" } : { kind: "off" });
+          await new Promise((done) => setTimeout(done, 2000));
+        }
       }
     })();
     return () => controller.current?.abort();
@@ -198,7 +204,8 @@ export function Chorus() {
 
 function State({ card, now }: { card: Card; now: number }) {
   const { t } = useI18n();
-  const secs = (((card.ended || now) - card.started) / 1000).toFixed(card.ended ? 1 : 0);
+  // The clock ticks once a second, so it can read earlier than a phase that just began.
+  const secs = (Math.max(0, (card.ended || now) - card.started) / 1000).toFixed(card.ended ? 1 : 0);
   const cost = card.cost !== null ? ` · $${card.cost.toFixed(3)}` : "";
   const label =
     card.phase === "ready" || card.phase === "waiting"

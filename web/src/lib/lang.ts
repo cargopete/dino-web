@@ -16,3 +16,7 @@ export function pickLang(stored: string | null, languages: readonly string[], ti
   if (languages.some((l) => l.toLowerCase().startsWith("bg"))) return "bg";
   return timeZone === "Europe/Sofia" ? "bg" : "en";
 }
+
+// Runs in <head> before first paint with the same choice the app makes after mount, so the
+// prerendered page is not marked English to a translator, screen reader or spell-checker.
+export const LANG_SCRIPT = `try{var l=null;try{l=localStorage.getItem("dancho.lang")}catch(e){}document.documentElement.lang=(${pickLang})(l,navigator.languages||[navigator.language||""],Intl.DateTimeFormat().resolvedOptions().timeZone||"")}catch(e){}`;
