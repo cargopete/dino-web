@@ -8,7 +8,7 @@ import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
 import { type DocumentWritten, useChats } from "@/lib/useChats";
 import { api } from "@/lib/api";
-import { type Dropped, dropped } from "@/lib/dropped";
+import { type Dropped, dropped, picked } from "@/lib/dropped";
 import { notifyWhenDone } from "@/lib/push";
 import type { Turn } from "@/lib/thread";
 import type { ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
@@ -38,7 +38,10 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   // Shown only beside the chat it was opened from.
   const [doc, setDoc] = useState<{ chat: string; doc: ChatDocument } | null>(null);
   const [docRevision, setDocRevision] = useState(0);
-  const [dropOffer, setDropOffer] = useState<Dropped[] | null>(null);
+  // Kept with the project it was made for, so it does not follow the person to another.
+  const [dropOffer, setDropOffer] = useState<{ project: string; items: Dropped[] } | null>(null);
+  // Counts files added to the project page from outside it, so it reads the project again.
+  const [projectRevision, setProjectRevision] = useState(0);
   // dancho wrote into a document: it opens beside the chat, or the open one shows the change.
   const written = async (chat: string, w: DocumentWritten) => {
     if (doc?.chat === chat && doc.doc.id === w.id) return setDocRevision((r) => r + 1);
@@ -110,6 +113,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const socratic = activeProject && c.mode === "kept" ? (c.activeId ? !!c.thread?.socratic : socraticNext) : null;
   const toggleSocratic = () => (c.activeId ? c.setSocratic(c.activeId, !socratic) : setSocraticNext(!socratic));
   const projectName = projects.projects.find((p) => p.id === activeProject)?.name ?? t.project;
+  const inProject = c.mode === "kept" && activeProject !== null;
+  const offerTo = dropTarget ?? (inProject ? c.projectNext : null);
   const title =
     c.mode === "sensitive"
       ? t.sensitiveChat
@@ -183,7 +188,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onDrop={(e) => {
           if (!dropTarget || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
-          void dropped(e.dataTransfer).then((items) => items.length && setDropOffer(items));
+          void dropped(e.dataTransfer).then((items) => items.length && setDropOffer({ project: dropTarget, items }));
         }}
       >
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-5">
@@ -300,6 +305,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             onChanged={projects.changed}
             models={allModels.list}
             onStart={(prompt) => void send(prompt)}
+            revision={projectRevision}
             onDeleted={(kept) => {
               projects.removed(c.projectNext!);
               c.dropProject(c.projectNext!, kept);
@@ -312,7 +318,9 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             resume={c.leftIdle && { title: c.leftIdle.title, onResume: () => c.select(c.leftIdle!.id) }}
           />
         )}
-        {dropTarget && dropOffer && <ProjectDrop key={dropTarget} project={dropTarget} items={dropOffer} onClose={() => setDropOffer(null)} />}
+        {offerTo && dropOffer?.project === offerTo && (
+          <ProjectDrop key={`drop-${offerTo}`} project={offerTo} items={dropOffer.items} onAdded={() => setProjectRevision((r) => r + 1)} onClose={() => setDropOffer(null)} />
+        )}
         <Composer
           key={c.mode}
           busy={c.busy}
@@ -322,6 +330,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           models={models}
           mode={c.mode}
           socratic={socratic === null ? undefined : { on: socratic, toggle: toggleSocratic }}
+          onProjectFiles={offerTo ? (files) => setDropOffer({ project: offerTo, items: picked(files) }) : undefined}
+          placeholder={inProject ? t.projectPlaceholder(projectName) : undefined}
           onCall={callOffered ? () => setCall(unlockAudio()) : undefined}
         />
       </main>

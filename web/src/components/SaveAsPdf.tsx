@@ -7,33 +7,12 @@ import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
 import type { Source } from "@/lib/types";
 import { hostOf } from "@/lib/url";
-import { IconDownload } from "./Icons";
 import { download, markdownOf } from "./SaveAsWord";
 
 // A reply with text is rendered on the server from its Word copy, so equations and tables come
 // out as typeset. A ghost chat's reply never leaves the browser, and a picture is not in the
 // Word copy: those fall back to the browser's own print. A server that fails says so instead,
 // since a print carries the browser's headers and the chat around the reply (#299).
-export function SaveAsPdf({ turn, article, ghost, primary }: { turn: Turn; article: RefObject<HTMLElement | null>; ghost?: boolean; primary?: boolean }) {
-  const { t } = useI18n();
-  const { busy, failed, save } = usePdf(turn, article, ghost);
-  return (
-    <>
-    <button
-      type="button"
-      onClick={() => void save()}
-      disabled={busy}
-      title={t.saveAsPdf}
-      className={primary ? PRIMARY : "label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink disabled:opacity-60"}
-    >
-      <IconDownload width={13} height={13} />
-      {busy ? t.makingPdf : t.saveAsPdf}
-    </button>
-    {failed && <span role="status" className="text-sm text-rust">{t.pdfFailed}</span>}
-    </>
-  );
-}
-
 export function usePdf(turn: Turn, article: RefObject<HTMLElement | null>, ghost?: boolean) {
   const { t, lang } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -52,9 +31,6 @@ export function usePdf(turn: Turn, article: RefObject<HTMLElement | null>, ghost
   };
   return { busy, failed, save };
 }
-
-export const PRIMARY =
-  "inline-flex items-center gap-1.5 rounded-[6px] border border-accent px-3 py-1 text-sm text-accent transition hover:bg-accent hover:text-bg disabled:opacity-60";
 
 /** Downloads `markdown` as a PDF made on the server; false when the server could not make one. */
 export async function savePdf(markdown: string, sources: Source[], title: string): Promise<boolean> {

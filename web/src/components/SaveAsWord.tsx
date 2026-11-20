@@ -1,27 +1,10 @@
 "use client";
 
 import { DOCX_TYPE, docxFromMarkdown, filename, titleOf } from "@/lib/docx";
-import { type Strings, useI18n } from "@/lib/i18n";
+import type { Strings } from "@/lib/i18n";
 import { markdownFile } from "@/lib/markdown";
 import { studyAsMarkdown } from "@/lib/study";
 import type { Turn } from "@/lib/thread";
-import { IconDownload } from "./Icons";
-import { PRIMARY } from "./SaveAsPdf";
-
-export function SaveAsWord({ turn, primary }: { turn: Turn; primary?: boolean }) {
-  const { t } = useI18n();
-  return (
-    <button
-      type="button"
-      onClick={() => saveWord(turn, t)}
-      title={t.saveAsWord}
-      className={primary ? PRIMARY : "label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink"}
-    >
-      <IconDownload width={13} height={13} />
-      {t.saveAsWord}
-    </button>
-  );
-}
 
 export function saveWord(turn: Turn, t: Strings) {
   const markdown = markdownOf(turn, t);

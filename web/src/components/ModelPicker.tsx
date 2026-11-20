@@ -35,7 +35,7 @@ export function ModelPicker({ models, current, onPick }: Props) {
         aria-expanded={open}
         aria-label={`${t.model}: ${t.levels[current.level]}`}
         title={current.expensive ? t.expensive : undefined}
-        className={`flex h-10 max-w-full sm:h-8 min-w-0 items-center gap-1 rounded-[6px] px-2 transition-colors hover:bg-inset ${current.expensive ? "text-warn" : "text-muted hover:text-ink"}`}
+        className={`flex h-9 max-w-full sm:h-8 min-w-0 items-center gap-1 rounded-[6px] px-1.5 sm:px-2 transition-colors hover:bg-inset ${current.expensive ? "text-warn" : "text-muted hover:text-ink"}`}
       >
         <span className="label min-w-0 truncate">{t.levels[current.level]}</span>
         <IconChevron width={13} height={13} className={`shrink-0 transition-transform ${open ? "-rotate-90" : "rotate-90"}`} />
