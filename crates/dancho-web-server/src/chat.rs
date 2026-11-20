@@ -120,9 +120,11 @@ const PLAN_CHARS: usize = 300;
 pub const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
-     wholly in the wrong letters by mistake, such as \"Изbral\" for \"Избрал\", \"Данail\" for \
-     \"Данаил\", or \"锁定\" for \"запазиш\" in Bulgarian. Replace each such word with the word it \
-     was meant to be, in the language of its line, and change nothing else: \
+     wholly in the wrong letters or language by mistake, such as \"Изbral\" for \"Избрал\", \
+     \"Данail\" for \"Данаил\", \"锁定\" for \"запазиш\", or the Russian \"то есть\" for \"тоест\" \
+     in Bulgarian. Replace each such word with the word it was meant to be, in the language of its \
+     line and in the same grammatical form the sentence needs (person, number, tense, mood, case), \
+     so \"почиваj\" in a list of instructions is \"почивай\", not \"почиваш\". Change nothing else: \
      keep names, brands, URLs, numbers and Markdown exactly. Reply with the corrected lines only, \
      one per line, in the same order, with no commentary.";
 
@@ -2180,8 +2182,10 @@ impl Engine {
             words.join(", "),
             lines.join("\n")
         );
+        // Not the reply's model: when Kimi is the one running slow, the repair timed out on it too.
+        let fixer = self.map_model(model);
         let fixed =
-            match tokio::time::timeout(REPAIR_TIMEOUT, self.rewrite(model, ask, recorder)).await {
+            match tokio::time::timeout(REPAIR_TIMEOUT, self.rewrite(&fixer, ask, recorder)).await {
                 Ok(Ok(fixed)) => fixed,
                 Ok(Err(error)) => {
                     recorder.note(format!("script repair failed: {error}"));

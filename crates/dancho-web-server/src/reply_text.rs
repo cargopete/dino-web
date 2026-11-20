@@ -319,17 +319,43 @@ fn numbered_source(n: usize, sources: &[Source]) -> Option<(usize, &Source)> {
         .map(|source| (n, source))
 }
 
+/// Russian words Kimi slips into Bulgarian that are not Bulgarian words too.
+const RUSSIAN: &[&str] = &[
+    "есть",
+    "тоже",
+    "очень",
+    "сейчас",
+    "здесь",
+    "если",
+    "потому",
+    "только",
+    "сегодня",
+    "спасибо",
+    "хорошо",
+    "конечно",
+    "всегда",
+    "нибудь",
+    "чтобы",
+];
+
 /// Words a reply should not contain: any that mixes Latin and Cyrillic letters,
-/// like "Изbral", and in a Bulgarian reply any in a CJK script. An English reply
-/// may quote Japanese or Chinese on purpose.
+/// like "Изbral", and in a Bulgarian reply any in a CJK script or in Russian:
+/// with ы, э or ё, which Bulgarian lacks, or on the [`RUSSIAN`] list. An English
+/// reply may quote Japanese or Chinese on purpose.
 pub fn foreign_words(text: &str, lang: Lang) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for word in text.split(|c: char| !c.is_alphanumeric()) {
         let cjk = word.chars().any(is_cjk);
         let cyrillic = word.chars().any(is_cyrillic);
         let latin = word.chars().any(|c| c.is_ascii_alphabetic());
-        let cjk = cjk && lang == Lang::Bg;
-        if (cjk || (cyrillic && latin)) && !found.iter().any(|f| f == word) {
+        let bg = lang == Lang::Bg;
+        let russian = bg
+            && cyrillic
+            && (word
+                .chars()
+                .any(|c| matches!(c, 'ы' | 'э' | 'ё' | 'Ы' | 'Э' | 'Ё'))
+                || RUSSIAN.contains(&word.to_lowercase().as_str()));
+        if ((cjk && bg) || (cyrillic && latin) || russian) && !found.iter().any(|f| f == word) {
             found.push(word.to_owned());
         }
     }
@@ -591,6 +617,15 @@ mod tests {
             ),
             "Чл. 155 [1](https://a.example/), [2](https://b.example/), [1](https://a.example/), но [2](https://b.example/)."
         );
+    }
+
+    #[test]
+    fn russian_words_in_bulgarian_are_found() {
+        assert_eq!(
+            foreign_words("Тоест, то есть това е это просто.", Lang::Bg),
+            ["есть", "это"]
+        );
+        assert!(foreign_words("It is то есть in Russian.", Lang::En).is_empty());
     }
 
     #[test]
