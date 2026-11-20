@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { unlockAudio } from "@/lib/call";
 import { useCallOffered } from "@/lib/speech";
 import { useI18n } from "@/lib/i18n";
@@ -12,6 +12,7 @@ import { type Dropped, dropped, picked } from "@/lib/dropped";
 import { notifyWhenDone } from "@/lib/push";
 import type { Turn } from "@/lib/thread";
 import type { ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
+import type { HelpProgress } from "@/lib/help";
 import { ChatDocuments } from "./ChatDocuments";
 import { DocumentPanel } from "./DocumentPanel";
 import { CallView } from "./CallView";
@@ -20,6 +21,7 @@ import { EmptyState } from "./EmptyState";
 import { IconGhost, IconLock, IconMenu, IconPlus } from "./Icons";
 import { LangToggle } from "./LangToggle";
 import { MemoryPanel } from "./MemoryPanel";
+import { HelpDancho } from "./HelpDancho";
 import { MENU_ITEM, Menu } from "./Menu";
 import { WhatsNew } from "./WhatsNew";
 import { ProjectDrop } from "./ProjectDrop";
@@ -35,6 +37,12 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   // Unknown until the panel first loads it; kept fresh by the stream's memory events.
   const [memory, setMemory] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [help, setHelp] = useState<HelpProgress | null>(null);
+  useEffect(() => {
+    api.help.progress().then(setHelp, () => {});
+  }, []);
+  const helpProgress = useCallback((p: HelpProgress) => setHelp(p), []);
   // Shown only beside the chat it was opened from.
   const [doc, setDoc] = useState<{ chat: string; doc: ChatDocument } | null>(null);
   const [docRevision, setDocRevision] = useState(0);
@@ -170,6 +178,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onSignOut={onSignOut}
         onDeleteAccount={onDeleteAccount}
         onMemory={close(() => setMemoryOpen(true))}
+        onHelp={close(() => setHelpOpen(true))}
+        help={help}
         projects={projects.projects}
         projectsFailed={projects.failed}
         activeProject={activeProject}
@@ -179,6 +189,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onPin={(id, pinned) => void c.pin(id, pinned)}
       />
       <WhatsNew />
+      {helpOpen && <HelpDancho onProgress={helpProgress} onClose={() => setHelpOpen(false)} />}
       {memoryOpen && <MemoryPanel memory={memory} onChange={setMemory} onClose={() => setMemoryOpen(false)} />}
       <main
         className="flex min-w-0 flex-1 flex-col"

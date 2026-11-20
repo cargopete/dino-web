@@ -13723,3 +13723,107 @@ fn without_source_numbers(report: &str) -> String {
     out.push_str(rest);
     out
 }
+
+#[tokio::test]
+async fn help_dancho_answers_shape_replies_and_add_up_for_the_operators() {
+    let factory = scripted(vec![vec![saying("Добре.")], vec![saying("Добре.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = grounding_app(pool, factory.clone());
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let put = |id: &'static str, body: Value| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                "PUT",
+                &format!("/api/help/answers/{id}"),
+                None,
+                Some(body),
+            )
+            .await
+        }
+    };
+
+    let (status, _, body) = call(&app, "GET", "/api/help", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = json(&body);
+    assert_eq!(first["bank"]["questions"].as_array().unwrap().len(), 148);
+    assert_eq!(first["progress"]["answered"], 0);
+
+    let (status, _, body) = put("length", json!({ "value": { "choices": ["shortest"] } })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["progress"]["answered"], 1);
+    assert_eq!(json(&body)["said"].as_array().unwrap().len(), 1);
+    let (status, _, _) = put("address", json!({ "value": { "choices": ["nope"] } })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, body) = put("age", json!({ "status": "never" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["progress"]["declined"], 1);
+    let (_, _, body) = put(
+        "dancho_better",
+        json!({ "value": { "text": "Говори български." } }),
+    )
+    .await;
+    assert_eq!(json(&body)["progress"]["answered"], 2);
+
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = json(&body)["id"].as_str().unwrap().to_owned();
+    let messages = format!("/api/chats/{chat}/messages");
+    call(
+        &app,
+        "POST",
+        &messages,
+        None,
+        Some(json!({ "content": "Здравей" })),
+    )
+    .await;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    let length = crate::help::BANK
+        .questions
+        .iter()
+        .find(|q| q.id == "length")
+        .unwrap();
+    let says = &length
+        .options
+        .iter()
+        .find(|o| o.id == "shortest")
+        .unwrap()
+        .says;
+    let says = &says.as_ref().unwrap().en;
+    assert!(
+        prompt.contains(&format!("<profile>\n- {says}\n</profile>")),
+        "{prompt}"
+    );
+    // Product feedback is counted for the operators, not given to the model.
+    assert!(!prompt.contains("Говори български."), "{prompt}");
+
+    let (status, _, body) = call(&app, "GET", "/api/admin/help", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = json(&body);
+    assert_eq!(results["people"], 1);
+    let tally = |id: &str| {
+        results["tallies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(tally("length")["respondents"], 1);
+    assert_eq!(tally("age")["declined"], 1);
+    assert_eq!(tally("dancho_better")["texts"][0][0], "Говори български.");
+
+    // Deleting every answer takes them out of the next reply.
+    let (_, _, body) = call(&app, "DELETE", "/api/help/answers", None, None).await;
+    assert_eq!(json(&body)["progress"]["answered"], 0);
+    call(
+        &app,
+        "POST",
+        &messages,
+        None,
+        Some(json!({ "content": "Пак" })),
+    )
+    .await;
+    assert!(!factory.prompt.lock().unwrap().contains("<profile>"));
+}
