@@ -105,7 +105,7 @@ export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat,
   const replacer = useRef<HTMLInputElement>(null);
   const replacing = useRef<string | null>(null);
   const seq = useRef(0);
-  const reading = (project?.files.some((file) => inflight(file.status)) || project?.folders.some((folder) => folder.syncing)) ?? false;
+  const reading = (project?.files.some((file) => inflight(file.status) || file.summarising) || project?.folders.some((folder) => folder.syncing)) ?? false;
 
   useEffect(() => {
     api.projects.get(id).then(setProject, (e: Error) => setFailed(e.message));

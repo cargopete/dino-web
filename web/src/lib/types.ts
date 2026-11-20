@@ -97,6 +97,8 @@ export type ProjectFile = {
   tag: string;
   // Ready files, once the small model has written them.
   summary: string | null;
+  // Read, with its summary still to come.
+  summarising?: boolean;
   topics: string[];
   // Ready files only: given to the model in full rather than searched.
   in_context?: boolean;

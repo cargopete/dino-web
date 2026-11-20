@@ -20,7 +20,6 @@ type Props = {
   onBranch?: (replyId: string) => void;
 };
 
-const QUIET = "label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink";
 const HALF = "inline-flex h-full items-center gap-1.5 text-accent transition hover:bg-accent hover:text-bg disabled:opacity-60";
 
 const pick = (close: () => void, action: () => void) => () => {
@@ -28,7 +27,7 @@ const pick = (close: () => void, action: () => void) => () => {
   action();
 };
 
-// One Save-as menu, and the rarer actions and the cost behind the ⋯.
+// The asked-for format as a button; every other format, the rarer actions and the cost behind the ⋯.
 export function ReplyActions({ turn, article, ghost, project, offer, onOpenDocument, onBranch }: Props) {
   const { t } = useI18n();
   const pdf = usePdf(turn, article, ghost);
@@ -37,7 +36,6 @@ export function ReplyActions({ turn, article, ghost, project, offer, onOpenDocum
   const cost = turn.cost && (turn.cost.cap != null ? t.researchCost(turn.cost.usd, turn.cost.cap, turn.cost.billed) : t.replyCost(turn.cost.usd, turn.cost.billed));
   const open = text ? onOpenDocument : undefined;
   const keep = !!project && !ghost;
-  const more = open || onBranch || keep;
 
   const formats = (close: () => void) => (
     <>
@@ -61,7 +59,7 @@ export function ReplyActions({ turn, article, ghost, project, offer, onOpenDocum
 
   return (
     <div className="mt-3 flex min-h-10 flex-wrap items-center gap-x-4 gap-y-1">
-      {offer ? (
+      {offer && (
         // The asked-for format, with the others behind its arrow: one control, not two.
         <div className="inline-flex items-stretch rounded-[6px] border border-accent text-sm">
           <button
@@ -77,48 +75,37 @@ export function ReplyActions({ turn, article, ghost, project, offer, onOpenDocum
             {formats}
           </Menu>
         </div>
-      ) : (
-        <Menu
-          label={t.saveAs}
-          className={QUIET}
-          trigger={
-            <>
-              <IconDownload width={13} height={13} />
-              {pdf.busy ? t.makingPdf : t.saveAs}
-            </>
-          }
-        >
-          {formats}
-        </Menu>
       )}
-      {more ? (
-        <Menu label={t.replyOptions} className="grid size-8 place-items-center rounded-[6px] text-faint transition-colors hover:bg-inset hover:text-ink" trigger={<IconMore width={16} height={16} />}>
-          {(close) => (
-            <>
-              {open && (
-                <button type="button" role="menuitem" onClick={pick(close, () => open(turn))} className={MENU_ITEM}>
-                  {t.openDocument}
-                  <span className="mt-0.5 block text-[0.8rem] leading-snug text-muted">{t.openDocumentHint}</span>
-                </button>
-              )}
-              {onBranch && (
-                <button type="button" role="menuitem" onClick={pick(close, () => onBranch(turn.messageId!))} className={MENU_ITEM}>
-                  {t.branch}
-                  <span className="mt-0.5 block text-[0.8rem] leading-snug text-muted">{t.branchHint}</span>
-                </button>
-              )}
-              {keep && (
-                <button type="button" role="menuitem" disabled={kept.state !== "idle"} onClick={pick(close, () => void kept.save())} className={MENU_ITEM}>
-                  {kept.state === "saved" ? t.savedToProject : t.saveToProject}
-                </button>
-              )}
-              {cost && <p className="label mt-1 border-t border-line px-2.5 pt-2 pb-1 text-faint">{cost}</p>}
-            </>
-          )}
-        </Menu>
-      ) : (
-        cost && <span className="label text-faint">{cost}</span>
-      )}
+      <Menu label={t.replyOptions} className="grid size-8 place-items-center rounded-[6px] text-faint transition-colors hover:bg-inset hover:text-ink" trigger={<IconMore width={16} height={16} />}>
+        {(close) => (
+          <>
+            {!offer && (
+              <div className="mb-1 border-b border-line pb-1">
+                {formats(close)}
+              </div>
+            )}
+            {open && (
+              <button type="button" role="menuitem" onClick={pick(close, () => open(turn))} className={MENU_ITEM}>
+                {t.openDocument}
+                <span className="mt-0.5 block text-[0.8rem] leading-snug text-muted">{t.openDocumentHint}</span>
+              </button>
+            )}
+            {onBranch && (
+              <button type="button" role="menuitem" onClick={pick(close, () => onBranch(turn.messageId!))} className={MENU_ITEM}>
+                {t.branch}
+                <span className="mt-0.5 block text-[0.8rem] leading-snug text-muted">{t.branchHint}</span>
+              </button>
+            )}
+            {keep && (
+              <button type="button" role="menuitem" disabled={kept.state !== "idle"} onClick={pick(close, () => void kept.save())} className={MENU_ITEM}>
+                {kept.state === "saved" ? t.savedToProject : t.saveToProject}
+              </button>
+            )}
+            {cost && <p className="label mt-1 border-t border-line px-2.5 pt-2 pb-1 text-faint">{cost}</p>}
+          </>
+        )}
+      </Menu>
+      {!offer && pdf.busy && <span role="status" className="label text-faint">{t.makingPdf}</span>}
       {kept.state === "saved" && <span role="status" className="label text-faint">{t.savedToProject}</span>}
       {kept.failed && (
         <span role="alert" className="label text-rust">

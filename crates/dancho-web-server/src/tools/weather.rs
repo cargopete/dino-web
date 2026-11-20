@@ -28,6 +28,8 @@ const CURRENT: &str = "temperature_2m,apparent_temperature,relative_humidity_2m,
 const DAILY: &str = "weather_code,temperature_2m_max,temperature_2m_min,\
                      precipitation_probability_max,precipitation_sum,wind_speed_10m_max,\
                      wind_gusts_10m_max";
+/// The day's maximum counts hours already gone; these say what is still to come today.
+const HOURLY: &str = "precipitation_probability";
 
 pub struct OpenMeteo {
     client: reqwest::Client,
@@ -71,6 +73,14 @@ struct Report {
     elevation: Option<f64>,
     current: Option<Current>,
     daily: Daily,
+    hourly: Option<Hourly>,
+}
+
+#[derive(Deserialize)]
+struct Hourly {
+    time: Vec<String>,
+    #[serde(default)]
+    precipitation_probability: Vec<Option<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +165,7 @@ impl OpenMeteo {
                     ("longitude", place.longitude.to_string()),
                     ("current", CURRENT.into()),
                     ("daily", DAILY.into()),
+                    ("hourly", HOURLY.into()),
                     ("forecast_days", days.to_string()),
                     ("timezone", "auto".into()),
                 ],
@@ -300,6 +311,13 @@ fn describe(place: &str, report: &Report) -> String {
             parts.push(format!("precipitation {}", tenths(mm)));
         }
         let _ = write!(text, ": {}", parts.join(", "));
+        if let Some(rest) = report
+            .hourly
+            .as_ref()
+            .and_then(|h| rest_of_today(&now.time, h))
+        {
+            let _ = write!(text, "\n{rest}");
+        }
     }
     let daily = &report.daily;
     for (index, day) in daily.time.iter().enumerate() {
@@ -337,6 +355,30 @@ fn describe(place: &str, report: &Report) -> String {
         let _ = write!(text, "\n{}: {}", dated(day), parts.join(", "));
     }
     text
+}
+
+/// The likeliest hour for rain from the current hour to midnight.
+fn rest_of_today(now: &str, hourly: &Hourly) -> Option<String> {
+    let (today, clock) = now.split_once('T')?;
+    let hour = format!("{today}T{}:00", clock.get(..2)?);
+    let (at, chance) = hourly
+        .time
+        .iter()
+        .zip(&hourly.precipitation_probability)
+        .filter(|(time, _)| time.starts_with(today) && time.as_str() >= hour.as_str())
+        .filter_map(|(time, chance)| Some((time, (*chance)?)))
+        .fold(
+            None,
+            |best: Option<(&String, f64)>, (time, chance)| match best {
+                Some((_, top)) if top >= chance => best,
+                _ => Some((time, chance)),
+            },
+        )?;
+    Some(format!(
+        "Rest of today: precipitation at most {}% likely, highest at {}",
+        whole(chance),
+        at.split_once('T')?.1
+    ))
 }
 
 /// The forecast under its citation number.
@@ -548,6 +590,7 @@ pub(crate) mod tests {
                         "current",
                         "daily",
                         "forecast_days",
+                        "hourly",
                         "latitude",
                         "longitude",
                         "timezone"
@@ -566,6 +609,7 @@ pub(crate) mod tests {
             ("timezone", "auto"),
             ("current", CURRENT),
             ("daily", DAILY),
+            ("hourly", HOURLY),
         ] {
             assert_eq!(
                 forecast.get(name).map(String::as_str),
@@ -692,6 +736,26 @@ pub(crate) mod tests {
              precipitation in mm.\n\
              Sat 2027-01-09: moderate snowfall, low -12°, high 0°, precipitation 0 mm in all\n\
              later: weather code 42"
+        );
+    }
+
+    #[test]
+    fn rain_still_to_come_today_is_told_apart_from_the_hours_gone() {
+        let report: Report = serde_json::from_value(json!({
+            "current": { "time": "2026-11-20T13:15", "temperature_2m": 17.2, "weather_code": 0 },
+            "daily": { "time": ["2026-11-20"], "weather_code": [61],
+                       "precipitation_probability_max": [93] },
+            "hourly": { "time": ["2026-11-20T06:00", "2026-11-20T13:00", "2026-11-20T19:00",
+                                 "2026-11-20T21:00", "2026-11-21T03:00"],
+                        "precipitation_probability": [93, 5, 60, null, 99] }
+        }))
+        .unwrap();
+        assert_eq!(
+            describe("Павликени", &report),
+            "Weather for Павликени. Temperatures in °C, wind in km/h, precipitation in mm.\n\
+             Now (2026-11-20 13:15): clear sky, 17°\n\
+             Rest of today: precipitation at most 60% likely, highest at 19:00\n\
+             Fri 2026-11-20: slight rain, precipitation 93% likely"
         );
     }
 
