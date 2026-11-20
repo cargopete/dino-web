@@ -1421,6 +1421,9 @@ impl Engine {
         } = tried;
         let spent = draft.spent();
         let model = model.as_str();
+        // Reports that ran out of search time were never told research existed (#310).
+        let offer_research =
+            draft.timed_out && draft.research.cap.is_none() && !ask.call && !self.ghost;
         let Draft {
             mut text,
             mut sources,
@@ -1506,6 +1509,7 @@ impl Engine {
             if let Ending::Failed(message) = &ending {
                 let _ = tx.send(failure(message.clone())).await;
             }
+            reply.offer_research = offer_research && matches!(ending, Ending::Finished);
             let _ = tx.send(Event::Done(reply)).await;
             // Minutes have passed and the app may well be closed.
             if research.cap.is_some() {

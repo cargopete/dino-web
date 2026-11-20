@@ -193,6 +193,10 @@ pub struct Message {
     /// What the reply cost at list price, and a research reply's cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<ReplyCost>,
+    /// The reply ran out of time to look things up, so the page offers to ask
+    /// again in research. Sent once with the reply, never stored.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub offer_research: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -251,6 +255,7 @@ impl From<MessageRow> for Message {
             suggestions: serde_json::from_str(&row.suggestions).unwrap_or_default(),
             truncated: row.truncated != 0,
             cost: row.cost.and_then(|c| serde_json::from_str(&c).ok()),
+            offer_research: false,
         }
     }
 }

@@ -3801,6 +3801,7 @@ async fn a_reply_out_of_time_searches_no_more_and_is_told_to_answer() {
     assert!(results[0].output.content.contains("Answer now"));
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
     assert_eq!(done["content"], "From what I know: sunny.");
+    assert_eq!(done["offer_research"], true);
 }
 
 #[tokio::test]
