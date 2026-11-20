@@ -606,6 +606,79 @@ fn spelled(word: &str) -> Option<String> {
     Some(out)
 }
 
+/// The two Bulgarian rules a reply can be held to without a dictionary: "във"/"със"
+/// before a word starting with в/ф or с/з, and „…“ for straight quotes around Cyrillic.
+/// Code, fenced or inline, is left alone.
+pub fn bulgarian_typography(text: &str) -> String {
+    let mut fenced = false;
+    let lines: Vec<String> = text
+        .split('\n')
+        .map(|line| {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                return line.to_owned();
+            }
+            if fenced {
+                return line.to_owned();
+            }
+            line.split('`')
+                .enumerate()
+                .map(|(i, piece)| {
+                    if i % 2 == 0 {
+                        quotes(&prepositions(piece))
+                    } else {
+                        piece.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("`")
+        })
+        .collect();
+    lines.join("\n")
+}
+
+fn prepositions(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    for (i, &c) in chars.iter().enumerate() {
+        out.push(c);
+        let alone = i == 0 || !chars[i - 1].is_alphanumeric();
+        let next = chars
+            .get(i + 2)
+            .map(|n| n.to_lowercase().next().unwrap_or(*n));
+        if alone && chars.get(i + 1) == Some(&' ') {
+            match (c, next) {
+                ('в' | 'В', Some('в' | 'ф')) => out.push_str("ъв"),
+                ('с' | 'С', Some('с' | 'з')) => out.push_str("ъс"),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn quotes(text: &str) -> String {
+    let parts: Vec<&str> = text.split('"').collect();
+    if parts.len() < 3 || parts.len().is_multiple_of(2) {
+        return text.to_owned();
+    }
+    let mut out = String::from(parts[0]);
+    for pair in parts[1..].chunks(2) {
+        let (inside, after) = (pair[0], pair[1]);
+        if inside.chars().any(is_cyrillic) && !inside.starts_with(' ') && !inside.ends_with(' ') {
+            out.push('„');
+            out.push_str(inside);
+            out.push('“');
+        } else {
+            out.push('"');
+            out.push_str(inside);
+            out.push('"');
+        }
+        out.push_str(after);
+    }
+    out
+}
+
 pub fn lines_with<'a>(text: &'a str, words: &[String]) -> Vec<&'a str> {
     let mut lines: Vec<&str> = Vec::new();
     for line in text.lines() {
@@ -671,6 +744,23 @@ pub fn hedges(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulgarian_prepositions_and_quotes_are_set_right() {
+        assert_eq!(
+            bulgarian_typography(
+                "Живея в Варна, пия кафе с захар. В Враца е студено, с сестра ми."
+            ),
+            "Живея във Варна, пия кафе със захар. Във Враца е студено, със сестра ми."
+        );
+        assert_eq!(
+            bulgarian_typography("Наречен \"Стела\" сорт"),
+            "Наречен „Стела“ сорт"
+        );
+        // Already right, not a preposition, English quotes, or code: left as they are.
+        let kept = "във Варна, със захар, в София, Шахът в стил, \"Wizz Air\", `в Варна` и\n```\nс сол \"x\"\n```";
+        assert_eq!(bulgarian_typography(kept), kept);
+    }
 
     #[test]
     fn a_half_latin_word_is_spelled_in_cyrillic() {

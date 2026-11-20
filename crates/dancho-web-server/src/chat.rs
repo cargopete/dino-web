@@ -2207,7 +2207,12 @@ impl Engine {
         let (text, topic) = reply_text::split_topic(text);
         let (text, suggestions) = reply_text::split_suggestions(&text);
         let text = if finished {
-            self.repair_script(model, text, lang, recorder).await
+            let text = self.repair_script(model, text, lang, recorder).await;
+            if lang == Lang::Bg {
+                reply_text::bulgarian_typography(&text)
+            } else {
+                text
+            }
         } else {
             text
         };

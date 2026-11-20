@@ -87,7 +87,7 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete, projects,
         }}
         aria-current={active ? "page" : undefined}
         className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-sm transition-colors duration-150 ${
-          active || menu ? (filing ? "pr-24" : "pr-16") : filing ? HOVER_ROOM.filing : HOVER_ROOM.plain
+          menu ? (filing ? "pr-24" : "pr-16") : filing ? HOVER_ROOM.filing : HOVER_ROOM.plain
         } ${active ? "border-line bg-elev text-ink" : "border-transparent text-muted hover:bg-elev hover:text-ink"}`}
       >
         {active && <span className="mr-2 inline-block size-1.5 rounded-full bg-rust align-middle" aria-hidden="true" />}
@@ -101,7 +101,7 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete, projects,
       </button>
       <div
         className={`absolute top-1/2 right-1 flex -translate-y-1/2 gap-0.5 ${
-          active || menu ? "flex" : "flex sm:hidden sm:group-focus-within:flex sm:group-hover:flex"
+          menu ? "flex" : "flex sm:hidden sm:group-focus-within:flex sm:group-hover:flex"
         }`}
       >
         {filing && (
