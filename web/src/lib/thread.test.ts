@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyEvent, copyableText, fromMessage, spaceBefore, type Turn } from "./thread.ts";
+import { applyEvent, copyableText, fromMessage, spaceBefore, type Turn, withoutCites } from "./thread.ts";
 import type { Message } from "./types.ts";
 
 test("a stored reply remembers that it was cut off", () => {
@@ -43,4 +43,14 @@ test("an answer sits close to its question and the next question further off", (
     turns.map((_, i) => spaceBefore(turns, i)),
     ["none", "answer", "exchange", "answer", "exchange"],
   );
+});
+
+test("while a reply streams, its citation marks are hidden, half-written ones too", () => {
+  assert.equal(withoutCites("Water boils at 100 °C [cite: Физика 7.pdf, p. 35]. Next"), "Water boils at 100 °C. Next");
+  assert.equal(withoutCites("$$x$$\n\n[Cite : notes.md; b.docx]\n\n## Next"), "$$x$$\n\n\n\n## Next");
+  for (const tail of ["[", "[ci", "[cite", "[cite ", "[cite:", "[cite: photosynthesis-no"]) {
+    assert.equal(withoutCites(`It respires ${tail}`), "It respires", tail);
+  }
+  assert.equal(withoutCites("See [the page](https://x) and [1](https://y)"), "See [the page](https://x) and [1](https://y)");
+  assert.equal(withoutCites("```\n[cite: a.pdf]\n```"), "```\n[cite: a.pdf]\n```");
 });

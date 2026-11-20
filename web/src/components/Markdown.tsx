@@ -47,6 +47,8 @@ const inlineComponents: Components = { ...components, p: ({ children }) => <>{ch
 
 export const Markdown = memo(function Markdown({ text, streaming = false, inline = false, positions = false }: { text: string; streaming?: boolean; inline?: boolean; positions?: boolean }) {
   const { t } = useI18n();
+  // KaTeX draws each formula twice, as HTML and as MathML; a copied selection gets its TeX once.
+  useEffect(() => void import("katex/contrib/copy-tex"), []);
   const prefix = useId().replace(/[^\w-]/g, "");
   const config = useMemo(() => {
     const base = plugins({ label: t.contents, prefix });
