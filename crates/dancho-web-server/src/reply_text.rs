@@ -209,6 +209,74 @@ pub(crate) fn cited(line: &str, sources: &[Source]) -> Vec<(usize, usize, usize)
     found
 }
 
+/// Takes the links off citations of pages that failed to load in this reply:
+/// the claim was never checked against them. A page read in the same reply
+/// under the same title, such as the same law on another site, takes the
+/// citation instead. Gives the text and the URLs whose links came off.
+pub fn uncite_failed(text: &str, sources: &[Source], failed: &[String]) -> (String, Vec<String>) {
+    let dropped: Vec<&Source> = sources
+        .iter()
+        .filter(|s| !s.read && failed.contains(&s.url) && text.contains(&format!("]({})", s.url)))
+        .collect();
+    if dropped.is_empty() {
+        return (text.to_owned(), Vec::new());
+    }
+    let mut out = text.to_owned();
+    for source in &dropped {
+        let target = format!("]({})", source.url);
+        let instead = sources
+            .iter()
+            .position(|s| s.read && same_title(&s.title, &source.title));
+        let mut rebuilt = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(at) = rest.find(&target) {
+            let Some(open) = rest[..at].rfind('[') else {
+                break;
+            };
+            let label = &rest[open + 1..at];
+            let numbered = !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit());
+            let before = &rest[..open];
+            match instead {
+                Some(k) if numbered => {
+                    let _ = write!(rebuilt, "{before}[{}]({})", k + 1, sources[k].url);
+                }
+                Some(k) => {
+                    let _ = write!(rebuilt, "{before}[{label}]({})", sources[k].url);
+                }
+                None if numbered => rebuilt.push_str(before.trim_end_matches(' ')),
+                None => {
+                    rebuilt.push_str(before);
+                    rebuilt.push_str(label);
+                }
+            }
+            rest = &rest[at + target.len()..];
+        }
+        rebuilt.push_str(rest);
+        out = rebuilt;
+    }
+    (out, dropped.iter().map(|s| s.url.clone()).collect())
+}
+
+/// Two page titles name one document: the same words, or one holding all of
+/// the other's when that has three or more.
+fn same_title(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    !short.is_empty()
+        && (short == long || (short.len() >= 3 && short.iter().all(|w| long.contains(w))))
+}
+
 /// The pages `text` links to that the model knew only from a search result's
 /// line: it cited them without having read them.
 pub fn cited_unread<'a>(text: &str, sources: &'a [Source]) -> Vec<&'a str> {
@@ -470,6 +538,31 @@ mod tests {
         let (same, kept) = renumber("A [1](u1) b [2](u2).", &sources);
         assert_eq!(same, "A [1](u1) b [2](u2).");
         assert_eq!(kept.len(), 4);
+    }
+
+    #[test]
+    fn a_page_that_failed_to_load_loses_its_citation() {
+        let mut lex = source("https://lex.bg/c");
+        lex.title = "КОНСТИТУЦИЯ НА РЕПУБЛИКА БЪЛГАРИЯ".into();
+        lex.read = true;
+        let mut parliament = source("https://parliament.bg/const");
+        parliament.title = "Конституция на Република България".into();
+        let other = source("https://apis.bg/x");
+        let sources = vec![lex, parliament, other];
+        let failed = vec![
+            "https://parliament.bg/const".to_owned(),
+            "https://apis.bg/x".to_owned(),
+        ];
+        let (text, dropped) = uncite_failed(
+            "Чл. 93 [2](https://parliament.bg/const). [Конституция](https://parliament.bg/const). Друго [3](https://apis.bg/x).",
+            &sources,
+            &failed,
+        );
+        assert_eq!(
+            text,
+            "Чл. 93 [1](https://lex.bg/c). [Конституция](https://lex.bg/c). Друго."
+        );
+        assert_eq!(dropped.len(), 2);
     }
 
     #[test]

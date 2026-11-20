@@ -115,6 +115,8 @@ const FIRST_EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(30)
 const SILENT_RETRIES: usize = 1;
 /// Starts the trace note that lists the cited pages the model never read.
 const CITED_UNREAD: &str = "cited from search results only";
+/// A page cited after it failed to load: its citation came off (#313).
+const UNCITED_FAILED: &str = "citation taken off a page that failed to load";
 /// Text this short before a file is made says what is about to be done.
 const PLAN_CHARS: usize = 300;
 pub const DEFAULT_TITLE: &str = "New chat";
@@ -2164,6 +2166,23 @@ impl Engine {
             text
         };
         let text = reply_text::link_citations(&text, sources);
+        let failed: Vec<String> = recorder
+            .tools()
+            .iter()
+            .filter(|tool| tool.name == "web_fetch")
+            .filter_map(|tool| Some((tool.input["url"].as_str()?.to_owned(), tool.ok)))
+            .fold(Vec::new(), |mut failed: Vec<String>, (url, ok)| {
+                if ok {
+                    failed.retain(|f| *f != url);
+                } else if !failed.contains(&url) {
+                    failed.push(url);
+                }
+                failed
+            });
+        let (text, uncited) = reply_text::uncite_failed(&text, sources, &failed);
+        if !uncited.is_empty() {
+            recorder.note(format!("{UNCITED_FAILED}: {}", uncited.join(" ")));
+        }
         let unread = reply_text::cited_unread(&text, sources);
         if !unread.is_empty() {
             recorder.note(format!("{CITED_UNREAD}: {}", unread.join(" ")));
