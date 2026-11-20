@@ -27,7 +27,7 @@ fn numbers(text: &str) -> Vec<(&str, bool)> {
             i += 1;
         }
         // "(8,11)" and "\\frac12,1" separate two numbers; a decimal comma is never so placed.
-        let listed = bytes[i] == b',' && start > 0 && {
+        let listed = bytes.get(i) == Some(&b',') && start > 0 && {
             let tail = bytes[i + 1..].iter().position(|b| !b.is_ascii_digit());
             let closes = tail.is_some_and(|at| matches!(bytes[i + 1 + at], b')' | b']' | b','));
             matches!(bytes[start - 1], b'{')
