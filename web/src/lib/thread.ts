@@ -56,7 +56,25 @@ export function withoutSuggestions(text: string): string {
   return TAGS.some((tag) => tag.startsWith(tail)) ? text.slice(0, at).trimEnd() : text;
 }
 
-const imageParts = (images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));
+const CITE = /[ \t]*\[cite ?:[^\]\n]*\]/gi;
+const OPEN_CITE = /[ \t]*\[(?:c(?:i(?:t(?:e(?: ?(?::[^\]\n]*)?)?)?)?)?)?$/i;
+
+// A `[cite: file, p. 3]` mark becomes a numbered link only once the reply is
+// done, so while it streams the marks are hidden, a half-written one included.
+export function withoutCites(text: string): string {
+  let fenced = false;
+  return text
+    .split("\n")
+    .map((line, i, lines) => {
+      if (line.trimStart().startsWith("```")) fenced = !fenced;
+      if (fenced) return line;
+      const done = line.replace(CITE, "");
+      return i === lines.length - 1 ? done.replace(OPEN_CITE, "") : done;
+    })
+    .join("\n");
+}
+
+const imageParts =(images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));
 const fileParts = (files: FileRef[]): Part[] => files.map((f) => ({ kind: "file", ...f }));
 
 export function fromMessage(m: Message): Turn {
