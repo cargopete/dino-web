@@ -3986,13 +3986,22 @@ impl Engine {
                     .join("; ")
             ));
         }
+        // A page the model saw as a picture holds figures its text layer lacks,
+        // so "nothing I read holds them" would be untrue.
+        let pictured = recorder.outputs().any(|output| output.contains(PAGE_SHOWN));
         if !unseen.is_empty() {
             recorder.note(format!(
-                "{} (in the answer): {}",
+                "{} (in the answer{}): {}",
                 crate::figures::UNCHECKED,
+                if pictured {
+                    ", a page seen as a picture"
+                } else {
+                    ""
+                },
                 unseen.join(", ")
             ));
         }
+        let unseen = if pictured { Vec::new() } else { unseen };
         if wrong.is_empty() && unseen.is_empty() {
             return;
         }

@@ -26,7 +26,19 @@ fn numbers(text: &str) -> Vec<(&str, bool)> {
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
-        if i + 1 < bytes.len() && matches!(bytes[i], b'.' | b',') && bytes[i + 1].is_ascii_digit() {
+        // "(8,11)" and "\\frac12,1" separate two numbers; a decimal comma is never so placed.
+        let listed = bytes[i] == b',' && start > 0 && {
+            let tail = bytes[i + 1..].iter().position(|b| !b.is_ascii_digit());
+            let closes = tail.is_some_and(|at| matches!(bytes[i + 1 + at], b')' | b']' | b','));
+            matches!(bytes[start - 1], b'{')
+                || bytes[start - 1].is_ascii_alphabetic()
+                || (matches!(bytes[start - 1], b'(' | b'[' | b',') && closes)
+        };
+        if !listed
+            && i + 1 < bytes.len()
+            && matches!(bytes[i], b'.' | b',')
+            && bytes[i + 1].is_ascii_digit()
+        {
             i += 1;
             while i < bytes.len() && bytes[i].is_ascii_digit() {
                 i += 1;
@@ -295,6 +307,12 @@ mod tests {
     }
 
     /// The lecture of 2026-11-19, whose transcript says the length in words.
+    #[test]
+    fn a_pair_of_numbers_is_not_a_decimal() {
+        let reply = "Точката (8,11) и $\\frac12,1$ са дадени, а дозата (2,5 mg) не е.";
+        assert_eq!(unseen_decimals(reply, &[]), ["2,5"]);
+    }
+
     #[test]
     fn a_figure_the_source_writes_in_words_is_not_flagged() {
         let reply = "The lecture is 1.5 hours long, the break 0,5 hours and the fee 2.75 lv.";
