@@ -7,6 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import type { Models } from "@/lib/models";
 import { DOCUMENT_ACCEPT, kindOf, MAX_FILE_BYTES, type FileKind } from "@/lib/files";
 import { MAX_LOCAL_BYTES } from "@/lib/sensitive";
+import { quickQuestion, wantsResearch } from "@/lib/research";
 import type { Mode } from "@/lib/useChats";
 import { toJpeg, Unreadable } from "@/lib/photos";
 import { useDictation } from "@/lib/speech";
@@ -47,6 +48,8 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
   const [note, setNote] = useState<string | null>(null);
   // One long, cited report for the next message, then off again.
   const [research, setResearch] = useState(false);
+  // Socratic stays on for the chat, so its explanation shows only after a tap, until the next send.
+  const [socraticHint, setSocraticHint] = useState(false);
   const { t, lang } = useI18n();
   const ref = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -190,12 +193,18 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
     dictation.stop();
     onSend(text.trim(), ready, readyDocs, local, research && !ghost);
     setResearch(false);
+    setSocraticHint(false);
     setText("");
     photos.forEach((p) => URL.revokeObjectURL(p.preview));
     setPhotos([]);
     setDocs([]);
     setNote(null);
   };
+
+  const suggest = !ghost && !research && wantsResearch(text);
+  const quick = !ghost && research && quickQuestion(text);
+  const aside = "mt-2 px-1 text-center text-[0.8rem] text-muted";
+  const act = "ml-1.5 text-accent underline decoration-line-hi underline-offset-4 hover:decoration-accent";
 
   const tool = "grid size-8 shrink-0 place-items-center rounded-[6px] text-muted transition-colors hover:bg-inset hover:text-ink disabled:text-faint disabled:hover:bg-transparent";
 
@@ -357,12 +366,16 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
           {socratic && (
             <button
               type="button"
-              onClick={socratic.toggle}
+              onClick={() => {
+                setSocraticHint(!socratic.on);
+                socratic.toggle();
+              }}
               aria-pressed={socratic.on}
-              title={t.socraticHint}
+              aria-label={t.socratic}
+              title={`${t.socratic}: ${t.socraticHint}`}
               className={`rounded-[6px] px-2 py-1 font-mono text-[0.7rem] tracking-[0.06em] uppercase transition ${socratic.on ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
             >
-              {t.socratic}
+              {t.socraticShort}
             </button>
           )}
           {models.current && (
@@ -394,6 +407,31 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
           )}
         </div>
       </div>
+      {!ghost && research && <p className={aside}>{t.researchOn}</p>}
+      {quick && (
+        <p className={aside}>
+          {t.researchUnneeded}
+          <button type="button" onClick={() => setResearch(false)} className={act}>
+            {t.researchTurnOff}
+          </button>
+        </p>
+      )}
+      {suggest && (
+        <p className={aside}>
+          {t.researchSuggest}
+          <button
+            type="button"
+            onClick={() => {
+              setResearch(true);
+              ref.current?.focus();
+            }}
+            className={act}
+          >
+            {t.researchTurnOn}
+          </button>
+        </p>
+      )}
+      {socratic?.on && socraticHint && <p className={aside}>{t.socraticHint}</p>}
       {note && (
         <p role="status" className="mt-2 px-1 text-center text-[0.8rem] text-muted">
           {note}

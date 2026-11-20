@@ -1,7 +1,8 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { textOf, type Turn, withoutSuggestions } from "@/lib/thread";
 import { Feedback } from "./Feedback";
+import { HintButton, HintText } from "./Hint";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { ReportFile } from "./ReportFile";
@@ -79,6 +80,8 @@ function UserTurn({ turn }: { turn: Turn }) {
 function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked, report }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
+  const [hint, setHint] = useState<"document" | "branch" | null>(null);
+  const toggle = (h: "document" | "branch") => setHint((open) => (open === h ? null : h));
   const offer = asked && turn.parts.some((p) => p.kind === "text" && p.text.trim()) ? asked : null;
   const study = useMemo(
     () => ({ sources: turn.sources, project: ghost ? null : project, messageId: turn.messageId, onSend: latest ? onSend : undefined, onResearch: latest && !turn.streaming ? onResearch : undefined }),
@@ -163,16 +166,23 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
                 </>
               )}
               {onOpenDocument && turn.parts.some((p) => p.kind === "text" && p.text.trim()) && (
-                <button type="button" onClick={() => onOpenDocument(turn)} title={t.openDocumentHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
-                  {t.openDocument}
-                </button>
+                <span className="inline-flex items-center gap-0.5">
+                  <button type="button" onClick={() => onOpenDocument(turn)} title={t.openDocumentHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
+                    {t.openDocument}
+                  </button>
+                  <HintButton hint={t.openDocumentHint} open={hint === "document"} onToggle={() => toggle("document")} />
+                </span>
               )}
               {onBranch && (
-                <button type="button" onClick={() => onBranch(turn.messageId!)} title={t.branchHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
-                  {t.branch}
-                </button>
+                <span className="inline-flex items-center gap-0.5">
+                  <button type="button" onClick={() => onBranch(turn.messageId!)} title={t.branchHint} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
+                    {t.branch}
+                  </button>
+                  <HintButton hint={t.branchHint} open={hint === "branch"} onToggle={() => toggle("branch")} />
+                </span>
               )}
               {project && !ghost && <SaveToProject project={project} messageId={turn.messageId} />}
+              {hint && <HintText text={hint === "branch" ? t.branchHint : t.openDocumentHint} className="basis-full" />}
             </div>
           )}
         </div>

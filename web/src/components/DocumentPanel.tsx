@@ -8,6 +8,7 @@ import { useI18n } from "@/lib/i18n";
 import { markdownFile, normaliseMath } from "@/lib/markdown";
 import { locate } from "@/lib/pick";
 import type { ChatDocument } from "@/lib/types";
+import { HintButton, HintText } from "./Hint";
 import { IconAddSquare, IconClose, IconDownload } from "./Icons";
 import { Markdown } from "./Markdown";
 import { pageOf, print, savePdf } from "./SaveAsPdf";
@@ -37,6 +38,7 @@ export function DocumentPanel({ doc: opened, onClose, project, revision = 0 }: P
   const [text, setText] = useState(opened.markdown);
   const [title, setTitle] = useState(opened.title);
   const [mode, setMode] = useState<"edit" | "preview">("edit");
+  const [keepHint, setKeepHint] = useState(false);
   const [status, setStatus] = useState<Status>("saved");
   const [note, setNote] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -304,10 +306,14 @@ export function DocumentPanel({ doc: opened, onClose, project, revision = 0 }: P
           <IconDownload width={13} height={13} /> PDF
         </button>
         {project && (
-          <button type="button" onClick={() => void keep()} disabled={kept !== "idle"} title={t.docKeepHint} className={exportButton}>
-            <IconAddSquare width={13} height={13} /> {kept === "saved" ? t.savedToProject : t.saveToProject}
-          </button>
+          <span className="inline-flex items-center gap-0.5">
+            <button type="button" onClick={() => void keep()} disabled={kept !== "idle"} title={t.docKeepHint} className={exportButton}>
+              <IconAddSquare width={13} height={13} /> {kept === "saved" ? t.savedToProject : t.saveToProject}
+            </button>
+            <HintButton hint={t.docKeepHint} open={keepHint} onToggle={() => setKeepHint(!keepHint)} />
+          </span>
         )}
+        {project && keepHint && <HintText text={t.docKeepHint} className="basis-full" />}
       </div>
       {history && (
         <ol className="max-h-48 shrink-0 overflow-y-auto border-b border-line px-4 py-2 text-sm">
