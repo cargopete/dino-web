@@ -656,6 +656,10 @@ struct Coverage {
     map_model: String,
     /// Headings the reply must have a part on, when every section was asked for.
     headings: Vec<String>,
+    /// The file's name and a link to each covered heading's first page, in the report's order.
+    cited: Option<(String, Vec<String>)>,
+    /// Those headings' first pages, as (title, PDF page, printed page), for the sources.
+    pages: Vec<(String, Option<i64>, Option<String>)>,
 }
 
 const COVER_PROMPT: &str = "You take notes on part of a long document for someone who will not \
@@ -2187,9 +2191,9 @@ impl Engine {
             lines.join("\n")
         );
         // Not the reply's model: when Kimi is the one running slow, the repair timed out on it too.
-        let fixer = self.map_model(model);
+        let quick = self.map_model(model);
         let fixed =
-            match tokio::time::timeout(REPAIR_TIMEOUT, self.rewrite(&fixer, ask, recorder)).await {
+            match tokio::time::timeout(REPAIR_TIMEOUT, self.rewrite(&quick, ask, recorder)).await {
                 Ok(Ok(fixed)) => fixed,
                 Ok(Err(error)) => {
                     recorder.note(format!("script repair failed: {error}"));
@@ -2799,7 +2803,23 @@ impl Engine {
                 Outcome::Coverage(result) => match result {
                     Ok(coverage) => {
                         let summary = coverage.summary.clone();
-                        let report = coverage.report.clone();
+                        // Without sources a study guide went out with no page to click (#317).
+                        let first = draft.sources.len() + 1;
+                        if let Some((file, links)) = &coverage.cited {
+                            for ((title, _, label), url) in coverage.pages.iter().zip(links) {
+                                draft.sources.push(Source {
+                                    title: if title.is_empty() {
+                                        lang.page(file, label.as_deref())
+                                    } else {
+                                        lang.section(file, title)
+                                    },
+                                    url: url.clone(),
+                                    read: true,
+                                    ..Source::default()
+                                });
+                            }
+                        }
+                        let report = crate::cover::number_sources(&coverage.report, first);
                         Self::account_coverage(draft, &coverage);
                         Outcome::Read(Ok((summary, report)))
                     }
@@ -3649,7 +3669,27 @@ impl Engine {
     ) -> Result<Coverage, String> {
         let (name, text) = crate::projects::file_text(&self.pool, &project, &name).await?;
         // Boxed, or the notes loop would sit inline in every reply's future.
-        Box::pin(self.cover_text(name, text, ask, tx, reply_model)).await
+        let mut coverage = Box::pin(self.cover_text(name, text, ask, tx, reply_model)).await?;
+        let file = crate::projects::ready_files(&self.pool, &project)
+            .await
+            .ok()
+            .and_then(|files| files.into_iter().find(|f| f.name == coverage.name));
+        if let Some(file) = file {
+            let links = coverage
+                .pages
+                .iter()
+                .map(|(_, page, _)| {
+                    self.passage_link(
+                        &project,
+                        (&file.file_id, &file.media_type, file.origin_url.as_deref()),
+                        *page,
+                        0,
+                    )
+                })
+                .collect();
+            coverage.cited = Some((file.name, links));
+        }
+        Ok(coverage)
     }
 
     /// Notes on every heading in scope, a group of them per call, one call
@@ -3714,6 +3754,7 @@ impl Engine {
             .await;
         let every = headed && crate::cover::wants_every_section(&task, scoped);
         let read = crate::cover::Read {
+            cite: true,
             scope: scoped.then(|| label.clone()).flatten(),
             unmatched: label.filter(|_| !scoped),
             every,
@@ -3747,6 +3788,9 @@ impl Engine {
         } else {
             Vec::new()
         };
+        let pages = picked
+            .iter()
+            .map(|s| (s.title.clone(), s.first_page, s.first_label.clone()));
         Ok(Coverage {
             name,
             report,
@@ -3754,6 +3798,8 @@ impl Engine {
             usage,
             map_model,
             headings,
+            cited: None,
+            pages: pages.collect(),
         })
     }
 

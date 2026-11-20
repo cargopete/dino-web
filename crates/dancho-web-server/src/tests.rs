@@ -12972,6 +12972,7 @@ async fn a_study_guide_to_one_chapter_reads_its_every_subsection_and_finishes_th
         .iter()
         .find(|c| c.contains("The person's question"))
         .unwrap();
+    let covered = &without_source_numbers(covered);
     assert!(
         covered.contains(
             "\"Учебник.pdf\", chapter 2: 5 of 5 headings, printed pages 3–6, PDF pages 11–14"
@@ -13045,6 +13046,11 @@ async fn the_models_own_cover_call_can_be_limited_to_named_sections() {
             _ => None,
         })
         .unwrap();
+    assert!(
+        result.contains("PDF page 14) [source 2]\nCarbon."),
+        "{result}"
+    );
+    let result = without_source_numbers(&result);
     assert!(
         result.contains("section 2.2: 2 of 2 headings, printed pages 5–6, PDF pages 13–14"),
         "{result}"
@@ -13596,4 +13602,17 @@ async fn a_project_part_read_twice_in_a_reply_is_not_given_again() {
         "{}",
         results[1]
     );
+}
+
+/// A coverage report as it read before each heading was given a source number.
+fn without_source_numbers(report: &str) -> String {
+    let mut out = String::with_capacity(report.len());
+    let mut rest = report;
+    while let Some(at) = rest.find(" [source ") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + " [source ".len()..];
+        rest = tail.find(']').map_or("", |end| &tail[end + 1..]);
+    }
+    out.push_str(rest);
+    out
 }

@@ -769,7 +769,22 @@ pub fn report(name: &str, sections: &[Section], read: &Read) -> String {
         } else {
             note.text.clone()
         };
-        let _ = write!(out, "\n\n{hashes} {title} ({})\n{note}", pages_of(section));
+        let cite = if read.cite {
+            format!(" [source {SOURCE_MARK}{k}{SOURCE_MARK}]")
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            out,
+            "\n\n{hashes} {title} ({}){cite}\n{note}",
+            pages_of(section)
+        );
+    }
+    if read.cite {
+        out.push_str(
+            "\n\n[Each heading is a source: cite what you take from it with its number, as [3]. \
+             The person never sees these notes, so the answer does not mention them or this coverage.]",
+        );
     }
     if read.every && outlined {
         out.push_str(
@@ -788,9 +803,28 @@ pub fn report(name: &str, sections: &[Section], read: &Read) -> String {
     out
 }
 
+/// Stands for a heading's source number in a report until the reply knows
+/// how many sources came before it.
+const SOURCE_MARK: char = '\u{1}';
+
+/// Puts the source numbers into a report made with [`Read::cite`]: the k-th
+/// heading becomes source `first + k`.
+pub fn number_sources(report: &str, first: usize) -> String {
+    let mut out = String::with_capacity(report.len());
+    let mut parts = report.split(SOURCE_MARK);
+    out.push_str(parts.next().unwrap_or_default());
+    while let (Some(k), Some(rest)) = (parts.next(), parts.next()) {
+        let n = k.parse::<usize>().map_or(0, |k| first + k);
+        let _ = write!(out, "{n}{rest}");
+    }
+    out
+}
+
 /// What a cover read: the sections in scope, by index, and a note on each.
 #[derive(Debug, Clone, Default)]
 pub struct Read {
+    /// Each heading is given a source number to cite it by.
+    pub cite: bool,
     pub chosen: Vec<usize>,
     /// One per section of the file; only those chosen are read.
     pub notes: Vec<Note>,
@@ -1111,6 +1145,45 @@ mod tests {
     }
 
     #[test]
+    fn a_cited_report_numbers_its_headings_after_the_sources_before() {
+        let sections = vec![
+            Section {
+                title: "1 One".into(),
+                level: 1,
+                first_page: Some(3),
+                last_page: Some(4),
+                ..Section::default()
+            },
+            Section {
+                title: "2 Two".into(),
+                level: 1,
+                first_page: Some(5),
+                last_page: Some(9),
+                ..Section::default()
+            },
+        ];
+        let read = Read {
+            cite: true,
+            chosen: vec![0, 1],
+            notes: vec![
+                Note {
+                    text: "a".into(),
+                    failed: false,
+                },
+                Note {
+                    text: "b".into(),
+                    failed: false,
+                },
+            ],
+            ..Read::default()
+        };
+        let numbered = number_sources(&report("b.pdf", &sections, &read), 3);
+        assert!(numbered.contains("[source 3]\na"), "{numbered}");
+        assert!(numbered.contains("[source 4]\nb"), "{numbered}");
+        assert!(!numbered.contains(SOURCE_MARK));
+    }
+
+    #[test]
     fn the_report_names_every_section_and_a_failure() {
         let sections = sections(&book());
         let notes = vec![
@@ -1330,6 +1403,7 @@ Answers to the exercises.
             })
             .collect();
         let read = Read {
+            cite: false,
             chosen,
             notes,
             scope: Some("section 4.1".into()),
