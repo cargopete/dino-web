@@ -2,7 +2,7 @@
 
 import { useContext, useState } from "react";
 import { useI18n } from "@/lib/i18n";
-import { parsePlan } from "@/lib/study";
+import { parsePlan, planCap, planFullCap } from "@/lib/study";
 import { StudyContext } from "./Study";
 
 const MAX_QUESTIONS = 10;
@@ -13,6 +13,7 @@ export function ResearchPlan({ source, streaming }: { source: string; streaming:
   const { t } = useI18n();
   const { onResearch } = useContext(StudyContext);
   const [questions, setQuestions] = useState(() => parsePlan(source));
+  const fullCap = planFullCap(source);
   const [started, setStarted] = useState(false);
   if (streaming) return null;
   const kept = questions.map((q) => q.trim()).filter(Boolean);
@@ -55,7 +56,7 @@ export function ResearchPlan({ source, streaming }: { source: string; streaming:
             </button>
           )}
           <span className="mr-auto" />
-          <span className="label text-faint">{t.researchCap}</span>
+          {fullCap != null && <span className="label text-faint">{t.researchCap(planCap(fullCap, kept.length))}</span>}
           <button
             type="button"
             disabled={kept.length < 1}
