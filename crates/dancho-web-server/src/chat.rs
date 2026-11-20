@@ -1445,7 +1445,7 @@ impl Engine {
             }
         }
         if ask.call {
-            call_notes(&mut text, &mut recorder);
+            call_notes(&mut text, lang, &mut recorder);
         }
         if let Some(project) = &project {
             text = self.cite_whole(project, &text, &mut sources, lang).await;
@@ -4910,15 +4910,25 @@ pub const HEDGED: &str = "call: hedged without looking it up";
 
 /// Takes the not-for-me mark off a call reply, and notes it and any hedge
 /// given without a search. A reply that says nothing is stored as an ellipsis.
-fn call_notes(text: &mut String, recorder: &mut Recorder) {
+fn call_notes(text: &mut String, lang: Lang, recorder: &mut Recorder) {
     if let Some(said) = reply_text::not_for_me(text) {
         let said = if said.is_empty() { "…" } else { said };
         *text = said.to_owned();
         recorder.note(NOT_ADDRESSED);
-    } else if !recorder.has_tools() && reply_text::hedges(text) {
+        return;
+    }
+    if !recorder.has_tools() && reply_text::hedges(text) {
         recorder.note(HEDGED);
     }
+    // Already spoken by the time the reply ends, so it can only be counted.
+    let english = reply_text::spoken_latin(text, lang);
+    if !english.is_empty() {
+        recorder.note(format!("{SPOKEN_LATIN}: {}", english.join(", ")));
+    }
 }
+
+/// How the trace notes a Bulgarian call reply that said English words aloud (#315).
+pub const SPOKEN_LATIN: &str = "call: said in English";
 
 /// Restores `state` with `messages` added at its end, each question followed
 /// by its answer, or by a stand-in where none was kept.
@@ -6872,7 +6882,9 @@ const CALL_RULE: &str = "\n\nThis is a voice call: the person spoke this message
      name a source in words when it matters, like \"according to BNR\". Write numbers, dates, \
      times and units as they are said aloud. Leave out the suggestions line, and end when \
      the answer ends: no offer of more help, no \"just ask\" and no question back unless you \
-     need its answer, since they will simply say so. The transcript may \
+     need its answer, since they will simply say so. Speak their language only: \
+     in Bulgarian say every word in Bulgarian, such as \"вливане\" rather than \"infusion\", \
+     since an English word is read out in English; keep only names. The transcript may \
      have misheard a word; when it plainly did, answer what was meant, and when you cannot tell, \
      ask briefly. The transcript is whatever the microphone heard, and it is not always the \
      person talking to you: it can be someone else in the room, a television, or another phone \

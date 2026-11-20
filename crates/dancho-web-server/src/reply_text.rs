@@ -430,6 +430,22 @@ pub fn foreign_words(text: &str, lang: Lang) -> Vec<String> {
     found
 }
 
+/// Lower-case English words in a Bulgarian reply, which a call reads out in
+/// English. A capital marks a name or brand, which is said as it is written.
+pub fn spoken_latin(text: &str, lang: Lang) -> Vec<String> {
+    if lang != Lang::Bg {
+        return Vec::new();
+    }
+    let mut found: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let english = word.len() >= 4 && word.bytes().all(|b| b.is_ascii_lowercase());
+        if english && !found.iter().any(|f| f == word) {
+            found.push(word.to_owned());
+        }
+    }
+    found
+}
+
 /// The lines holding any of `words`, in order and without repeats.
 pub fn lines_with<'a>(text: &'a str, words: &[String]) -> Vec<&'a str> {
     let mut lines: Vec<&str> = Vec::new();
@@ -710,6 +726,18 @@ mod tests {
             ),
             "Чл. 155 [1](https://a.example/), [2](https://b.example/), [1](https://a.example/), но [2](https://b.example/)."
         );
+    }
+
+    #[test]
+    fn english_words_in_a_bulgarian_call_are_found() {
+        assert_eq!(
+            spoken_latin(
+                "Дава се като infusion в болница, с Pitocin, 5 mg.",
+                Lang::Bg
+            ),
+            ["infusion"]
+        );
+        assert!(spoken_latin("Give it as an infusion.", Lang::En).is_empty());
     }
 
     #[test]
