@@ -135,7 +135,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     misheard: "",
     answered: "",
     // Milliseconds from the end of the utterance, for the reply's trace.
-    timing: { ended: 0, firstSound: 0 },
+    timing: { ended: 0, firstSound: 0, answerSound: 0, unspoken: 0, silent: 0 },
     micSource: null as MediaStreamAudioSourceNode | null,
     settle: 0,
     deadFor: 0,
@@ -236,7 +236,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     setSaying("");
   }, []);
 
-  const play = useCallback((buffer: AudioBuffer, text: string, turn: number) => {
+  const play = useCallback((buffer: AudioBuffer, text: string, turn: number, filler = false) => {
     const l = live.current;
     return new Promise<void>((resolve) => {
       if (!l.ctx || turn !== l.turn || l.closed) return resolve();
@@ -244,6 +244,12 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       source.buffer = buffer;
       source.connect(l.out ?? l.ctx.destination);
       if (!l.timing.firstSound && l.timing.ended) l.timing.firstSound = performance.now() - l.timing.ended;
+      if (!filler && !l.timing.answerSound && l.timing.ended) l.timing.answerSound = performance.now() - l.timing.ended;
+      // A suspended context plays nothing, and the person hears silence (#316).
+      if (l.ctx.state !== "running") {
+        l.timing.silent++;
+        void l.ctx.resume().catch(() => {});
+      }
       source.onended = () => resolve();
       l.source = source;
       if (l.state === "thinking") move("speaking");
@@ -263,6 +269,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
       if (buffer) return play(buffer, text, turn);
       // Unspoken, the answer is at least shown.
       if (signal.aborted || turn !== l.turn) return;
+      l.timing.unspoken++;
       setProblem("speak");
       setSaying((shown) => (shown ? `${shown} ${text}` : text));
     });
@@ -274,7 +281,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     if (!filler) return;
     l.chain = l.chain.then(async () => {
       const buffer = await filler;
-      if (buffer) await play(buffer, (kind === "tool" ? FILLER : WAIT_FILLER)[lang], turn);
+      if (buffer) await play(buffer, (kind === "tool" ? FILLER : WAIT_FILLER)[lang], turn, true);
     });
   }, [lang, play]);
 
@@ -437,6 +444,9 @@ export function useCall({ lang, send, stop, ctx }: Options) {
           accepted: ms(accepted),
           first_text: ms(firstText),
           first_sound: ms(l.timing.firstSound),
+          answer_sound: ms(l.timing.answerSound),
+          unspoken: l.timing.unspoken,
+          silent: l.timing.silent,
           filler: filled,
           revived,
           unheard,
@@ -454,7 +464,7 @@ export function useCall({ lang, send, stop, ctx }: Options) {
     if (!r) return;
     const chunks = l.chunks;
     // Speech ended when the quiet began, not when it was judged long enough.
-    l.timing = { ended: performance.now() - SILENCE_MS, firstSound: 0 };
+    l.timing = { ended: performance.now() - SILENCE_MS, firstSound: 0, answerSound: 0, unspoken: 0, silent: 0 };
     const type = r.mimeType || recordingType() || "audio/webm";
     const pieces = l.pieces;
     // A last piece of nothing but the closing quiet is not worth a request.

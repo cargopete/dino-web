@@ -8477,7 +8477,8 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
         json!(["call: transcribed 0.6 s, first word 2.1 s, first sound 2.9 s"])
     );
     let revived = json!({ "transcribed": 640, "accepted": 810, "first_sound": 3_000,
-        "filler": "wait", "revived": 2, "unheard": 1, "pieces": 3, "ignored": 2 });
+        "filler": "wait", "answer_sound": 3_900, "unspoken": 1, "silent": 2,
+        "revived": 2, "unheard": 1, "pieces": 3, "ignored": 2 });
     let (status, _) = send(
         &app,
         "POST",
@@ -8494,7 +8495,7 @@ async fn a_call_turn_s_timing_lands_in_its_trace() {
     assert_eq!(
         trace["notes"][1],
         "call: transcribed 0.6 s, first word none, first sound 3.0 s (the waiting filler), \
-         accepted 0.8 s, mic revived 2, heard nothing 1, in 3 pieces, not addressed and ignored 2"
+         answer heard 3.9 s, unspoken 1, audio suspended 2, accepted 0.8 s, mic revived 2, heard nothing 1, in 3 pieces, not addressed and ignored 2"
     );
     let (status, _) = send(&app, "POST", "/api/messages/nope/call-timing", Some(timing)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

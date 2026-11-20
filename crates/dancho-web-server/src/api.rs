@@ -844,6 +844,14 @@ struct CallTiming {
     first_sound: Option<u32>,
     /// `tool` or `wait` when the first sound was a filler.
     filler: Option<String>,
+    /// When the answer itself began to play, after any filler.
+    answer_sound: Option<u32>,
+    /// Sentences whose speech never came, shown instead of said.
+    #[serde(default)]
+    unspoken: u32,
+    /// Sounds played while the browser's audio was suspended, so not heard.
+    #[serde(default)]
+    silent: u32,
     /// Times the microphone was reopened for silence since the last reply.
     #[serde(default)]
     revived: u32,
@@ -883,6 +891,20 @@ async fn call_timing(
         Some("tool") => note.push_str(" (the tool filler)"),
         Some("wait") => note.push_str(" (the waiting filler)"),
         _ => {}
+    }
+    if timing.filler.is_some() {
+        match timing.answer_sound {
+            Some(ms) => {
+                let _ = write!(note, ", answer heard {}", seconds(Some(ms)));
+            }
+            None => note.push_str(", answer never spoken"),
+        }
+    }
+    if timing.unspoken > 0 {
+        let _ = write!(note, ", unspoken {}", timing.unspoken);
+    }
+    if timing.silent > 0 {
+        let _ = write!(note, ", audio suspended {}", timing.silent);
     }
     if let Some(accepted) = timing.accepted {
         let _ = write!(note, ", accepted {}", seconds(Some(accepted)));
