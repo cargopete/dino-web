@@ -139,7 +139,8 @@ body {
 }
 
 /* Assistant Markdown. */
-.md { font-size: 1rem; line-height: 1.7; overflow-wrap: anywhere; }
+/* Not anywhere: that lets a table column or flex item shrink to a letter and split words. */
+.md { font-size: 1rem; line-height: 1.7; overflow-wrap: break-word; }
 .md > * + * { margin-top: 0.9em; }
 .md h1, .md h2, .md h3, .md h4 {
   font-weight: 600;

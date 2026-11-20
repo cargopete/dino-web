@@ -56,6 +56,16 @@ export function withoutSuggestions(text: string): string {
   return TAGS.some((tag) => tag.startsWith(tail)) ? text.slice(0, at).trimEnd() : text;
 }
 
+// A chunk can end mid-word, and "положениет" waits on screen for the next one,
+// so a streaming reply shows only whole words. It also stops short of a word
+// half in Latin, "мrazове", which the server spells right once the reply is done.
+export function wholeWords(text: string): string {
+  const mixed = text.match(/[\p{L}\p{M}]*(?:\p{Script=Cyrillic}[\p{L}\p{M}]*[a-zA-Z]|[a-zA-Z][\p{L}\p{M}]*\p{Script=Cyrillic})/u);
+  const shown = mixed ? text.slice(0, mixed.index) : text;
+  const tail = shown.match(/[\p{L}\p{M}\p{N}'’-]+$/u);
+  return (tail ? shown.slice(0, tail.index) : shown).trimEnd();
+}
+
 const CITE = /[ \t]*\[cite ?:[^\]\n]*\]/gi;
 const OPEN_CITE = /[ \t]*\[(?:c(?:i(?:t(?:e(?: ?(?::[^\]\n]*)?)?)?)?)?)?$/i;
 

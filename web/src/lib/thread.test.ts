@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyEvent, copyableText, fromMessage, spaceBefore, type Turn, withoutCites } from "./thread.ts";
+import { applyEvent, copyableText, fromMessage, spaceBefore, type Turn, wholeWords, withoutCites } from "./thread.ts";
 import type { Message } from "./types.ts";
 
 test("a stored reply remembers that it was cut off", () => {
@@ -53,4 +53,14 @@ test("while a reply streams, its citation marks are hidden, half-written ones to
   }
   assert.equal(withoutCites("See [the page](https://x) and [1](https://y)"), "See [the page](https://x) and [1](https://y)");
   assert.equal(withoutCites("```\n[cite: a.pdf]\n```"), "```\n[cite: a.pdf]\n```");
+});
+
+test("while a reply streams, a half-written word waits for the rest of it", () => {
+  assert.equal(wholeWords("положението с опрашването е такова: положениет"), "положението с опрашването е такова:");
+  assert.equal(wholeWords("засенчена от съседни дъ"), "засенчена от съседни");
+  assert.equal(wholeWords("Done. "), "Done.");
+  assert.equal(wholeWords("когато силните мrazове отминат, после"), "когато силните");
+  assert.equal(wholeWords("Clean the iPhone и Wi-Fi рутера, после"), "Clean the iPhone и Wi-Fi рутера,");
+  assert.equal(wholeWords("**Слива**"), "**Слива**");
+  assert.equal(wholeWords("Самоплодните"), "");
 });

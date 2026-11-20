@@ -1,6 +1,6 @@
 import { useMemo, useRef } from "react";
 import { useI18n } from "@/lib/i18n";
-import { copyableText, textOf, type Turn, withoutCites, withoutSuggestions } from "@/lib/thread";
+import { copyableText, textOf, type Turn, wholeWords, withoutCites, withoutSuggestions } from "@/lib/thread";
 import { CopyReply } from "./Copy";
 import { Feedback } from "./Feedback";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
@@ -94,7 +94,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
     <article ref={article} className="turn min-w-0">
       {turn.model && <p className="label mb-2 text-faint">{names[turn.model] ?? turn.model}</p>}
       {turn.parts.map((p, i) => {
-        if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? withoutCites(withoutSuggestions(p.text)) : p.text} streaming={turn.streaming} />;
+        if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? wholeWords(withoutCites(withoutSuggestions(p.text))) : p.text} streaming={turn.streaming} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;
         if (p.kind === "image") return <GeneratedImage key={p.id} url={p.url} prompt={p.prompt} />;
         if (p.kind === "file") return <FileCard key={p.id} file={p} />;
