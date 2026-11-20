@@ -37,6 +37,8 @@ export type Turn = {
   truncated?: boolean;
   // What the reply cost, and a research reply's cap.
   cost?: ReplyCost;
+  // It ran out of time to look things up, so it can be asked again as research.
+  offerResearch?: boolean;
   // Stands in for a reply that never arrived; `retry` is the question to send again.
   interrupted?: { retry: string };
 };
@@ -150,6 +152,7 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
         suggestions: final.suggestions ?? [],
         truncated: final.truncated === true,
         cost: final.cost,
+        offerResearch: final.offer_research === true,
       };
     }
     case "error":

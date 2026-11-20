@@ -32,17 +32,19 @@ type Props = {
   onOpenDocument?: (turn: Turn) => void;
   // Starts the research a drafted plan sets out, as the person left it.
   onResearch?: (plan: string[]) => void;
+  // Asks this reply's question again as research, when it ran out of time.
+  onResearchAgain?: () => void;
   // The question asked for the answer as this file, which is offered first.
   asked?: "pdf" | "docx" | null;
   // The report that answer hands over as a file in that format.
   report?: Turn;
 };
 
-export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked, report }: Props) {
+export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
   const file = report === turn ? shown : report && restore ? restored(report, restore) : report;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} asked={asked} report={file} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} onResearchAgain={onResearchAgain} asked={asked} report={file} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -77,7 +79,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, asked, report }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const [hint, setHint] = useState<"document" | "branch" | null>(null);
@@ -130,6 +132,18 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
               {t.carryOn}
             </button>
           )}
+        </div>
+      )}
+      {latest && turn.offerResearch && onResearchAgain && !turn.streaming && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <p className="label text-muted">{t.researchAgainLead}</p>
+          <button
+            type="button"
+            onClick={onResearchAgain}
+            className="rounded-[6px] border border-line-hi px-3 py-1 text-ink transition hover:border-accent hover:text-accent"
+          >
+            {t.researchAgain}
+          </button>
         </div>
       )}
       {turn.interrupted && (
