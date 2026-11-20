@@ -6399,10 +6399,10 @@ fn system_rules(
          \"Вече е нанесено\", not \"Вече съм го нанесъл\"). When you ask them to choose \
          between options you listed, the suggestions are those options, shortened. Leave it out \
          otherwise.\n\n\
-         When the person's latest message starts a subject unrelated to everything earlier in \
-         this chat, end the reply, after any suggestions, with a new title for the chat of at \
-         most six words in their language, like <topic>Калории за деня</topic>. Leave it out \
-         when the subject goes on.\n\n\
+         When the person's latest message is the first in this chat, or starts a subject \
+         unrelated to everything earlier in it, end the reply, after any suggestions, with a \
+         title for the chat of at most six words in their language, like \
+         <topic>Калории за деня</topic>. Leave it out when the subject goes on.\n\n\
          {remembering}",
         lang.reply_rule()
     )

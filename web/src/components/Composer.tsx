@@ -202,10 +202,10 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
   // Sending while a reply is written stops it and asks this instead.
   const sendable = !uploading && !failed && filled;
 
-  const submit = () => {
+  const submit = (researched = research) => {
     if (!sendable) return;
     dictation.stop();
-    onSend(text.trim(), ready, readyDocs, local, research && !ghost);
+    onSend(text.trim(), ready, readyDocs, local, researched && !ghost);
     setResearch(false);
     setSocraticHint(false);
     setText("");
@@ -431,7 +431,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
       {quick && (
         <p className={aside}>
           {t.researchUnneeded}
-          <button type="button" onClick={() => setResearch(false)} className={act}>
+          <button type="button" onClick={() => submit(false)} className={act}>
             {t.researchTurnOff}
           </button>
         </p>

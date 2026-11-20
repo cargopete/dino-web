@@ -407,6 +407,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
           if (ev.event === "folded") {
             finished = true;
+            onSettled?.();
             const taken = ev.data;
             setThreads((all) => {
               const th = all[chatId];
@@ -421,6 +422,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
             // Any after the first are questions this reply took in; their own streams place them.
             if (asked) continue;
             asked = true;
+            // Counted against today's allowance by now; the reply may run for minutes yet.
+            onSettled?.();
             // The server saw only stand-ins and no files; the turn keeps what was typed.
             if (masker) continue;
             const sent = ev.data;
@@ -479,7 +482,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         release(chatId, ctl);
       }
     },
-    [activeId, modeNext, projectNext, open, patchTurn, touch, lang, t, release, limit, onMemory, follow],
+    [activeId, modeNext, projectNext, open, patchTurn, touch, lang, t, release, limit, onMemory, follow, onSettled],
   );
 
   // Appends to a reply the model cut off, instead of asking the question again.
