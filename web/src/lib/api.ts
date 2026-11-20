@@ -313,3 +313,34 @@ export async function* sendMessage(
   yield* events(res.body);
 }
 
+
+export type ChorusModel = { id: string; name: string };
+export type ChorusEvent = { model: string; kind: "text" | "thinking" | "cost" | "done" | "error"; text: string };
+
+export const chorusModels = () => call<ChorusModel[]>("/chorus/models");
+
+// Newline-delimited JSON, one event per line; the summary arrives as model "summary".
+export async function* askChorus(question: string, signal: AbortSignal): AsyncGenerator<ChorusEvent> {
+  const res = await fetch(`${BASE}/api/chorus`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ question }),
+    credentials: "include",
+    signal,
+  });
+  if (!res.ok || !res.body) throw await toError(res);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end;
+    while ((end = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (line) yield JSON.parse(line) as ChorusEvent;
+    }
+  }
+}

@@ -57,6 +57,8 @@ pub struct Config {
     pub extract: Option<String>,
     /// The command that fetches a `YouTube` video's captions, e.g. `python3 deploy/youtube.py`.
     pub youtube: Option<String>,
+    /// The chorus service that puts one question to every model, e.g. `http://127.0.0.1:8740`.
+    pub chorus: Option<String>,
     /// Google's key for drawing, and for embedding when there is no Qwen key.
     /// Absent leaves drawing off.
     pub gemini_api_key: Option<String>,
@@ -206,6 +208,7 @@ impl Config {
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
             extract: non_empty("DANCHO_WEB_EXTRACT"),
             youtube: non_empty("DANCHO_WEB_YOUTUBE"),
+            chorus: non_empty("DANCHO_WEB_CHORUS"),
             gemini_api_key,
             elevenlabs_api_key: non_empty("ELEVENLABS_API_KEY"),
             elevenlabs_voice: non_empty("ELEVENLABS_VOICE"),

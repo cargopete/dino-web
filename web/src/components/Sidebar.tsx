@@ -435,6 +435,9 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory, onHelp, release }: 
               {t.helpTitle}
             </button>
             <InstallButton className={ITEM} />
+            <Link href="/chorus" role="menuitem" onClick={() => setMenu(false)} className={ITEM}>
+              {t.chorus}
+            </Link>
             {me.admin && (
               <Link href="/admin" role="menuitem" onClick={() => setMenu(false)} className={ITEM}>
                 {t.admin}

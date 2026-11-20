@@ -14032,3 +14032,101 @@ async fn help_dancho_answers_shape_replies_and_add_up_for_the_operators() {
     .await;
     assert!(!factory.prompt.lock().unwrap().contains("<profile>"));
 }
+
+#[tokio::test]
+async fn chorus_is_for_the_signed_in_and_passes_its_stream_through() {
+    let asked = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let chorus = {
+        let asked = asked.clone();
+        let app = Router::new()
+            .route(
+                "/models",
+                axum::routing::get(|| async { axum::Json(json!([{"id": "m", "name": "M"}])) }),
+            )
+            .route(
+                "/ask",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    let asked = asked.clone();
+                    async move {
+                        asked.lock().unwrap().push(body);
+                        "{\"model\":\"m\",\"kind\":\"text\",\"text\":\"Рила\"}\n{\"model\":\"m\",\"kind\":\"cost\",\"text\":\"0.010000\"}\n"
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/")
+    };
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+        alerter: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), quiet_factory())
+            .with_auth(auth, 1)
+            .with_chorus(&chorus),
+    );
+    let question = Some(json!({"question": "Коя е най-високата планина?"}));
+
+    let (status, _, _) = call(&app, "POST", "/api/chorus", None, question.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = call(&app, "GET", "/api/chorus/models", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (_, alice, _) = account(&app, "register", "alice", "correct horse").await;
+    let alice = alice.unwrap();
+    let (status, _, body) = call(&app, "POST", "/api/chorus", Some(&alice), question.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["code"],
+        "consent_required"
+    );
+    call(
+        &app,
+        "POST",
+        "/api/consent",
+        Some(&alice),
+        Some(json!({"accept": true})),
+    )
+    .await;
+
+    let (_, _, body) = call(&app, "GET", "/api/chorus/models", Some(&alice), None).await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()[0]["id"], "m");
+    let (status, headers, body) =
+        call(&app, "POST", "/api/chorus", Some(&alice), question.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers["content-type"], "application/x-ndjson");
+    assert!(body.contains("Рила") && body.contains("\"cost\""), "{body}");
+    assert_eq!(
+        asked.lock().unwrap()[0]["question"],
+        "Коя е най-високата планина?"
+    );
+
+    // A chorus question counts against the day's messages like any other.
+    let (status, _, body) = call(&app, "POST", "/api/chorus", Some(&alice), question).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["code"],
+        "daily_limit"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn chorus_says_so_when_it_is_not_set_up() {
+    let app = api::router(Engine::new(
+        db::open(&temp_db()).await.unwrap(),
+        Tools::new(None),
+        quiet_factory(),
+    ));
+    let (status, _, body) = call(&app, "GET", "/api/chorus/models", None, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["code"],
+        "chorus_off"
+    );
+}

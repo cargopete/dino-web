@@ -5,6 +5,7 @@ mod auth;
 mod balance;
 mod canvas;
 mod chat;
+mod chorus;
 mod config;
 mod cover;
 mod db;
@@ -346,6 +347,10 @@ fn assemble(
         }
     };
     let engine = with_voice(engine, config);
+    let engine = match config.chorus.as_deref() {
+        Some(base) => engine.with_chorus(base),
+        None => engine,
+    };
     let engine = match config.google.clone() {
         Some(google) => engine.with_google(google),
         None => engine,
