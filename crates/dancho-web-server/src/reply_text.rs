@@ -47,8 +47,8 @@ pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
             (_, Some(next)) => (&inner[..next], &inner[next..]),
             (_, None) => (inner, ""),
         };
-        for suggestion in inner
-            .split(['|', '\n'])
+        for suggestion in suggestion_parts(inner)
+            .into_iter()
             .map(|s| s.trim().trim_start_matches(['-', '*']).trim())
             .filter(|s| !s.is_empty() && s.chars().count() <= MAX_SUGGESTION_CHARS)
         {
@@ -61,6 +61,48 @@ pub fn split_suggestions(text: &str) -> (String, Vec<String>) {
     kept.push_str(rest);
     suggestions.truncate(MAX_SUGGESTIONS);
     (kept.trim_end().to_owned(), suggestions)
+}
+
+/// A block's suggestions, split on newlines and on each `|` that is not part
+/// of maths: `$…$`, or an absolute value such as `ln|x|` written tight.
+fn suggestion_parts(block: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut maths = false;
+    let mut skip_to = 0;
+    for (i, c) in block.char_indices() {
+        if i < skip_to {
+            continue;
+        }
+        match c {
+            '$' => maths = !maths,
+            '\n' => {
+                parts.push(&block[start..i]);
+                start = i + 1;
+                maths = false;
+            }
+            '|' if !maths => {
+                let after = &block[i + 1..];
+                let tight_close = after.find(['|', '\n']).filter(|&end| {
+                    end > 0
+                        && end <= 30
+                        && after[end..].starts_with('|')
+                        && !after[end + 1..].starts_with(char::is_alphanumeric)
+                        && !after.starts_with(char::is_whitespace)
+                        && !after[..end].ends_with(char::is_whitespace)
+                });
+                if let Some(end) = tight_close {
+                    skip_to = i + 1 + end + 1;
+                } else {
+                    parts.push(&block[start..i]);
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    parts.push(&block[start..]);
+    parts
 }
 
 /// Turns a bare `[3]` into `[3](url of source 3)`. Some models cite by number
@@ -167,8 +209,6 @@ pub(crate) fn cited(line: &str, sources: &[Source]) -> Vec<(usize, usize, usize)
     found
 }
 
-/// Drops a numbered citation whose URL the same line already links by name,
-/// as in `[See the sofa](u) [3](u)`, which shows one page twice.
 /// The pages `text` links to that the model knew only from a search result's
 /// line: it cited them without having read them.
 pub fn cited_unread<'a>(text: &str, sources: &'a [Source]) -> Vec<&'a str> {
@@ -179,6 +219,9 @@ pub fn cited_unread<'a>(text: &str, sources: &'a [Source]) -> Vec<&'a str> {
         .collect()
 }
 
+/// Drops a numbered citation whose URL the same line already links by name,
+/// as in `[See the sofa](u) [3](u)`, which shows one page twice, and one that
+/// repeats the citation just before it, as in `[1](u) [1](u)`.
 fn without_repeated_citations(line: &str) -> String {
     // Each link as (start, end past its `)`, label, target).
     let mut links: Vec<(usize, usize, &str, &str)> = Vec::new();
@@ -206,11 +249,16 @@ fn without_repeated_citations(line: &str) -> String {
         .collect();
     let mut out = String::with_capacity(line.len());
     let mut copied = 0;
+    let mut previous: Option<(usize, &str, &str)> = None;
     for &(start, end, label, target) in &links {
-        if numbered(label) && named.contains(&target) && start >= copied {
+        let repeats = previous.is_some_and(|(prev_end, prev_label, prev_target)| {
+            prev_label == label && prev_target == target && line[prev_end..start].trim().is_empty()
+        });
+        if numbered(label) && (named.contains(&target) || repeats) && start >= copied {
             out.push_str(line[copied..start].trim_end_matches(' '));
             copied = end;
         }
+        previous = Some((end, label, target));
     }
     out.push_str(&line[copied..]);
     out
@@ -481,6 +529,26 @@ mod tests {
         // A block the model never closed still comes off.
         let (text, s) = split_suggestions("A.\n<suggestions>\n- one\n- two");
         assert_eq!((text.as_str(), s), ("A.", vec!["one".into(), "two".into()]));
+    }
+
+    #[test]
+    fn an_absolute_value_in_a_suggestion_is_not_split() {
+        let (_, s) = split_suggestions(
+            "A.\n<suggestions>Why is ln|x| needed? | What is $|a|b|$? | Next</suggestions>",
+        );
+        assert_eq!(s, vec!["Why is ln|x| needed?", "What is $|a|b|$?", "Next"]);
+        let (_, s) = split_suggestions("A.\n<suggestions>one|two|three</suggestions>");
+        assert_eq!(s, vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn a_citation_given_twice_in_a_row_is_kept_once() {
+        let sources = vec![source("https://a.example/")];
+        let text = link_citations(
+            "Fact [1](https://a.example/) [1](https://a.example/).\n",
+            &sources,
+        );
+        assert_eq!(text, "Fact [1](https://a.example/).\n");
     }
 
     #[test]
