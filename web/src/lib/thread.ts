@@ -74,7 +74,7 @@ export function withoutCites(text: string): string {
     .join("\n");
 }
 
-const imageParts =(images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));
+const imageParts = (images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));
 const fileParts = (files: FileRef[]): Part[] => files.map((f) => ({ kind: "file", ...f }));
 
 export function fromMessage(m: Message): Turn {
