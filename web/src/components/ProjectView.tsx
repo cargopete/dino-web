@@ -72,9 +72,11 @@ type Props = {
   onStart: (prompt: string) => void;
   // `kept` when its chats were moved out instead of deleted with it.
   onDeleted: (kept: boolean) => void;
+  // Bumped when files reach the project from outside the page, such as a zip picked in the composer.
+  revision?: number;
 };
 
-export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, models, onStart, onDeleted }: Props) {
+export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, models, onStart, onDeleted, revision = 0 }: Props) {
   const { t, chatTitle, lang } = useI18n();
   const [project, setProject] = useState<Project | null>(null);
   const [google, setGoogle] = useState<GoogleStatus | null>(null);
@@ -107,7 +109,7 @@ export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat,
 
   useEffect(() => {
     api.projects.get(id).then(setProject, (e: Error) => setFailed(e.message));
-  }, [id]);
+  }, [id, revision]);
 
   useEffect(() => {
     api.google.status().then(setGoogle, () => {});
@@ -432,12 +434,12 @@ export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat,
   const filesFirst = chats.length === 0;
   const filesSection = (
     <section aria-labelledby="project-files">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <h2 id="project-files" className="kicker">
           {t.projectFiles}
         </h2>
         {editor && (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => setPasting((p) => (p ? null : { title: "", text: "" }))} className={button}>
             {t.pasteText}
           </button>
@@ -591,17 +593,9 @@ export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat,
         {over && <p className="px-3 pt-2 text-sm text-accent">{t.dropFiles}</p>}
         {project.files.length === 0 && pending.length === 0 ? (
           editor ? (
-            <div className={`flex flex-col items-center gap-3 rounded-[10px] border border-dashed px-4 py-8 text-center ${over ? "border-accent" : "border-line-hi"}`}>
-              <p className="max-w-md text-sm text-muted">{t.startSubject}</p>
-              <div className="flex flex-wrap justify-center gap-2">
-                <button type="button" onClick={() => folderPicker.current?.click()} className={button}>
-                  {t.addFolder}
-                </button>
-                <button type="button" onClick={() => picker.current?.click()} className={`${button} flex items-center gap-1.5`}>
-                  <IconPlus width={14} height={14} />
-                  {t.addFiles}
-                </button>
-              </div>
+            // The buttons above already add files, so this only says what to drop here.
+            <div className={`rounded-[10px] border border-dashed px-4 py-3 text-center ${over ? "border-accent" : "border-line-hi"}`}>
+              <p className="mx-auto max-w-md text-sm text-muted">{t.startSubject}</p>
             </div>
           ) : (
             <p className="px-1 text-sm text-faint">{t.projectNoFiles}</p>

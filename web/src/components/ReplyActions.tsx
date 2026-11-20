@@ -3,10 +3,10 @@
 import type { RefObject } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Turn } from "@/lib/thread";
-import { IconDownload, IconMore } from "./Icons";
+import { IconChevron, IconDownload, IconMore } from "./Icons";
 import { MENU_ITEM, Menu } from "./Menu";
-import { SaveAsPdf, usePdf } from "./SaveAsPdf";
-import { SaveAsWord, saveMarkdown, saveWord } from "./SaveAsWord";
+import { usePdf } from "./SaveAsPdf";
+import { saveMarkdown, saveWord } from "./SaveAsWord";
 import { useSaveToProject } from "./SaveToProject";
 
 type Props = {
@@ -21,6 +21,7 @@ type Props = {
 };
 
 const QUIET = "label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink";
+const HALF = "inline-flex h-full items-center gap-1.5 text-accent transition hover:bg-accent hover:text-bg disabled:opacity-60";
 
 const pick = (close: () => void, action: () => void) => () => {
   close();
@@ -38,40 +39,58 @@ export function ReplyActions({ turn, article, ghost, project, offer, onOpenDocum
   const keep = !!project && !ghost;
   const more = open || onBranch || keep;
 
+  const formats = (close: () => void) => (
+    <>
+      {offer !== "pdf" && (
+        <button type="button" role="menuitem" disabled={pdf.busy} onClick={pick(close, () => void pdf.save())} className={MENU_ITEM}>
+          {t.saveAsPdf}
+        </button>
+      )}
+      {text && offer !== "docx" && (
+        <button type="button" role="menuitem" onClick={pick(close, () => saveWord(turn, t))} className={MENU_ITEM}>
+          {t.saveAsWord}
+        </button>
+      )}
+      {text && (
+        <button type="button" role="menuitem" onClick={pick(close, () => saveMarkdown(turn, t))} className={MENU_ITEM}>
+          {t.saveAsMarkdown}
+        </button>
+      )}
+    </>
+  );
+
   return (
     <div className="mt-3 flex min-h-10 flex-wrap items-center gap-x-4 gap-y-1">
-      {offer === "pdf" && <SaveAsPdf turn={turn} article={article} ghost={ghost} primary />}
-      {offer === "docx" && <SaveAsWord turn={turn} primary />}
-      <Menu
-        label={t.saveAs}
-        className={QUIET}
-        trigger={
-          <>
+      {offer ? (
+        // The asked-for format, with the others behind its arrow: one control, not two.
+        <div className="inline-flex items-stretch rounded-[6px] border border-accent text-sm">
+          <button
+            type="button"
+            disabled={offer === "pdf" && pdf.busy}
+            onClick={() => (offer === "pdf" ? void pdf.save() : saveWord(turn, t))}
+            className={`${HALF} rounded-l-[5px] px-3 py-1`}
+          >
             <IconDownload width={13} height={13} />
-            {pdf.busy ? t.makingPdf : t.saveAs}
-          </>
-        }
-      >
-        {(close) => (
-          <>
-            {offer !== "pdf" && (
-              <button type="button" role="menuitem" disabled={pdf.busy} onClick={pick(close, () => void pdf.save())} className={MENU_ITEM}>
-                {t.saveAsPdf}
-              </button>
-            )}
-            {text && offer !== "docx" && (
-              <button type="button" role="menuitem" onClick={pick(close, () => saveWord(turn, t))} className={MENU_ITEM}>
-                {t.saveAsWord}
-              </button>
-            )}
-            {text && (
-              <button type="button" role="menuitem" onClick={pick(close, () => saveMarkdown(turn, t))} className={MENU_ITEM}>
-                {t.saveAsMarkdown}
-              </button>
-            )}
-          </>
-        )}
-      </Menu>
+            {offer === "pdf" ? (pdf.busy ? t.makingPdf : t.saveAsPdf) : t.saveAsWord}
+          </button>
+          <Menu label={t.otherFormats} className={`${HALF} rounded-r-[5px] border-l border-accent px-1.5`} trigger={<IconChevron width={14} height={14} className="rotate-90" />}>
+            {formats}
+          </Menu>
+        </div>
+      ) : (
+        <Menu
+          label={t.saveAs}
+          className={QUIET}
+          trigger={
+            <>
+              <IconDownload width={13} height={13} />
+              {pdf.busy ? t.makingPdf : t.saveAs}
+            </>
+          }
+        >
+          {formats}
+        </Menu>
+      )}
       {more ? (
         <Menu label={t.replyOptions} className="grid size-8 place-items-center rounded-[6px] text-faint transition-colors hover:bg-inset hover:text-ink" trigger={<IconMore width={16} height={16} />}>
           {(close) => (

@@ -8,7 +8,7 @@ import { useI18n } from "@/lib/i18n";
 import { uploadProjectFile } from "@/lib/upload";
 
 // Files dropped on a project's chat, offered to the project rather than sent once with a message.
-export function ProjectDrop({ project, items, onClose }: { project: string; items: Dropped[]; onClose: () => void }) {
+export function ProjectDrop({ project, items, onAdded, onClose }: { project: string; items: Dropped[]; onAdded?: () => void; onClose: () => void }) {
   const { t } = useI18n();
   const [done, setDone] = useState<number | null>(null);
   const [result, setResult] = useState<{ added: number; failed: number } | null>(null);
@@ -43,6 +43,7 @@ export function ProjectDrop({ project, items, onClose }: { project: string; item
       setDone(i + 1);
     }
     setResult({ added, failed });
+    if (added) onAdded?.();
   };
 
   const button = "rounded-[6px] border border-line-hi px-3 py-1 text-sm text-ink transition hover:border-accent hover:text-accent disabled:text-faint";
