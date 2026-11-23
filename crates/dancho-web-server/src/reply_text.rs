@@ -637,6 +637,118 @@ pub fn bulgarian_typography(text: &str) -> String {
     lines.join("\n")
 }
 
+/// One correction a proofreader proposed: `text` as it stands, `context` around it.
+#[derive(Debug, serde::Deserialize)]
+pub struct Proof {
+    pub text: String,
+    #[serde(default)]
+    pub context: String,
+    pub fix: String,
+}
+
+/// Puts the proofreader's corrections into `text` where each is unambiguous and
+/// touches only words: never code, links, numbers or Markdown. Returns the text
+/// and what was changed and refused, as "old → new".
+pub fn apply_proofs(text: &str, proofs: &[Proof]) -> (String, Vec<String>, Vec<String>) {
+    let guarded = guarded_spans(text);
+    let mut placed: Vec<(usize, usize, &str)> = Vec::new();
+    let (mut applied, mut refused) = (Vec::new(), Vec::new());
+    for proof in proofs {
+        let said = format!("{} → {}", proof.text, proof.fix);
+        let at = safe_fix(&proof.text, &proof.fix)
+            .then(|| locate(text, proof))
+            .flatten();
+        let Some(start) = at else {
+            refused.push(said);
+            continue;
+        };
+        let end = start + proof.text.len();
+        let clash = guarded.iter().any(|&(s, e)| start < e && s < end)
+            || placed.iter().any(|&(s, e, _)| start < e && s < end);
+        if clash {
+            refused.push(said);
+            continue;
+        }
+        placed.push((start, end, &proof.fix));
+        applied.push(said);
+    }
+    placed.sort_by_key(|&(start, _, _)| std::cmp::Reverse(start));
+    let mut out = text.to_owned();
+    for (start, end, fix) in placed {
+        out.replace_range(start..end, fix);
+    }
+    (out, applied, refused)
+}
+
+fn locate(text: &str, proof: &Proof) -> Option<usize> {
+    if !proof.context.is_empty()
+        && let Some(inner) = proof.context.find(&proof.text)
+        && text.matches(proof.context.as_str()).count() == 1
+        && let Some(at) = text.find(&proof.context)
+    {
+        return Some(at + inner);
+    }
+    (text.matches(proof.text.as_str()).count() == 1).then(|| text.find(&proof.text))?
+}
+
+/// A fix changes words alone: the same digits and Markdown, no new Latin letters, no essay.
+fn safe_fix(old: &str, new: &str) -> bool {
+    let kept = |c: char| c.is_ascii_digit() || "[]()`*#|$_<>/\\".contains(c);
+    let latin = |s: &str| s.chars().filter(char::is_ascii_alphabetic).count();
+    !old.trim().is_empty()
+        && old != new
+        && old.chars().count() <= 80
+        && new.chars().count() <= old.chars().count() * 2 + 20
+        && old
+            .chars()
+            .filter(|&c| kept(c))
+            .eq(new.chars().filter(|&c| kept(c)))
+        && latin(new) <= latin(old)
+        && !old.contains('\n')
+        && !new.contains('\n')
+}
+
+/// Byte ranges no correction may touch: fenced and inline code, links and URLs.
+fn guarded_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    let mut fence: Option<usize> = None;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            match fence.take() {
+                Some(start) => spans.push((start, offset + line.len())),
+                None => fence = Some(offset),
+            }
+        } else if fence.is_none() {
+            let mut tick = None;
+            for (i, c) in line.char_indices() {
+                if c == '`' {
+                    match tick.take() {
+                        Some(start) => spans.push((offset + start, offset + i + 1)),
+                        None => tick = Some(i),
+                    }
+                }
+            }
+        }
+        offset += line.len();
+    }
+    if let Some(start) = fence {
+        spans.push((start, text.len()));
+    }
+    for marker in ["](", "http://", "https://"] {
+        let mut from = 0;
+        while let Some(found) = text[from..].find(marker) {
+            let start = from + found;
+            let end = text[start..]
+                .find(|c: char| c.is_whitespace() || c == ')')
+                .map_or(text.len(), |e| start + e + 1);
+            spans.push((start, end.min(text.len())));
+            from = start + marker.len();
+        }
+    }
+    spans
+}
+
 /// [`bulgarian_typography`] on every Bulgarian string in a made file's outline,
 /// leaving paths, kinds and spreadsheet formulas alone.
 pub fn bulgarian_typography_in(value: &mut serde_json::Value) {
@@ -785,6 +897,59 @@ mod tests {
         // Already right, not a preposition, English quotes, or code: left as they are.
         let kept = "във Варна, със захар, в София, Шахът в стил, \"Wizz Air\", `в Варна` и\n```\nс сол \"x\"\n```";
         assert_eq!(bulgarian_typography(kept), kept);
+    }
+
+    /// `BG_EVAL=scripts/bg-eval cargo test proofs_on_the_eval_set -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads the local eval set"]
+    fn proofs_on_the_eval_set() {
+        let dir = std::path::PathBuf::from(std::env::var("BG_EVAL").unwrap());
+        let run: std::collections::HashMap<String, Vec<Proof>> = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("runs/claude-opus-5-5.json")).unwrap(),
+        )
+        .unwrap();
+        let replies = std::fs::read_to_string(dir.join("replies.jsonl")).unwrap();
+        let (mut applied, mut refused) = (0, Vec::new());
+        for line in replies.lines() {
+            let reply: serde_json::Value = serde_json::from_str(line).unwrap();
+            let Some(proofs) = run.get(reply["id"].as_str().unwrap()) else {
+                continue;
+            };
+            let (_, done, not) = apply_proofs(reply["content"].as_str().unwrap(), proofs);
+            applied += done.len();
+            refused.extend(not);
+        }
+        println!("applied {applied}, refused {}", refused.len());
+        for r in refused {
+            println!("  refused {r}");
+        }
+    }
+
+    #[test]
+    fn a_proofreaders_fixes_change_only_the_words_it_marked() {
+        let proof = |text: &str, context: &str, fix: &str| Proof {
+            text: text.into(),
+            context: context.into(),
+            fix: fix.into(),
+        };
+        let reply = "Изварата е най-близко по вкус. Задушени праз е хубав. Пиши `саденци` в [саденци](https://x.bg/саденци). Цена 12 лв.";
+        let (text, applied, refused) = apply_proofs(
+            reply,
+            &[
+                proof("най-близко", "Изварата е най-близко по вкус", "най-близка"),
+                proof("Задушени", "", "Задушен"),
+                proof("саденци", "", "фиданки"),
+                proof("12 лв", "Цена 12 лв", "13 лв"),
+                proof("хубав", "", "good"),
+            ],
+        );
+        assert_eq!(
+            text,
+            "Изварата е най-близка по вкус. Задушен праз е хубав. Пиши `саденци` в [саденци](https://x.bg/саденци). Цена 12 лв."
+        );
+        assert_eq!(applied, ["най-близко → най-близка", "Задушени → Задушен"]);
+        // Appears more than once, changes a number, brings in English.
+        assert_eq!(refused.len(), 3, "{refused:?}");
     }
 
     #[test]

@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Български: грешки</title>
+<style>
+  :root { --bg:#faf8f4; --ink:#1d1b18; --muted:#6b655c; --line:#ddd6ca; --sel:#cfe3ff; --mark:#c2410c; --ok:#15803d; --chip:#efe9df; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161412; --ink:#ece6dc; --muted:#9a9286; --line:#3a352f; --sel:#1f3b63; --mark:#fb923c; --ok:#4ade80; --chip:#25211d; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.6 system-ui, sans-serif; }
+  main { max-width: 52rem; margin: 0 auto; padding: 16px 16px 12rem; }
+  header { display:flex; justify-content:space-between; gap:1rem; align-items:baseline; color:var(--muted); font-size:14px; flex-wrap:wrap; }
+  #text { white-space: pre-wrap; border:1px solid var(--line); border-radius:10px; padding:1rem 1.1rem; margin:12px 0; word-wrap:break-word; }
+  #text span.w { cursor:pointer; border-radius:3px; }
+  #text span.w:hover { background:var(--chip); }
+  #text span.sel { background:var(--sel); }
+  #text span.marked { text-decoration: underline wavy var(--mark); text-underline-offset: 4px; color: var(--mark); }
+  #panel { position:fixed; left:0; right:0; bottom:0; background:var(--bg); border-top:1px solid var(--line); padding:10px 16px 14px; }
+  #panel .in { max-width:52rem; margin:0 auto; display:grid; gap:8px; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  button { font:inherit; font-size:14px; border:1px solid var(--line); background:var(--chip); color:var(--ink); border-radius:6px; padding:5px 10px; cursor:pointer; }
+  button.primary { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  button.ok { border-color:var(--ok); color:var(--ok); }
+  button.on { outline:2px solid var(--mark); }
+  button:disabled { opacity:.4; cursor:default; }
+  input { font:inherit; font-size:15px; flex:1; min-width:10rem; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--ink); }
+  #chosen { font-weight:600; }
+  ul#marks { list-style:none; padding:0; margin:0 0 8px; font-size:14px; }
+  ul#marks li { display:flex; gap:8px; align-items:baseline; padding:2px 0; }
+  ul#marks .cat { color:var(--mark); }
+  ul#marks .why { color:var(--muted); font-size:13px; }
+  ul#marks button.yes.on { outline-color:var(--ok); color:var(--ok); }
+  ul#marks li.rejected > span { text-decoration: line-through; opacity:.5; }
+  #text span.pending { background: color-mix(in srgb, var(--mark) 18%, transparent); }
+  .muted { color:var(--muted); font-size:13px; }
+  kbd { font-size:11px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header><span id="progress"></span><span id="last" class="muted"></span></header>
+  <div id="text">Зареждане…</div>
+  <ul id="marks"></ul>
+  <p class="muted">Докоснете дума, после друга, за да хванете няколко. Пунктуация, която липсва: маркирайте думата преди нея и напишете поправката („дума,“). Моделът се показва едва след запазване.</p>
+</main>
+<div id="panel"><div class="in">
+  <div class="row"><span id="chosen" class="muted">Нищо не е избрано</span></div>
+  <div class="row" id="cats"></div>
+  <div class="row">
+    <input id="fix" placeholder="Поправка (по желание)" autocomplete="off">
+    <button id="add" class="primary" disabled>Добави <kbd>Enter</kbd></button>
+  </div>
+  <div class="row">
+    <button id="back">← Назад</button>
+    <button id="clean" class="ok">Без грешки <kbd>0</kbd></button>
+    <button id="save" class="primary">Запази, напред <kbd>Ctrl+Enter</kbd></button>
+    <button id="skip">Пропусни</button>
+    <input id="note" placeholder="Бележка (по желание)" autocomplete="off">
+  </div>
+</div></div>
+<script>
+const CATS = [
+  ["spelling", "Правопис"], ["grammar", "Граматика"], ["article", "Член"], ["punctuation", "Пунктуация"],
+  ["word", "Грешна дума"], ["calque", "Калка / русизъм"], ["english", "Английски / латиница"],
+  ["register", "Ти / Вие"], ["style", "Неестествено"],
+];
+const TOKEN = /[\p{L}\p{M}\p{N}]+(?:[-'’][\p{L}\p{M}\p{N}]+)*|\s+|./gsu;
+const $ = (id) => document.getElementById(id);
+let review = false, opus = {};
+let replies = [], labels = {}, order = [], at = 0, tokens = [], marks = [], sel = null, cat = null, lastSaved = null;
+
+const len = (s) => Array.from(s).length;
+
+async function load() {
+  const data = await (await fetch("/data")).json();
+  replies = data.replies; labels = data.labels;
+  review = !!data.opus; opus = data.opus ?? {};
+  order = review ? data.sample : replies.map((r) => r.id);
+  if (review) {
+    $("clean").hidden = true;
+    document.querySelector("main > p.muted").textContent =
+      "Opus е отбелязал грешките. За всяка натиснете ✓ (прав е) или ✗ (не е грешка). Ако е пропуснал нещо, маркирайте го сами: докоснете думата, изберете вид, Enter. Моделът се показва след запазване.";
+  }
+  at = order.findIndex((id) => !labels[id]);
+  if (at < 0) at = order.length;
+  CATS.forEach(([key, name], i) => {
+    const b = document.createElement("button");
+    b.textContent = `${name} ${i + 1}`; b.dataset.key = key;
+    b.onclick = () => pick(key);
+    $("cats").append(b);
+  });
+  show();
+}
+
+function show() {
+  const done = order.filter((id) => labels[id]).length;
+  $("progress").textContent = `${done} / ${order.length} ${review ? "прегледани" : "готови"}`;
+  sel = null; cat = null; $("fix").value = "";
+  if (at >= order.length) { $("text").textContent = "Всички са готови. Благодаря."; tokens = []; marks = []; paint(); return; }
+  const reply = replies.find((r) => r.id === order[at]);
+  const kept = labels[reply.id];
+  marks = kept ? kept.marks.map((m) => ({ ...m }))
+    : review ? (opus[reply.id]?.marks ?? []).map((m) => ({ ...m, source: "opus", verdict: null })) : [];
+  $("note").value = kept?.note ?? "";
+  tokens = []; let offset = 0;
+  for (const match of reply.content.matchAll(TOKEN)) {
+    const text = match[0], n = len(text);
+    tokens.push({ text, start: offset, end: offset + n, word: !/^\s+$/.test(text) });
+    offset += n;
+  }
+  const box = $("text"); box.textContent = "";
+  tokens.forEach((t, i) => {
+    if (!t.word) return box.append(t.text);
+    const s = document.createElement("span"); s.className = "w"; s.textContent = t.text; s.dataset.i = i;
+    s.onclick = () => tap(i); t.el = s; box.append(s);
+  });
+  window.scrollTo(0, 0);
+  paint();
+}
+
+function tap(i) {
+  if (!sel) sel = [i, i];
+  else if (sel[0] === sel[1] && sel[0] === i) sel = null;
+  else sel = [Math.min(sel[0], i), Math.max(sel[1], i)];
+  if (sel) $("fix").value = selected();
+  paint();
+}
+
+const selected = () => tokens.slice(sel[0], sel[1] + 1).map((t) => t.text).join("");
+
+function pick(key) { cat = cat === key ? null : key; paint(); if (sel) $("fix").focus(); }
+
+function add() {
+  if (!sel || !cat) return;
+  const fix = $("fix").value.trim(), text = selected();
+  marks.push({ start: tokens[sel[0]].start, end: tokens[sel[1]].end, text, category: cat, fix: fix === text ? "" : fix, source: "pete", verdict: "added" });
+  marks.sort((a, b) => a.start - b.start);
+  sel = null; cat = null; $("fix").value = "";
+  paint();
+}
+
+function paint() {
+  tokens.forEach((t, i) => {
+    if (!t.el) return;
+    t.el.classList.toggle("sel", !!sel && i >= sel[0] && i <= sel[1]);
+    const over = marks.filter((m) => t.start < m.end && t.end > m.start && m.verdict !== "no");
+    t.el.classList.toggle("marked", over.length > 0);
+    t.el.classList.toggle("pending", over.some((m) => m.source === "opus" && m.verdict === null));
+  });
+  $("chosen").textContent = sel ? `„${selected().trim()}“` : "Нищо не е избрано";
+  $("chosen").className = sel ? "" : "muted";
+  document.querySelectorAll("#cats button").forEach((b) => b.classList.toggle("on", b.dataset.key === cat));
+  $("add").disabled = !sel || !cat;
+  $("clean").disabled = marks.length > 0;
+  $("back").disabled = at === 0;
+  $("save").disabled = marks.some((m) => m.source === "opus" && m.verdict === null);
+  const name = Object.fromEntries(CATS);
+  $("marks").replaceChildren(...marks.map((m, i) => {
+    const li = document.createElement("li");
+    const label = Object.assign(document.createElement("span"), { textContent: ` ${name[m.category]}: „${m.text.trim()}“${m.fix ? ` → „${m.fix}“` : ""}` });
+    if (m.source === "opus") {
+      const judge = (verdict, sign, cls) => {
+        const b = document.createElement("button"); b.textContent = sign; b.className = cls + (m.verdict === verdict ? " on" : "");
+        b.onclick = () => { m.verdict = m.verdict === verdict ? null : verdict; paint(); };
+        return b;
+      };
+      li.className = m.verdict === "no" ? "rejected" : "";
+      li.append(judge("yes", "✓", "yes"), judge("no", "✗", "no"), label);
+      if (m.why) li.append(Object.assign(document.createElement("span"), { className: "why", textContent: m.why }));
+    } else {
+      const x = document.createElement("button"); x.textContent = "×"; x.onclick = () => { marks.splice(i, 1); paint(); };
+      li.append(x, label);
+    }
+    return li;
+  }));
+  $("last").textContent = lastSaved ? `Предишният: ${lastSaved}` : "";
+}
+
+async function save(status) {
+  if (at >= order.length) return;
+  const reply = replies.find((r) => r.id === order[at]);
+  const body = { id: reply.id, status, marks: status === "skipped" ? [] : marks, note: $("note").value.trim() };
+  const res = await fetch("/label", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok) { alert("Не се запази: " + res.status); return; }
+  labels[reply.id] = body;
+  lastSaved = `${reply.model} · ${status === "skipped" ? "пропуснат" : `${body.marks.length} грешки`}`;
+  at = order.findIndex((id, i) => i > at && !labels[id]);
+  if (at < 0) at = order.findIndex((id) => !labels[id]);
+  if (at < 0) at = order.length;
+  show();
+}
+
+$("add").onclick = add;
+$("clean").onclick = () => save("labelled");
+$("save").onclick = () => save("labelled");
+$("skip").onclick = () => save("skipped");
+$("back").onclick = () => { at = Math.max(0, (at >= order.length ? order.length : at) - 1); show(); };
+document.addEventListener("keydown", (e) => {
+  const typing = e.target.tagName === "INPUT";
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save("labelled"); return; }
+  if (e.key === "Enter" && typing && e.target.id === "fix") { e.preventDefault(); add(); return; }
+  if (typing) return;
+  if (e.key === "0" && !marks.length) save("labelled");
+  else if (/^[1-9]$/.test(e.key)) pick(CATS[Number(e.key) - 1][0]);
+  else if (e.key === "Escape") { sel = null; paint(); }
+});
+load();
+</script>
+</body>
+</html>

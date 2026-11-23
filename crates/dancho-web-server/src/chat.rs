@@ -121,6 +121,19 @@ const UNCITED_FAILED: &str = "citation taken off a page that failed to load";
 const PLAN_CHARS: usize = 300;
 pub const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Opus takes about 4 s on a usual reply; past this the reply goes out as written.
+const PROOF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+/// Measured against Opus's own ruling on 175 production replies (#356, scripts/bg-eval):
+/// 95% of its marks upheld, 3 of 80 clean replies flagged. Haiku and Sonnet did worse.
+/// Normal (Kimi and its backups) and Ultra; Light stays cheap, as Chief chose on 2026-11-23.
+const PROOFREAD: [&str; 5] = [
+    crate::models::KIMI,
+    crate::models::KIMI_HIGHSPEED,
+    crate::models::DEFAULT,
+    crate::models::BACKUP,
+    crate::models::CLAUDE,
+];
+const PROOF_PROMPT: &str = include_str!("../../../scripts/bg-eval/prompt.txt");
 /// The model's repair could not be used, so a half-Latin word at least gets its letters.
 fn spell_out(text: &str, recorder: &mut Recorder) -> String {
     let (spelled, words) = reply_text::cyrillic_spelling(text);
@@ -1479,7 +1492,14 @@ impl Engine {
             text = self.cite_whole(project, &text, &mut sources, lang).await;
         }
         let (mut text, suggestions, topic) = self
-            .finish_text(&text, &sources, lang, model, finished, &mut recorder)
+            .finish_text(
+                &text,
+                &sources,
+                lang,
+                model,
+                (finished, ask.call),
+                &mut recorder,
+            )
             .await;
         if let Some(project) = &project {
             self.quote_sources(project, &mut text, &mut sources, lang)
@@ -1674,7 +1694,7 @@ impl Engine {
                 &draft.sources,
                 job.lang,
                 &job.model,
-                finished,
+                (finished, false),
                 &mut draft.recorder,
             )
             .await;
@@ -2201,7 +2221,7 @@ impl Engine {
         sources: &[Source],
         lang: Lang,
         model: &str,
-        finished: bool,
+        (finished, call): (bool, bool),
         recorder: &mut Recorder,
     ) -> (String, Vec<String>, Option<String>) {
         let (text, topic) = reply_text::split_topic(text);
@@ -2209,6 +2229,11 @@ impl Engine {
         let text = if finished {
             let text = self.repair_script(model, text, lang, recorder).await;
             if lang == Lang::Bg {
+                let text = if call || !PROOFREAD.contains(&model) {
+                    text
+                } else {
+                    self.proofread(text, recorder).await
+                };
                 reply_text::bulgarian_typography(&text)
             } else {
                 text
@@ -2297,6 +2322,78 @@ impl Engine {
             words.join(", ")
         ));
         repaired
+    }
+
+    /// Opus marks the language errors in a finished Bulgarian reply and only
+    /// those words are replaced; anything it cannot place safely stays as written.
+    async fn proofread(&self, text: String, recorder: &mut Recorder) -> String {
+        let opus = crate::models::CLAUDE;
+        if text.split_whitespace().count() < 15
+            || !crate::models::is_offered(opus, &self.default_model, self.offer)
+        {
+            return text;
+        }
+        let read = async {
+            let mut session = self
+                .sessions
+                .create(opus, PROOF_PROMPT.into(), Vec::new())
+                .map_err(|e| e.to_string())?;
+            let mut stream = session
+                .next(TurnInput::User {
+                    content: text.clone(),
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            let (mut out, mut used) = (String::new(), crate::trace::Usage::default());
+            while let Some(event) = stream.next().await {
+                match event.map_err(|e| e.to_string())? {
+                    ModelEvent::TextDelta { text } => out.push_str(&text),
+                    ModelEvent::Usage { usage } => {
+                        used.input_tokens += usage.input_tokens;
+                        used.cached_input_tokens += usage.cached_input_tokens;
+                        used.output_tokens += usage.output_tokens;
+                    }
+                    _ => {}
+                }
+            }
+            Ok::<_, String>((out, used))
+        };
+        let (out, used) = match tokio::time::timeout(PROOF_TIMEOUT, read).await {
+            Ok(Ok(read)) => read,
+            Ok(Err(error)) => {
+                recorder.note(format!("proofreading failed: {error}"));
+                return text;
+            }
+            Err(_) => {
+                recorder.note("proofreading timed out");
+                return text;
+            }
+        };
+        let cost = crate::prices::cost(opus, &used).map_or(0.0, |c| c.usd);
+        let proofs: Option<Vec<reply_text::Proof>> = out
+            .find('[')
+            .zip(out.rfind(']'))
+            .and_then(|(start, end)| serde_json::from_str(&out[start..=end]).ok());
+        let Some(proofs) = proofs else {
+            recorder.note(format!("proofreading answer unreadable (${cost:.4})"));
+            return text;
+        };
+        let (fixed, applied, refused) = reply_text::apply_proofs(&text, &proofs);
+        recorder.note(format!(
+            "proofread by {opus} (${cost:.4}): {} fixed{}{}",
+            applied.len(),
+            if applied.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", applied.join("; "))
+            },
+            if refused.is_empty() {
+                String::new()
+            } else {
+                format!("; refused: {}", refused.join("; "))
+            },
+        ));
+        fixed
     }
 
     async fn rewrite(

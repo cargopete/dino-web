@@ -3960,6 +3960,53 @@ async fn words_in_another_script_are_rewritten_in_bulgarian() {
 }
 
 #[tokio::test]
+async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() {
+    let reply = "Изварата е най-близко по вкус до рикотата и става за пълнеж, а задушени праз с яйца е класическа закуска у нас.";
+    let factory = scripted(vec![
+        vec![saying(reply)],
+        vec![saying(
+            "[{\"text\": \"най-близко\", \"context\": \"Изварата е най-близко по вкус\", \"fix\": \"най-близка\"}, \
+             {\"text\": \"задушени\", \"context\": \"а задушени праз\", \"fix\": \"задушен\"}]",
+        )],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(
+            crate::models::Offer {
+                claude: true,
+                qwen: true,
+            },
+        ),
+    );
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "С какво да заменя рикотата?", "lang": "bg" })),
+    )
+    .await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    assert_eq!(
+        done["content"],
+        "Изварата е най-близка по вкус до рикотата и става за пълнеж, а задушен праз с яйца е класическа закуска у нас."
+    );
+    assert_eq!(factory.models.lock().unwrap()[1], crate::models::CLAUDE);
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        trace.contains("2 fixed: най-близко → най-близка; задушени → задушен"),
+        "{trace}"
+    );
+}
+
+#[tokio::test]
 async fn a_stopping_server_takes_no_new_replies_and_unanswered_questions_are_marked() {
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool.clone(), Tools::new(None), scripted(Vec::new()));
