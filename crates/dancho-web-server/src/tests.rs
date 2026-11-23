@@ -14117,6 +14117,140 @@ async fn chorus_is_for_the_signed_in_and_passes_its_stream_through() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_quiet_chorus_is_kept_alive_and_its_summary_can_be_asked_again_or_carried_to_a_chat() {
+    let summarised = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let chorus = {
+        let summarised = summarised.clone();
+        let app = Router::new()
+            .route(
+                "/ask",
+                axum::routing::post(|| async {
+                    let lines = futures_util::stream::iter([
+                        "{\"model\":\"summary\",\"kind\":\"thinking\",\"text\":\"\"}\n{\"model\":\"summary\",",
+                        "\"kind\":\"text\",\"text\":\"Рила\"}\n",
+                        "{\"model\":\"summary\",\"kind\":\"done\",\"text\":\"\"}\n",
+                    ]);
+                    let lines = futures_util::StreamExt::then(lines, |line| async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                        Ok::<_, std::convert::Infallible>(line)
+                    });
+                    axum::body::Body::from_stream(lines)
+                }),
+            )
+            .route(
+                "/summary",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    let summarised = summarised.clone();
+                    async move {
+                        summarised.lock().unwrap().push(body);
+                        "{\"model\":\"summary\",\"kind\":\"text\",\"text\":\"Съгласни\"}\n"
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/")
+    };
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), quiet_factory())
+            .with_auth(
+                crate::config::Auth::Password(crate::config::Password {
+                    app_url: "https://dancho.example".into(),
+                    cookie_domain: Some("dancho.example".into()),
+                    signup_code: None,
+                    alerter: None,
+                }),
+                5,
+            )
+            .with_chorus(&chorus),
+    );
+    let (_, alice, _) = account(&app, "register", "alice", "correct horse").await;
+    let alice = alice.unwrap();
+    call(
+        &app,
+        "POST",
+        "/api/consent",
+        Some(&alice),
+        Some(json!({"accept": true})),
+    )
+    .await;
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/api/chorus",
+        Some(&alice),
+        Some(json!({"question": "Коя е най-високата планина?"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let lines: Vec<Value> = body
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("a broken line: {line}")))
+        .collect();
+    assert!(lines.iter().any(|l| l["kind"] == "ping"), "{body}");
+    let said: Vec<&Value> = lines.iter().filter(|l| l["kind"] != "ping").collect();
+    assert_eq!(said.len(), 3, "{body}");
+    assert_eq!(said[1]["text"], "Рила");
+
+    let answers =
+        json!([{"name": "Opus", "text": "Мусала"}, {"name": "Kimi", "text": "Мусала, 2925 м"}]);
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/api/chorus/summary",
+        Some(&alice),
+        Some(json!({"question": "Коя е най-високата планина?", "answers": answers})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("Съгласни"), "{body}");
+    assert_eq!(
+        summarised.lock().unwrap()[0]["answers"][1]["text"],
+        "Мусала, 2925 м"
+    );
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/api/chorus/chat",
+        Some(&alice),
+        Some(json!({"question": "Коя е най-високата планина?", "answers": answers, "summary": "Съгласни"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{id}"), Some(&alice), None).await;
+    let chat: Value = serde_json::from_str(&body).unwrap();
+    let messages = chat["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{body}");
+    assert_eq!(messages[0]["content"], "Коя е най-високата планина?");
+    let reply = messages[1]["content"].as_str().unwrap();
+    assert!(
+        reply.starts_with("Съгласни") && reply.contains("### Kimi\n\nМусала, 2925 м"),
+        "{reply}"
+    );
+    assert_eq!(messages[1]["model"], "chorus");
+
+    let (_, bob, _) = account(&app, "register", "bob", "correct horse").await;
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{id}"),
+        bob.as_deref(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn chorus_says_so_when_it_is_not_set_up() {
     let app = api::router(Engine::new(
         db::open(&temp_db()).await.unwrap(),

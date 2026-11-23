@@ -431,6 +431,36 @@ def check_legacy(tmp):
     assert text.startswith("[file pages=") and "Rent in 2027" in text, text
 
 
+def check_bare_names(tmp):
+    """Uploads are stored under an id with no extension, so every reader must cope."""
+    import shutil
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.title = "OVN_DRN_OA_HH"
+    book.active.append(["Месец", "Депозити"])
+    book.active.append(["2025-12", 1234.5])
+    other = book.create_sheet("TIME_OA_HH")
+    other.append(["Общо", 10])
+    other.append(["Удвоено", "=B1*2"])
+    book.save(tmp / "bnb.xlsx")
+    kinds = {
+        "bnb.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "structured.pdf": "application/pdf",
+        "structured.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "structured.pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    }
+    for name, media_type in kinds.items():
+        bare = tmp / ("bare-" + name.replace(".", "-"))
+        shutil.copy(tmp / name, bare)
+        want = run_extract(tmp / name, media_type, ocr=False)
+        assert want.strip(), name
+        assert run_extract(bare, media_type, ocr=False) == want, name
+    text = run_extract(tmp / "bnb.xlsx", kinds["bnb.xlsx"], ocr=False)
+    assert "[sheet 1: OVN_DRN_OA_HH]" in text and "[sheet 2: TIME_OA_HH]" in text, text
+    assert "1234.5" in text and "=B1*2" in text, text
+
+
 def run_extract(path, media_type="application/pdf", ocr=True):
     proc = subprocess.run(
         [sys.executable, str(EXTRACT), str(path), media_type, *(["ocr"] if ocr else [])],
@@ -493,6 +523,7 @@ def check():
         assert marks[29] == "[page 30: p. 20]", marks
 
         check_structure(tmp)
+        check_bare_names(tmp)
         check_look(tmp)
         check_docx_pictures(tmp)
         check_legacy(tmp)

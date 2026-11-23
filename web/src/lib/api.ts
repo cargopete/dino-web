@@ -315,16 +315,29 @@ export async function* sendMessage(
 
 
 export type ChorusModel = { id: string; name: string; search?: boolean };
-export type ChorusEvent = { model: string; kind: "text" | "thinking" | "searching" | "cost" | "done" | "error"; text: string };
+export type ChorusEvent = { model: string; kind: "text" | "thinking" | "searching" | "cost" | "done" | "error" | "ping"; text: string };
+export type ChorusAnswer = { name: string; text: string };
 
 export const chorusModels = () => call<ChorusModel[]>("/chorus/models");
 
 // Newline-delimited JSON, one event per line; the summary arrives as model "summary".
 export async function* askChorus(question: string, signal: AbortSignal): AsyncGenerator<ChorusEvent> {
-  const res = await fetch(`${BASE}/api/chorus`, {
+  yield* chorusStream("/chorus", { question }, signal);
+}
+
+// The summary alone, from the answers the page already has.
+export async function* chorusSummary(question: string, answers: ChorusAnswer[], signal: AbortSignal): AsyncGenerator<ChorusEvent> {
+  yield* chorusStream("/chorus/summary", { question, answers }, signal);
+}
+
+export const chorusToChat = (question: string, answers: ChorusAnswer[], summary: string | null) =>
+  call<{ id: string; title: string }>("/chorus/chat", { method: "POST", body: JSON.stringify({ question, answers, summary }) });
+
+async function* chorusStream(path: string, body: unknown, signal: AbortSignal): AsyncGenerator<ChorusEvent> {
+  const res = await fetch(`${BASE}/api${path}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify(body),
     credentials: "include",
     signal,
   });

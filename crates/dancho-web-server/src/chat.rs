@@ -4870,6 +4870,7 @@ impl Engine {
             .to_owned();
         self.place_pictures(&mut built[list], (list, limit, image_key), user, chat)
             .await?;
+        reply_text::bulgarian_typography_in(&mut built);
         built["kind"] = json!(kind);
         built["pdf"] = json!(kind != "xlsx");
         let made = docgen.build(&built).await.map_err(|e| e.to_string())?;
@@ -5275,7 +5276,8 @@ fn model_input(
             Err(error) => {
                 let _ = write!(
                     content,
-                    "\n\n[File attached: {name}. It could not be read: {error}]"
+                    "\n\n[File attached: {name}. Dancho's file reader failed on it: {error}. \
+                 Tell the person it could not be read, and do not guess at a cause.]"
                 );
             }
         }
@@ -7004,7 +7006,10 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      with what the person has told you in this chat, such as the course or the subject, and \
      leave a blank only for what they have not said. Never call a file ready to hand in. \
      Write nothing about what you are about to look up or make before calling a tool: the \
-     person sees each step as it runs.";
+     person sees each step as it runs. Say you opened, read or could not open something only \
+     when a tool call or an attached file's note in this chat says so. When an attached file \
+     could not be read, say so with the reason its note gives; never guess another cause, \
+     blame how the file was made, or tell them to stop sending files.";
 
 /// Chief asked on 2026-11-19 (#301) for a smart mate's register rather than a help desk's.
 /// Warmth alone agreed by default, oversold made files and cheered emptily (#311).

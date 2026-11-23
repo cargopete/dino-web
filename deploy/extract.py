@@ -800,9 +800,10 @@ def grid(rows, numbered=False):
 def xlsx(path):
     from openpyxl import load_workbook
 
-    # Formulas and the values Excel last computed for them are kept apart.
-    values = load_workbook(path, read_only=True, data_only=True)
-    formulas = load_workbook(path, read_only=True, data_only=False)
+    # Formulas and the values Excel last computed for them are kept apart. Given a
+    # path, openpyxl refuses any name not ending .xlsx, and stored uploads have none.
+    values = load_workbook(open(path, "rb"), read_only=True, data_only=True)
+    formulas = load_workbook(open(path, "rb"), read_only=True, data_only=False)
     sheets = []
     for number, (shown, written) in enumerate(zip(values.worksheets, formulas.worksheets), start=1):
         rows = []
