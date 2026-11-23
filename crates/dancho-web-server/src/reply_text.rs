@@ -637,6 +637,31 @@ pub fn bulgarian_typography(text: &str) -> String {
     lines.join("\n")
 }
 
+/// [`bulgarian_typography`] on every Bulgarian string in a made file's outline,
+/// leaving paths, kinds and spreadsheet formulas alone.
+pub fn bulgarian_typography_in(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text)
+            if !text.starts_with('=')
+                && text.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) =>
+        {
+            *text = bulgarian_typography(text);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(bulgarian_typography_in),
+        serde_json::Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                if !matches!(
+                    key.as_str(),
+                    "path" | "image_path" | "kind" | "type" | "url"
+                ) {
+                    bulgarian_typography_in(field);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn prepositions(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len() + 8);
@@ -760,6 +785,27 @@ mod tests {
         // Already right, not a preposition, English quotes, or code: left as they are.
         let kept = "във Варна, със захар, в София, Шахът в стил, \"Wizz Air\", `в Варна` и\n```\nс сол \"x\"\n```";
         assert_eq!(bulgarian_typography(kept), kept);
+    }
+
+    #[test]
+    fn a_made_files_bulgarian_gets_the_same_typography() {
+        let mut outline = serde_json::json!({
+            "title": "Пътуване в Варна",
+            "blocks": [
+                {"type": "paragraph", "text": "Сортът \"Стела\" е с сладък вкус."},
+                {"type": "image", "path": "/files/в в"},
+            ],
+            "sheets": [{"rows": [["Общо", "=SUM(\"в в\")", "\"Wizz Air\""]]}],
+        });
+        bulgarian_typography_in(&mut outline);
+        assert_eq!(outline["title"], "Пътуване във Варна");
+        assert_eq!(
+            outline["blocks"][0]["text"],
+            "Сортът „Стела“ е със сладък вкус."
+        );
+        assert_eq!(outline["blocks"][1]["path"], "/files/в в");
+        assert_eq!(outline["sheets"][0]["rows"][0][1], "=SUM(\"в в\")");
+        assert_eq!(outline["sheets"][0]["rows"][0][2], "\"Wizz Air\"");
     }
 
     #[test]

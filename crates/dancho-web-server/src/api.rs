@@ -1664,7 +1664,10 @@ async fn documents(
         let read = extractor.text(&files.path(id), &file.media_type).await;
         let (text, cut) = match read {
             Ok((text, cut)) => (Ok(text), cut),
-            Err(error) => (Err(error.to_string()), false),
+            Err(error) => {
+                tracing::warn!(file = %id, media_type = %file.media_type, "an attached file could not be read: {error}");
+                (Err(error.to_string()), false)
+            }
         };
         out.push(crate::chat::DocumentIn {
             file: crate::images::FileRef {

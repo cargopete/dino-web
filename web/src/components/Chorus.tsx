@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { ApiError, api, askChorus, chorusModels, type ChorusModel } from "@/lib/api";
+import { ApiError, api, askChorus, chorusModels, chorusSummary, chorusToChat, type ChorusEvent, type ChorusModel } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { LangToggle } from "./LangToggle";
 import { Markdown } from "./Markdown";
@@ -27,6 +28,8 @@ export function Chorus() {
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [now, setNow] = useState(0);
+  const [moving, setMoving] = useState(false);
+  const router = useRouter();
   const controller = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -65,25 +68,26 @@ export function Chorus() {
     );
   const models = gate.models;
 
-  const ask = async () => {
-    const q = question.trim();
-    if (!q || running) return;
-    controller.current?.abort();
-    const abort = new AbortController();
-    controller.current = abort;
-    const start = performance.now();
-    setAsked(q);
-    setError(null);
-    setNow(start);
-    setRunning(true);
-    setCards({
-      ...Object.fromEntries(models.map((m) => [m.id, { ...blank("asking"), started: start }])),
-      [SUMMARY]: blank("waiting"),
-    });
-    const update = (id: string, change: (card: Card) => Partial<Card>) =>
-      setCards((all) => (all[id] ? { ...all, [id]: { ...all[id], ...change(all[id]) } } : all));
+  const update = (id: string, change: (card: Card) => Partial<Card>) =>
+    setCards((all) => (all[id] ? { ...all, [id]: { ...all[id], ...change(all[id]) } } : all));
+
+  const fail = (e: unknown) => {
+    const code = e instanceof ApiError ? e.code : null;
+    // A dropped fetch is a TypeError in every browser, worded by the browser ("Load failed").
+    setError(
+      code === "daily_limit"
+        ? t.chorusLimit
+        : code === "consent_required"
+          ? t.consentRequired
+          : e instanceof TypeError
+            ? t.chorusDropped
+            : (e as Error).message,
+    );
+  };
+
+  const follow = async (events: AsyncGenerator<ChorusEvent>) => {
     try {
-      for await (const e of askChorus(q, abort.signal)) {
+      for await (const e of events) {
         const at = performance.now();
         const summary = e.model === SUMMARY;
         if (summary) update(SUMMARY, (c) => (c.phase === "waiting" ? { phase: "reading", started: at } : {}));
@@ -99,10 +103,7 @@ export function Chorus() {
       }
     } catch (e) {
       if ((e as Error).name === "AbortError") return;
-      const code = e instanceof ApiError ? e.code : null;
-      setError(
-        code === "daily_limit" ? t.chorusLimit : code === "consent_required" ? t.consentRequired : (e as Error).message,
-      );
+      fail(e);
     } finally {
       const at = performance.now();
       setCards((all) =>
@@ -111,6 +112,53 @@ export function Chorus() {
         ),
       );
       setRunning(false);
+    }
+  };
+
+  const fresh = () => {
+    controller.current?.abort();
+    const abort = new AbortController();
+    controller.current = abort;
+    const start = performance.now();
+    setError(null);
+    setNow(start);
+    setRunning(true);
+    return { signal: abort.signal, start };
+  };
+
+  const ask = async () => {
+    const q = question.trim();
+    if (!q || running) return;
+    const { signal, start } = fresh();
+    setAsked(q);
+    setCards({
+      ...Object.fromEntries(models.map((m) => [m.id, { ...blank("asking"), started: start }])),
+      [SUMMARY]: blank("waiting"),
+    });
+    await follow(askChorus(q, signal));
+  };
+
+  const answers = models
+    .filter((m) => cards[m.id]?.phase === "done" && cards[m.id].text.trim())
+    .map((m) => ({ name: m.name, text: cards[m.id].text }));
+
+  const summarise = async () => {
+    if (!asked || running || answers.length < 2) return;
+    const { signal, start } = fresh();
+    setCards((all) => ({ ...all, [SUMMARY]: { ...blank("reading"), started: start } }));
+    await follow(chorusSummary(asked, answers, signal));
+  };
+
+  const carryOn = async () => {
+    if (!asked || running || moving || !answers.length) return;
+    setMoving(true);
+    try {
+      const done = cards[SUMMARY]?.phase === "done" ? cards[SUMMARY].text : null;
+      const chat = await chorusToChat(asked, answers, done);
+      router.push(`/#${chat.id}`);
+    } catch (e) {
+      fail(e);
+      setMoving(false);
     }
   };
 
@@ -191,6 +239,23 @@ export function Chorus() {
       )}
 
       {summary && <SummaryCard card={summary} now={now} />}
+      {asked && !running && answers.length > 0 && (
+        <div className="mb-6 flex flex-wrap gap-3">
+          {summary?.phase === "failed" && answers.length >= 2 && (
+            <button type="button" onClick={() => void summarise()} className="label rounded-[6px] bg-accent px-4 py-2 text-bg">
+              {t.chorusRetry}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void carryOn()}
+            disabled={moving}
+            className="label rounded-[6px] border border-line-hi px-4 py-2 text-ink hover:bg-inset disabled:text-muted"
+          >
+            {t.chorusToChat}
+          </button>
+        </div>
+      )}
 
       <section className="grid items-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))]" aria-live="polite">
         {models.map((m) => (
