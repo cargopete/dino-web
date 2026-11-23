@@ -99,7 +99,9 @@ export function Chorus() {
           update(e.model, (c) => ({ phase: summary ? "writing" : "answering", text: c.text + e.text }));
         else if (e.kind === "cost") update(e.model, () => ({ cost: Number(e.text) }));
         else if (e.kind === "done") update(e.model, () => ({ phase: "done", ended: at }));
-        else if (e.kind === "error") update(e.model, () => ({ phase: "failed", ended: at, error: e.text }));
+        // The raw error is in the server's log with the run id; the page says it plainly.
+        else if (e.kind === "error") update(e.model, () => ({ phase: "failed", ended: at, error: summary ? t.chorusSummaryFailed : t.chorusModelFailed }));
+        else if (e.kind === "reset") update(e.model, () => ({ phase: "reading", text: "", error: null }));
       }
     } catch (e) {
       if ((e as Error).name === "AbortError") return;
@@ -108,7 +110,7 @@ export function Chorus() {
       const at = performance.now();
       setCards((all) =>
         Object.fromEntries(
-          Object.entries(all).map(([id, c]) => [id, live(c.phase) ? { ...c, phase: "failed", ended: at, error: c.error ?? t.chorusCut } : c]),
+          Object.entries(all).map(([id, c]) => [id, live(c.phase) ? { ...c, phase: "failed", ended: at, error: c.error ?? (id === SUMMARY ? t.chorusSummaryFailed : t.chorusCut) } : c]),
         ),
       );
       setRunning(false);

@@ -348,6 +348,9 @@ fn note(run: &str, models: &mut Vec<(String, Run)>, line: &str) {
             tracing::warn!(run = %run, model = %model, "chorus model failed: {text}");
             entry.ended = Some((Instant::now(), format!("failed ({text})")));
         }
+        "reset" => {
+            tracing::warn!(run = %run, model = %model, "chorus {model} dropped and is being written again");
+        }
         _ => {}
     }
 }

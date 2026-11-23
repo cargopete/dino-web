@@ -319,7 +319,7 @@ export type BulgarianRow = { model: string; replies: number; proofread: number; 
 export type BulgarianWindow = { models: BulgarianRow[]; words_left: string[] };
 
 export type ChorusModel = { id: string; name: string; search?: boolean };
-export type ChorusEvent = { model: string; kind: "text" | "thinking" | "searching" | "cost" | "done" | "error" | "ping"; text: string };
+export type ChorusEvent = { model: string; kind: "text" | "thinking" | "searching" | "cost" | "done" | "error" | "ping" | "reset"; text: string };
 export type ChorusAnswer = { name: string; text: string };
 
 export const chorusModels = () => call<ChorusModel[]>("/chorus/models");
