@@ -177,7 +177,15 @@ pub async fn fetch_with(raw: &str, language: &str, reach: Reach) -> Result<Fetch
             });
         }
         let (body, _) = read_capped(response, reach.page).await?;
-        return to_page(&url, &content_type, &body, reach.cap).map(Fetched::Page);
+        let page = to_page(&url, &content_type, &body, reach.cap);
+        let html = content_type.starts_with("text/html")
+            || content_type.starts_with("application/xhtml+xml");
+        if page.is_err() && html && super::render::available().await {
+            return super::render::render(url.as_str(), language, reach.cap, MIN_PAGE)
+                .await
+                .map(Fetched::Page);
+        }
+        return page.map(Fetched::Page);
     }
     Err(format!("more than {MAX_REDIRECTS} redirects"))
 }
@@ -445,7 +453,7 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-fn is_public(ip: IpAddr) -> bool {
+pub(super) fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
         IpAddr::V6(v6) => {
@@ -643,6 +651,15 @@ mod tests {
             );
             assert!(!page.text.contains('\u{fffd}'));
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "reaches the internet and needs a browser"]
+    async fn a_page_drawn_by_script_is_read_in_a_browser() {
+        let Ok(Fetched::Page(page)) = fetch("https://www.ebag.bg/", "bg").await else {
+            panic!("ebag.bg was not read");
+        };
+        assert!(page.text.chars().count() > 200, "{}", page.text);
     }
 
     #[test]
