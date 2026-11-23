@@ -4004,6 +4004,20 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
         trace.contains("2 fixed: най-близко → най-близка; задушени → задушен"),
         "{trace}"
     );
+
+    let (_, body) = send(&app, "GET", "/api/admin/bulgarian", None).await;
+    let row = &serde_json::from_str::<Value>(&body).unwrap()["week"]["models"][0];
+    assert_eq!(row["model"], crate::models::DEFAULT, "{body}");
+    assert_eq!(
+        (
+            row["replies"].as_u64(),
+            row["proofread"].as_u64(),
+            row["fixes"].as_u64()
+        ),
+        (Some(1), Some(1), Some(2)),
+        "{body}"
+    );
+    assert_eq!(row["mixed"], 0);
 }
 
 #[tokio::test]

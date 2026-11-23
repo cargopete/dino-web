@@ -39,9 +39,11 @@ def docx(spec, out):
     for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3", "List Bullet", "List Number"):
         style = doc.styles[name]
         style.font.name = FONT
-        style.element.rPr.rFonts.set(
-            "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}eastAsia", FONT
-        )
+        fonts = style.element.rPr.rFonts
+        fonts.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}eastAsia", FONT)
+        # A theme font outranks the named one, so headings came out in the template's font.
+        for theme in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
+            fonts.attrib.pop(f"{{http://schemas.openxmlformats.org/wordprocessingml/2006/main}}{theme}", None)
     doc.styles["Normal"].font.size = Pt(11)
     for name in ("Title", "Heading 1", "Heading 2", "Heading 3"):
         doc.styles[name].font.color.rgb = RGBColor(*INK)

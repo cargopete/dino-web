@@ -40,6 +40,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/admin/export", get(export))
         .route("/api/admin/usage", get(usage))
         .route("/api/admin/family", get(get_family).put(put_family))
+        .route("/api/admin/bulgarian", get(bulgarian))
 }
 
 /// Whether this user may see everything. Development is all admin.
@@ -548,5 +549,95 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
         },
         "quota_exhausted": exhausted,
         "console_url": CONSOLE_URL,
+    })))
+}
+
+#[derive(Default, serde::Serialize)]
+struct BulgarianRow {
+    model: String,
+    replies: usize,
+    /// Read by the proofreader, and of those, how many it changed and where.
+    proofread: usize,
+    with_fixes: usize,
+    fixes: usize,
+    words: usize,
+    cost: f64,
+    /// Replies that still reached the person with a word in the wrong script.
+    mixed: usize,
+}
+
+/// The Bulgarian replies of a window, per model, as the proofreader found them (#356).
+async fn bulgarian_since(engine: &Engine, since: &str) -> anyhow::Result<Value> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT coalesce(json_extract(t.trace, '$.model'), ''), coalesce(json_extract(t.trace, '$.notes'), '[]'), \
+         a.content FROM traces t JOIN messages a ON a.id = t.assistant_message_id \
+         WHERE json_extract(t.trace, '$.started_at') >= ?",
+    )
+    .bind(since)
+    .fetch_all(&engine.pool)
+    .await?;
+    let mut by: Vec<BulgarianRow> = Vec::new();
+    let mut words_left: Vec<String> = Vec::new();
+    for (model, notes, content) in rows {
+        let cyrillic = content
+            .chars()
+            .filter(|c| ('\u{0400}'..='\u{04FF}').contains(c))
+            .count();
+        let latin = content.chars().filter(char::is_ascii_alphabetic).count();
+        if model.is_empty()
+            || model == crate::chorus::CHORUS
+            || cyrillic < 40
+            || cyrillic < 2 * latin
+        {
+            continue;
+        }
+        let at = by.iter().position(|r| r.model == model).unwrap_or_else(|| {
+            by.push(BulgarianRow {
+                model: model.clone(),
+                ..BulgarianRow::default()
+            });
+            by.len() - 1
+        });
+        let row = &mut by[at];
+        row.replies += 1;
+        let notes: Vec<String> = serde_json::from_str(&notes).unwrap_or_default();
+        if let Some(note) = notes.iter().find(|n| n.starts_with("proofread by ")) {
+            let cost = note
+                .split_once("($")
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .and_then(|(usd, _)| usd.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let fixed = note
+                .split_once("): ")
+                .and_then(|(_, rest)| rest.split_once(" fixed"))
+                .and_then(|(n, _)| n.parse::<usize>().ok())
+                .unwrap_or(0);
+            row.proofread += 1;
+            row.with_fixes += usize::from(fixed > 0);
+            row.fixes += fixed;
+            row.words += content.split_whitespace().count();
+            row.cost += cost;
+        }
+        let left = crate::reply_text::foreign_words(&content, crate::lang::Lang::Bg);
+        row.mixed += usize::from(!left.is_empty());
+        for word in left {
+            if !words_left.contains(&word) && words_left.len() < 20 {
+                words_left.push(word);
+            }
+        }
+    }
+    by.sort_by_key(|r| std::cmp::Reverse(r.replies));
+    Ok(json!({ "models": by, "words_left": words_left }))
+}
+
+async fn bulgarian(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, ApiError> {
+    let now = time::OffsetDateTime::now_utc();
+    let ago = |days: i64| {
+        let then = now - time::Duration::days(days);
+        format!("{}T00:00:00Z", then.date())
+    };
+    Ok(Json(json!({
+        "week": bulgarian_since(&engine, &ago(7)).await?,
+        "month": bulgarian_since(&engine, &ago(30)).await?,
     })))
 }
