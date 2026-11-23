@@ -68,7 +68,23 @@ def main():
     # Past two lines at the largest size, the font comes down before the title goes to three.
     size, _ = docgen.fit_title(TWO_LINES * 2, (44, 40, 36, 32), 11.733)
     assert size < 44, size
+    check_heading_font()
     print("ok")
+
+
+def check_heading_font():
+    """A theme font outranks a named one, so every style must name Arial and no theme."""
+    from docx import Document
+
+    with tempfile.TemporaryDirectory() as work:
+        out = Path(work) / "doc.docx"
+        spec = {"kind": "docx", "title": "Резитба", "blocks": [{"type": "heading", "text": "Кога"}]}
+        subprocess.run([sys.executable, str(ROOT / "docgen.py"), str(out)], input=json.dumps(spec), text=True, check=True)
+        styles = Document(str(out)).styles
+        for name in ("Title", "Heading 1", "Normal"):
+            fonts = styles[name].element.rPr.rFonts
+            assert fonts.get(f"{{{fonts.nsmap['w']}}}ascii") == "Arial", name
+            assert not any(key.endswith("Theme") or key.endswith("theme") for key in fonts.attrib), (name, fonts.attrib)
 
 
 if __name__ == "__main__":

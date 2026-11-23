@@ -216,6 +216,7 @@ export const api = {
   admin: {
     usage: () => call<PlanUsage>("/admin/usage"),
     help: () => call<HelpResults>("/admin/help"),
+    bulgarian: () => call<{ week: BulgarianWindow; month: BulgarianWindow }>("/admin/bulgarian"),
     family: () => call<{ note: string }>("/admin/family"),
     setFamily: (note: string) =>
       call<{ note: string }>("/admin/family", { method: "PUT", body: JSON.stringify({ note }) }),
@@ -313,6 +314,9 @@ export async function* sendMessage(
   yield* events(res.body);
 }
 
+
+export type BulgarianRow = { model: string; replies: number; proofread: number; with_fixes: number; fixes: number; words: number; cost: number; mixed: number };
+export type BulgarianWindow = { models: BulgarianRow[]; words_left: string[] };
 
 export type ChorusModel = { id: string; name: string; search?: boolean };
 export type ChorusEvent = { model: string; kind: "text" | "thinking" | "searching" | "cost" | "done" | "error" | "ping"; text: string };

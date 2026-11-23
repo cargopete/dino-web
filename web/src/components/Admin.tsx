@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, type BulgarianWindow } from "@/lib/api";
 import type { AdminChat, AdminChatSummary, AdminMessage, AdminUser, Cost, ModelUsage, PasswordRequest, PlanUsage, Trace, TraceTool, UserUsage } from "@/lib/types";
 import { AdminHelp } from "./AdminHelp";
 import { IconChevron } from "./Icons";
@@ -136,6 +136,7 @@ export function Admin() {
         )}
         {!user && <Usage usage={usage} />}
         {!user && <FamilyNote />}
+        {!user && <Bulgarian />}
         {!user && <AdminHelp />}
         <nav className="mb-6 flex flex-wrap items-center gap-2 text-sm" aria-label="Breadcrumb">
           <button type="button" className={user ? crumb : "text-ink"} onClick={() => {
@@ -199,6 +200,59 @@ const num = (n: number) => n.toLocaleString();
 const FAMILY_LIMIT = 2000;
 
 /** Who is who in the family, which dancho is given in every person's chats. */
+// What the proofreader found in Bulgarian replies (#356); Light is not proofread.
+function Bulgarian() {
+  const [data, setData] = useState<{ week: BulgarianWindow; month: BulgarianWindow } | string | null>(null);
+  useEffect(() => {
+    api.admin.bulgarian().then(setData, (e: Error) => setData(e.message));
+  }, []);
+  if (!data) return null;
+  if (typeof data === "string") return <p className="mb-8 text-sm text-muted">Bulgarian quality unavailable: {data}</p>;
+  const table = (title: string, w: BulgarianWindow) => (
+    <div className="min-w-0">
+      <p className="kicker mb-2">{title}</p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-left text-muted">
+            <tr>
+              <th className="pr-3 font-normal">Model</th>
+              <th className="pr-3 font-normal">Replies</th>
+              <th className="pr-3 font-normal">Proofread</th>
+              <th className="pr-3 font-normal">With a fix</th>
+              <th className="pr-3 font-normal">Fixes / 1000 words</th>
+              <th className="pr-3 font-normal">Wrong script</th>
+              <th className="font-normal">Cost</th>
+            </tr>
+          </thead>
+          <tbody className="font-mono">
+            {w.models.map((r) => (
+              <tr key={r.model} className="border-t border-line">
+                <td className="pr-3">{r.model}</td>
+                <td className="pr-3">{r.replies}</td>
+                <td className="pr-3">{r.proofread}</td>
+                <td className="pr-3">{r.proofread ? `${Math.round((100 * r.with_fixes) / r.proofread)}%` : "–"}</td>
+                <td className="pr-3">{r.words ? ((1000 * r.fixes) / r.words).toFixed(1) : "–"}</td>
+                <td className={`pr-3 ${r.mixed ? "text-rust" : ""}`}>{r.mixed}</td>
+                <td>{r.cost ? `$${r.cost.toFixed(2)}` : "–"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {w.words_left.length > 0 && <p className="mt-2 text-sm text-rust">Still in the wrong script: {w.words_left.join(", ")}</p>}
+    </div>
+  );
+  return (
+    <section className="mb-10" aria-label="Bulgarian quality">
+      <p className="label mb-3 text-muted">Bulgarian replies, as the proofreader found them</p>
+      <div className="grid gap-6 lg:grid-cols-2">
+        {table("Last 7 days", data.week)}
+        {table("Last 30 days", data.month)}
+      </div>
+    </section>
+  );
+}
+
 function FamilyNote() {
   const [saved, setSaved] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
