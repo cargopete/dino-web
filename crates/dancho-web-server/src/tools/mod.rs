@@ -3,6 +3,7 @@ pub mod fares;
 pub mod fetch;
 pub mod news;
 mod readable;
+mod render;
 pub mod search;
 pub mod transit;
 pub mod weather;
