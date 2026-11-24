@@ -103,7 +103,7 @@ export function Admin() {
         <p className="kicker">admin</p>
         <p className="text-muted">{gate.kind === "denied" ? "Not available." : `The server cannot be reached: ${gate.detail}`}</p>
         <Link href="/" className="w-fit text-sm text-accent underline-offset-4 hover:underline">
-          Back to dancho
+          Back to dino
         </Link>
       </div>
     );
@@ -114,7 +114,7 @@ export function Admin() {
     <div className="min-h-dvh">
       <header className="flex h-14 items-center gap-4 border-b border-line px-4 sm:px-6">
         <Link href="/" className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
-          dancho<span className="text-rust">.</span>
+          dino<span className="text-accent">.</span>
         </Link>
         <span className="kicker">admin</span>
         <a href={api.admin.exportUrl} className="label ml-auto text-muted hover:text-ink">
@@ -286,7 +286,7 @@ function FamilyNote() {
     <section className="mb-10 flex flex-col gap-2" aria-label="Family note">
       <p className="label text-muted">Family note</p>
       <p className="text-sm text-muted">
-        Who is who, given to dancho in everyone&apos;s chats (not ghost chats). Everyone&apos;s dancho reads it, so keep it to
+        Who is who, given to dino in everyone&apos;s chats (not ghost chats). Everyone&apos;s dino reads it, so keep it to
         what they would all be happy for it to know.
       </p>
       <textarea
@@ -294,7 +294,7 @@ function FamilyNote() {
         readOnly={saved === null}
         maxLength={FAMILY_LIMIT}
         rows={5}
-        placeholder="Petko set dancho up. Vania is his mother..."
+        placeholder="Petko set dino up. Vania is his mother..."
         onChange={(e) => {
           setDraft(e.target.value);
           setStatus(null);
@@ -445,7 +445,7 @@ function UserTable({ title, rows }: { title: string; rows: UserUsage[] }) {
   );
 }
 
-const th = "label border-b border-line py-2 pr-4 text-left font-medium text-rust";
+const th = "label border-b border-line py-2 pr-4 text-left font-medium text-accent";
 const td = "border-b border-line py-2.5 pr-4 align-top";
 
 function Users({ users, onOpen }: { users: AdminUser[]; onOpen: (u: AdminUser) => void }) {
@@ -765,7 +765,7 @@ function MessageView({ m, username }: { m: AdminMessage; username: string }) {
   return (
     <article className="min-w-0">
       <p className="mb-2 flex flex-wrap items-baseline gap-x-3">
-        <span className="kicker">{user ? username : "dancho"}</span>
+        <span className="kicker">{user ? username : "dino"}</span>
         <span className="label text-faint">{when(m.created_at)}</span>
         {m.model && <span className="label text-faint">{m.model}</span>}
         {m.feedback && (

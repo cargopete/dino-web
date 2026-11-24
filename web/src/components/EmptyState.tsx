@@ -29,7 +29,7 @@ export function EmptyState({
   const { t } = useI18n();
   const day = useSyncExternalStore(never, () => Math.floor(Date.now() / 86_400_000), () => 0);
   const copy = {
-    kept: { kicker: "dancho", title: t.heroTitle, body: t.heroBody },
+    kept: { kicker: "dino", title: t.heroTitle, body: t.heroBody },
     ghost: { kicker: t.ghostChat, title: t.ghostTitle, body: t.ghostBody },
     sensitive: { kicker: t.sensitiveChat, title: t.sensitiveTitle, body: t.sensitiveBody },
   }[mode];

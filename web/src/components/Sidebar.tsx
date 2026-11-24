@@ -112,7 +112,7 @@ export function Sidebar({
             onClick={onNew}
             className="font-mono text-sm font-medium tracking-[0.04em] text-ink transition-colors hover:text-accent"
           >
-            dancho<span className="text-rust">.</span>
+            dino<span className="text-accent">.</span>
           </Link>
           <div className="flex items-center gap-1">
             {/* An installed app has no reload of its own, and keeps an old release until asked. */}
@@ -126,7 +126,7 @@ export function Sidebar({
               }`}
             >
               <IconRefresh />
-              {release.stale && <span className="absolute top-1 right-1 size-2 rounded-full bg-rust" aria-hidden="true" />}
+              {release.stale && <span className="absolute top-1 right-1 size-2 rounded-full bg-accent" aria-hidden="true" />}
             </button>
             <button
               type="button"

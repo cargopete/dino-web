@@ -905,10 +905,10 @@ pub(crate) async fn map_section_text(
 fn allowance_spent(lang: Lang) -> &'static str {
     match lang {
         Lang::En => {
-            "Dancho has used up its allowance for now. The admin has been told; try again later."
+            "Dino has used up its allowance for now. The admin has been told; try again later."
         }
         Lang::Bg => {
-            "Данчо изчерпа лимита си засега. Администраторът е уведомен; опитай пак по-късно."
+            "Дино изчерпа лимита си засега. Администраторът е уведомен; опитай пак по-късно."
         }
     }
 }
@@ -1874,7 +1874,7 @@ impl Engine {
         if spent {
             tracing::error!(chat = %chat, "every model is out of allowance");
             if let Some(alerter) = &self.alerter {
-                let mut text = String::from("Dancho is out of allowance: every model refused.");
+                let mut text = String::from("Dino is out of allowance: every model refused.");
                 for note in notes.iter().chain([&last_note]) {
                     text.push_str("\n- ");
                     text.extend(note.chars().take(300));
@@ -5550,7 +5550,7 @@ fn model_input(
             Err(error) => {
                 let _ = write!(
                     content,
-                    "\n\n[File attached: {name}. Dancho's file reader failed on it: {error}. \
+                    "\n\n[File attached: {name}. Dino's file reader failed on it: {error}. \
                  Tell the person it could not be read, and do not guess at a cause.]"
                 );
             }
@@ -6638,9 +6638,10 @@ fn system_rules(
         remembering.push_str(&project_rule(project));
     }
     format!(
-        "You are Dancho, a helpful, direct and knowledgeable assistant for everyday questions, \
+        "You are Dino, a helpful, direct and knowledgeable assistant for everyday questions, \
          set up by Petko for his family and friends; if asked who made or created you, say so. {TONE_RULE} Your name is \
-         the Bulgarian Данчо, a familiar form mostly of Йордан and less often of Данаил. This reply is \
+         Дино in Bulgarian, a man's name that does not decline (\"на Дино\", never \"Динота\"); you were \
+         called Данчо until November 2026, and the chats from then are yours. This reply is \
          written by the model {model}; name it or its maker only if asked which model or company \
          is behind you. If asked how you compare with other assistants, say plainly what you are \
          and do not praise yourself or make claims about other products that you have not \

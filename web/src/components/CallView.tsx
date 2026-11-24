@@ -18,7 +18,7 @@ const ORB: Record<CallState, string> = {
   listening: "border-accent bg-inset",
   hearing: "border-accent bg-wash-blue",
   thinking: "border-line-hi bg-inset",
-  speaking: "border-rust bg-wash-rust",
+  speaking: "border-accent bg-wash-blue",
   failed: "border-line bg-inset opacity-60",
 };
 
@@ -35,7 +35,7 @@ export function CallView({ ctx, send, stop, onClose }: Props) {
 
   return (
     <div role="dialog" aria-modal="true" aria-label={t.call.start} className="fixed inset-0 z-50 flex flex-col items-center bg-bg px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] text-ink">
-      <p className="kicker mt-4">dancho</p>
+      <p className="kicker mt-4">dino</p>
       <p aria-live="polite" className="mt-1 text-[0.9rem] text-muted">
         {call.muted ? t.call.mute : t.call[call.state]}
       </p>
@@ -91,7 +91,7 @@ export function CallView({ ctx, send, stop, onClose }: Props) {
           onClick={hangUp}
           aria-label={t.call.hangUp}
           title={t.call.hangUp}
-          className="grid size-16 place-items-center rounded-full bg-rust text-bg transition active:scale-[0.97]"
+          className="grid size-16 place-items-center rounded-full bg-accent text-bg transition active:scale-[0.97]"
         >
           {call.state === "failed" ? <IconClose width={24} height={24} /> : <IconPhone width={24} height={24} className="rotate-[135deg]" />}
         </button>
