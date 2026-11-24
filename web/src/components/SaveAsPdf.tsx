@@ -68,8 +68,8 @@ export function pageOf(body: string, sources: Source[], lang: string, sourcesLab
     month: "long",
     year: "numeric",
   });
-  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>dino</title><style>${STYLE}</style></head>
-<body><header><b>dino.</b><span>${escape(date)}</span></header><main>${body}${listed}</main></body></html>`;
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>Dino Web</title><style>${STYLE}</style></head>
+<body><header><b>dino web.</b><span>${escape(date)}</span></header><main>${body}${listed}</main></body></html>`;
 }
 
 export function print(html: string) {

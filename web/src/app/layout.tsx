@@ -12,9 +12,9 @@ const cyrillic = Onest({ variable: "--font-onest", subsets: ["latin", "cyrillic"
 const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["latin", "cyrillic"] });
 
 export const metadata: Metadata = {
-  title: "dino",
+  title: "Dino Web",
   description: "A chat assistant that can search Google and read the pages it finds.",
-  appleWebApp: { capable: true, title: "dino", statusBarStyle: "default" },
+  appleWebApp: { capable: true, title: "Dino Web", statusBarStyle: "default" },
   icons: { apple: "/apple-touch-icon.png" },
 };
 

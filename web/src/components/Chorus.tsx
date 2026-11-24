@@ -217,7 +217,7 @@ export function Chorus() {
           <button
             type="submit"
             disabled={running || !question.trim()}
-            className="label rounded-[6px] bg-accent px-5 py-3 text-bg disabled:bg-inset disabled:text-muted"
+            className="label rounded-[6px] bg-person px-5 py-3 text-bg disabled:bg-inset disabled:text-muted"
           >
             {t.chorusAsk}
           </button>
@@ -244,7 +244,7 @@ export function Chorus() {
       {asked && !running && answers.length > 0 && (
         <div className="mb-6 flex flex-wrap gap-3">
           {summary?.phase === "failed" && answers.length >= 2 && (
-            <button type="button" onClick={() => void summarise()} className="label rounded-[6px] bg-accent px-4 py-2 text-bg">
+            <button type="button" onClick={() => void summarise()} className="label rounded-[6px] bg-person px-4 py-2 text-bg">
               {t.chorusRetry}
             </button>
           )}

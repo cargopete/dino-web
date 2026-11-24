@@ -433,7 +433,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
               aria-label={t.send}
               title={t.send}
               disabled={!sendable}
-              className="grid size-9 shrink-0 place-items-center rounded-[8px] bg-accent text-bg transition active:scale-[0.98] disabled:bg-inset disabled:text-faint"
+              className="grid size-9 shrink-0 place-items-center rounded-[8px] bg-person text-bg transition active:scale-[0.98] disabled:bg-inset disabled:text-faint"
             >
               <IconArrowUp />
             </button>

@@ -2,8 +2,8 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "dino",
-    short_name: "dino",
+    name: "Dino Web",
+    short_name: "Dino Web",
     description: "Dino: a chat assistant that searches the web and reads the pages it finds.",
     id: "/",
     start_url: "/",

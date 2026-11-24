@@ -103,7 +103,7 @@ export function Admin() {
         <p className="kicker">admin</p>
         <p className="text-muted">{gate.kind === "denied" ? "Not available." : `The server cannot be reached: ${gate.detail}`}</p>
         <Link href="/" className="w-fit text-sm text-accent underline-offset-4 hover:underline">
-          Back to dino
+          Back to Dino Web
         </Link>
       </div>
     );
@@ -114,7 +114,7 @@ export function Admin() {
     <div className="min-h-dvh">
       <header className="flex h-14 items-center gap-4 border-b border-line px-4 sm:px-6">
         <Link href="/" className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
-          dino<span className="text-accent">.</span>
+          dino web<span className="text-person">.</span>
         </Link>
         <span className="kicker">admin</span>
         <a href={api.admin.exportUrl} className="label ml-auto text-muted hover:text-ink">
@@ -765,7 +765,7 @@ function MessageView({ m, username }: { m: AdminMessage; username: string }) {
   return (
     <article className="min-w-0">
       <p className="mb-2 flex flex-wrap items-baseline gap-x-3">
-        <span className="kicker">{user ? username : "dino"}</span>
+        <span className="kicker">{user ? username : "dino web"}</span>
         <span className="label text-faint">{when(m.created_at)}</span>
         {m.model && <span className="label text-faint">{m.model}</span>}
         {m.feedback && (

@@ -1,26 +1,32 @@
 @import "tailwindcss";
 
-/* Dino's palette: violet-black, lilac ink, one ember accent, and a red kept for bad news
-   (--rust, so the class names did not have to move). Dark is canonical; light follows the OS.
-   scripts/contrast.py checks every pair against WCAG AA. */
+/* Bedrock, the dino CLI's palette: what Dino shows is lavender, what a person wrote is ember,
+   sandstone for chrome that carries meaning, stone grey for the rest, and a red kept for bad news
+   (--rust, so the class names did not move; --pale-blue-bg is the lavender wash for the same reason).
+   Dark is canonical; light follows the OS. scripts/contrast.py checks every pair against WCAG AA. */
 :root {
   --bg: #14121a;
   --bg-elev: #1b1823;
   --bg-code: #17151e;
   --bg-inset: #231f2c;
-  --border: rgba(232, 228, 240, 0.09);
-  --border-hi: rgba(232, 228, 240, 0.17);
-  --text: #e8e4f0;
-  --text-muted: #8b86a0;
-  --text-faint: #8a849e;
-  --accent: #ff8a4c;
-  --accent-ink: #ffc4a3;
+  --border: rgba(236, 233, 227, 0.09);
+  --border-hi: rgba(236, 233, 227, 0.17);
+  --text: #ece9e3;
+  --text-muted: #c4a882;
+  --text-faint: #9a958d;
+  --accent: #b79be0;
+  --accent-ink: #d9c9f2;
+  --person: #e8944a;
+  --person-ink: #f4c08f;
   --rust: #eb5757;
-  --ok: #6fcf97;
-  --warn: #f2c94c;
-  --pale-blue-bg: rgba(255, 138, 76, 0.13);
+  --ok: #8fbf8a;
+  --warn: #d8b45a;
+  --hide: #9b6fd0;
+  --spot: #1d1724;
+  --pale-blue-bg: rgba(183, 155, 224, 0.13);
+  --pale-person-bg: rgba(232, 148, 74, 0.13);
   --pale-rust-bg: rgba(235, 87, 87, 0.13);
-  --pale-green-bg: rgba(111, 207, 151, 0.12);
+  --pale-green-bg: rgba(143, 191, 138, 0.12);
   --pink: #f9a8d4;
   --pink-line: rgba(244, 114, 182, 0.55);
   --pale-pink-bg: rgba(244, 114, 182, 0.14);
@@ -36,19 +42,22 @@
     --bg-code: #f6f4f2;
     --bg-inset: #f1eef3;
     --border: #e4e0e8;
-    --border-hi: rgba(29, 26, 36, 0.15);
-    --text: #1d1a24;
-    --text-muted: #6a657a;
-    --text-faint: #6e697f;
-    /* Dino's #ff8a4c is 2.4:1 on this ground, too faint for text. */
-    --accent: #b0440c;
-    --accent-ink: #8f3608;
+    --border-hi: rgba(42, 40, 36, 0.15);
+    /* The CLI's darker inks of the same hues: its dark ones wash out on white. */
+    --text: #2a2824;
+    --text-muted: #6e5534;
+    --text-faint: #6a655e;
+    --accent: #6a3fa8;
+    --accent-ink: #55308a;
+    --person: #a3521a;
+    --person-ink: #85410f;
     --rust: #c0362c;
-    --ok: #2e7550;
-    --warn: #855f00;
-    --pale-blue-bg: #fcece2;
+    --ok: #3c7343;
+    --warn: #7d5c0c;
+    --pale-blue-bg: #f1ebf9;
+    --pale-person-bg: #fbece0;
     --pale-rust-bg: #fbe8e6;
-    --pale-green-bg: #e7f3ec;
+    --pale-green-bg: #e9f2e8;
     --pink: #be185d;
     --pink-line: #f472b6;
     --pale-pink-bg: #fce7f3;
@@ -69,6 +78,11 @@
   --color-faint: var(--text-faint);
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
+  --color-person: var(--person);
+  --color-person-ink: var(--person-ink);
+  --color-wash-person: var(--pale-person-bg);
+  --color-hide: var(--hide);
+  --color-spot: var(--spot);
   --color-rust: var(--rust);
   --color-ok: var(--ok);
   --color-warn: var(--warn);
@@ -109,7 +123,7 @@ body {
 }
 
 ::selection {
-  background: var(--pale-blue-bg);
+  background: var(--pale-person-bg);
   color: var(--text);
 }
 

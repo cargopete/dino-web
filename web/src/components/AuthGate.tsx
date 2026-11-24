@@ -5,6 +5,7 @@ import { ApiError, api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { Me } from "@/lib/types";
 import { ChatApp } from "./ChatApp";
+import { DinoArt } from "./DinoArt";
 import { LangToggle } from "./LangToggle";
 
 type State = { kind: "loading" } | { kind: "out" } | { kind: "in"; me: Me } | { kind: "down" };
@@ -68,7 +69,7 @@ function Screen({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-dvh flex-col">
       <header className="flex h-14 items-center justify-between border-b border-line px-4 sm:px-6">
         <span className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
-          dino<span className="text-accent">.</span>
+          dino web<span className="text-person">.</span>
         </span>
         <LangToggle />
       </header>
@@ -97,7 +98,7 @@ function Consent({ me, onChange, onDeleteAccount }: { me: Me; onChange: (me: Me)
     }
   };
 
-  const primary = "rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60";
+  const primary = "rounded-[8px] bg-person px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60";
   const secondary =
     "rounded-[8px] border border-line-hi px-4 py-2.5 font-medium text-ink transition hover:border-accent hover:text-accent active:scale-[0.98] disabled:opacity-60";
 
@@ -202,7 +203,7 @@ function NewPassword({ username, onChange }: { username: string | null; onChange
         <button
           type="submit"
           disabled={busy}
-          className="mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60"
+          className="mt-2 rounded-[8px] bg-person px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60"
         >
           {t.savePassword}
         </button>
@@ -221,7 +222,7 @@ type Mode = "signIn" | "create" | "forgot";
 const field =
   "w-full rounded-[8px] border border-line-hi bg-elev px-3.5 py-2.5 text-ink outline-none placeholder:text-faint focus:border-accent";
 const primary =
-  "mt-2 rounded-[8px] bg-accent px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60";
+  "mt-2 rounded-[8px] bg-person px-4 py-2.5 font-medium text-bg transition active:scale-[0.98] disabled:opacity-60";
 const quiet = "w-fit text-sm text-muted underline-offset-4 hover:text-ink hover:underline";
 const secondary =
   "rounded-[8px] border border-line-hi px-4 py-2.5 font-medium text-ink transition hover:border-accent hover:text-accent active:scale-[0.98]";
@@ -266,6 +267,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
 
   return (
     <Screen>
+      <DinoArt className="mb-6" />
       <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.heroTitle}</h1>
       <p className="mt-4 text-muted">{t.signInBody}</p>
       {/* What can be asked once signed in, so a first visit shows more than a form. */}
@@ -444,7 +446,7 @@ function Loader() {
       <div className="flex flex-col items-center gap-5">
         <span className="spinner" aria-hidden="true" />
         <span className="font-mono text-base font-medium tracking-[0.04em] text-ink">
-          dino<span className="text-accent">.</span>
+          dino web<span className="text-person">.</span>
         </span>
       </div>
     </div>
