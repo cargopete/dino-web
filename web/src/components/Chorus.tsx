@@ -100,7 +100,10 @@ export function Chorus() {
         else if (e.kind === "cost") update(e.model, () => ({ cost: Number(e.text) }));
         else if (e.kind === "done") update(e.model, () => ({ phase: "done", ended: at }));
         // The raw error is in the server's log with the run id; the page says it plainly.
-        else if (e.kind === "error") update(e.model, () => ({ phase: "failed", ended: at, error: summary ? t.chorusSummaryFailed : t.chorusModelFailed }));
+        else if (e.kind === "error") {
+          const limit = !summary && /usage limit|rate limit|quota/i.test(e.text);
+          update(e.model, () => ({ phase: "failed", ended: at, error: summary ? t.chorusSummaryFailed : limit ? t.chorusModelLimit : t.chorusModelFailed }));
+        }
         else if (e.kind === "reset") update(e.model, () => ({ phase: "reading", text: "", error: null }));
       }
     } catch (e) {

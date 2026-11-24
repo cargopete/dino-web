@@ -65,6 +65,10 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   };
   const c = useChats(onUsage, me.usage.limit, setMemory, (chat, w) => void written(chat, w));
   const allModels = useModels();
+  const { fresh } = allModels;
+  useEffect(() => {
+    if (!c.activeId) fresh();
+  }, [c.activeId, fresh]);
   const names = Object.fromEntries(allModels.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
   const [socraticNext, setSocraticNext] = useState(false);
   const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = [], research = false, bgmamma = false) => {
