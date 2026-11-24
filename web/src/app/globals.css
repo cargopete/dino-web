@@ -1,32 +1,33 @@
 @import "tailwindcss";
 
-/* Bedrock, the dino CLI's palette: what Dino shows is lavender, what a person wrote is ember,
+/* Bedrock, the dino CLI's palette, softened for a warm ground: what Dino shows is dusty lavender,
+   what a person wrote is apricot,
    sandstone for chrome that carries meaning, stone grey for the rest, and a red kept for bad news
    (--rust, so the class names did not move; --pale-blue-bg is the lavender wash for the same reason).
    Dark is canonical; light follows the OS. scripts/contrast.py checks every pair against WCAG AA. */
 :root {
-  --bg: #14110d;
-  --bg-elev: #1c1813;
-  --bg-code: #18140f;
-  --bg-inset: #241f18;
-  --border: rgba(236, 233, 227, 0.09);
-  --border-hi: rgba(236, 233, 227, 0.17);
-  --text: #ece9e3;
-  --text-muted: #c4a882;
-  --text-faint: #9a958d;
-  --accent: #b79be0;
-  --accent-ink: #d9c9f2;
-  --person: #e8944a;
-  --person-ink: #f4c08f;
-  --rust: #eb5757;
-  --ok: #8fbf8a;
-  --warn: #d8b45a;
-  --hide: #9b6fd0;
-  --spot: #1d1724;
-  --pale-blue-bg: rgba(183, 155, 224, 0.13);
-  --pale-person-bg: rgba(232, 148, 74, 0.13);
-  --pale-rust-bg: rgba(235, 87, 87, 0.13);
-  --pale-green-bg: rgba(143, 191, 138, 0.12);
+  --bg: #15120f;
+  --bg-elev: #1d1915;
+  --bg-code: #191612;
+  --bg-inset: #26211b;
+  --border: rgba(236, 228, 214, 0.09);
+  --border-hi: rgba(236, 228, 214, 0.17);
+  --text: #ece4d6;
+  --text-muted: #b3a58f;
+  --text-faint: #9a8f7e;
+  --accent: #a99cc8;
+  --accent-ink: #d3cae6;
+  --person: #dd9a6b;
+  --person-ink: #f0c7a6;
+  --rust: #e07060;
+  --ok: #93b88c;
+  --warn: #d4b46a;
+  --hide: #9a8cc0;
+  --spot: #1a1620;
+  --pale-blue-bg: rgba(169, 156, 200, 0.13);
+  --pale-person-bg: rgba(221, 154, 107, 0.12);
+  --pale-rust-bg: rgba(224, 112, 96, 0.13);
+  --pale-green-bg: rgba(147, 184, 140, 0.12);
   --pink: #f9a8d4;
   --pink-line: rgba(244, 114, 182, 0.55);
   --pale-pink-bg: rgba(244, 114, 182, 0.14);
@@ -37,27 +38,27 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #fbfaf8;
+    --bg: #fbf9f6;
     --bg-elev: #ffffff;
-    --bg-code: #f6f3ee;
-    --bg-inset: #f2efea;
-    --border: #e5dfd5;
-    --border-hi: rgba(42, 40, 36, 0.15);
-    /* The CLI's darker inks of the same hues: its dark ones wash out on white. */
-    --text: #2a2824;
-    --text-muted: #6e5534;
-    --text-faint: #6a655e;
-    --accent: #6a3fa8;
-    --accent-ink: #55308a;
-    --person: #a3521a;
-    --person-ink: #85410f;
-    --rust: #c0362c;
-    --ok: #3c7343;
-    --warn: #7d5c0c;
-    --pale-blue-bg: #f1ebf9;
-    --pale-person-bg: #fbece0;
-    --pale-rust-bg: #fbe8e6;
-    --pale-green-bg: #e9f2e8;
+    --bg-code: #f6f2ec;
+    --bg-inset: #f1ece4;
+    --border: #e6dfd3;
+    --border-hi: rgba(43, 39, 34, 0.15);
+    /* Darker inks of the same hues: the dark ones wash out on white. */
+    --text: #2b2722;
+    --text-muted: #6b5c45;
+    --text-faint: #6a6258;
+    --accent: #5f4f8e;
+    --accent-ink: #4b3d75;
+    --person: #9a5528;
+    --person-ink: #7d4119;
+    --rust: #b8432f;
+    --ok: #3f6f45;
+    --warn: #7a5c14;
+    --pale-blue-bg: #efecf6;
+    --pale-person-bg: #f8ece2;
+    --pale-rust-bg: #f9e7e3;
+    --pale-green-bg: #e9f1e7;
     --pink: #be185d;
     --pink-line: #f472b6;
     --pale-pink-bg: #fce7f3;

@@ -22,7 +22,7 @@ export const viewport: Viewport = {
   // Lets the composer reach the bottom edge; it pads itself by the safe-area inset.
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#14110d" },
+    { media: "(prefers-color-scheme: dark)", color: "#15120f" },
     { media: "(prefers-color-scheme: light)", color: "#fbfaf8" },
   ],
 };

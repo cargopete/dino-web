@@ -26,23 +26,23 @@ def blend(fg, a, bg):
 
 MODES = {
     "dark": dict(
-        bg="#14110d", elev="#1c1813", code="#18140f", inset="#241f18",
-        text="#ece9e3", muted="#c4a882", faint="#9a958d",
-        accent="#b79be0", accent_ink="#d9c9f2", person="#e8944a", person_ink="#f4c08f",
-        rust="#eb5757", ok="#8fbf8a", warn="#d8b45a", pink="#f9a8d4",
+        bg="#15120f", elev="#1d1915", code="#191612", inset="#26211b",
+        text="#ece4d6", muted="#b3a58f", faint="#9a8f7e",
+        accent="#a99cc8", accent_ink="#d3cae6", person="#dd9a6b", person_ink="#f0c7a6",
+        rust="#e07060", ok="#93b88c", warn="#d4b46a", pink="#f9a8d4",
         washes={
-            "wash_lavender": ("#b79be0", 0.13), "wash_person": ("#e8944a", 0.13), "wash_rust": ("#eb5757", 0.13),
-            "wash_green": ("#8fbf8a", 0.12), "wash_pink": ("#f472b6", 0.14),
+            "wash_lavender": ("#a99cc8", 0.13), "wash_person": ("#dd9a6b", 0.12), "wash_rust": ("#e07060", 0.13),
+            "wash_green": ("#93b88c", 0.12), "wash_pink": ("#f472b6", 0.14),
         },
     ),
     "light": dict(
-        bg="#fbfaf8", elev="#ffffff", code="#f6f3ee", inset="#f2efea",
-        text="#2a2824", muted="#6e5534", faint="#6a655e",
-        accent="#6a3fa8", accent_ink="#55308a", person="#a3521a", person_ink="#85410f",
-        rust="#c0362c", ok="#3c7343", warn="#7d5c0c", pink="#be185d",
+        bg="#fbf9f6", elev="#ffffff", code="#f6f2ec", inset="#f1ece4",
+        text="#2b2722", muted="#6b5c45", faint="#6a6258",
+        accent="#5f4f8e", accent_ink="#4b3d75", person="#9a5528", person_ink="#7d4119",
+        rust="#b8432f", ok="#3f6f45", warn="#7a5c14", pink="#be185d",
         washes={
-            "wash_lavender": "#f1ebf9", "wash_person": "#fbece0", "wash_rust": "#fbe8e6",
-            "wash_green": "#e9f2e8", "wash_pink": "#fce7f3",
+            "wash_lavender": "#efecf6", "wash_person": "#f8ece2", "wash_rust": "#f9e7e3",
+            "wash_green": "#e9f1e7", "wash_pink": "#fce7f3",
         },
     ),
 }
