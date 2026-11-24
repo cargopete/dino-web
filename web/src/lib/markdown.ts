@@ -16,13 +16,41 @@ export const CONTENTS_WORDS = 1500;
 
 export function plugins(contents: { label: string; prefix: string }): Pick<Options, "remarkPlugins" | "rehypePlugins"> {
   return {
-    remarkPlugins: [remarkGfm, [remarkMath, { singleDollarTextMath: false }]],
+    remarkPlugins: [remarkGfm, [remarkMath, { singleDollarTextMath: false }], remarkLooseStrong],
     rehypePlugins: [
       [rehypeKatex, { throwOnError: false, strict: "ignore" }],
       [rehypeHighlight, { detect: false, plainText: ["mermaid", "quiz", "flashcards", "research-plan"] }],
       [rehypeContents, contents],
     ],
   };
+}
+
+type Mdast = { type: string; value?: string; children?: Mdast[] };
+const LOOSE_STRONG = /\*\*\s*([^*\n]*?[^\s*])\s*\*\*/g;
+
+// CommonMark leaves `** x**` and `**x.**y` as stars, and Kimi writes both; whatever
+// pairs are still in the text after parsing become bold.
+export function remarkLooseStrong() {
+  const walk = (node: Mdast) => {
+    if (!node.children) return;
+    node.children = node.children.flatMap((child): Mdast[] => {
+      if (child.type !== "text" || !child.value?.includes("**")) {
+        walk(child);
+        return [child];
+      }
+      const out: Mdast[] = [];
+      let last = 0;
+      for (const m of child.value.matchAll(LOOSE_STRONG)) {
+        if (m.index > last) out.push({ type: "text", value: child.value.slice(last, m.index) });
+        out.push({ type: "strong", children: [{ type: "text", value: m[1] }] });
+        last = m.index + m[0].length;
+      }
+      if (last === 0) return [child];
+      if (last < child.value.length) out.push({ type: "text", value: child.value.slice(last) });
+      return out;
+    });
+  };
+  return (tree: Mdast) => walk(tree);
 }
 
 const BLOCKS = new Set(["p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th", "pre", "blockquote"]);

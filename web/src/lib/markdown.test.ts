@@ -107,3 +107,14 @@ test("a project file is listed by name, under a heading in the report's language
   const own = { title: "notes.md, раздел Цикъл на Калвин", url: "https://api.dancho.online/api/projects/p1/files/f2/text?passage=9", snippet: "" };
   assert.equal(markdownFile("Фотосинтезата [1].", [own]), "Фотосинтезата [1].\n\n## Източници\n\n1. notes.md, раздел Цикъл на Калвин\n");
 });
+
+test("bold a model wrote loosely is still bold", () => {
+  for (const md of ["Към **23 ноември 2026 г.**цената", "Към ** 23 ноември 2026 г** е", "Към **23 ноември 2026 г **е"]) {
+    const html = render(md);
+    assert.match(html, /<strong>23 ноември 2026 г\.?<\/strong>/, md);
+    assert.doesNotMatch(html, /\*\*/, md);
+  }
+  assert.match(render("Към **23 ноември 2026 г.** цената"), /<strong>23 ноември 2026 г\.<\/strong> цената/);
+  assert.match(render("Code `**x**` stays"), /<code>\*\*x\*\*<\/code>/);
+  assert.match(render("2 ** 3 is eight"), /2 \*\* 3 is eight/);
+});
