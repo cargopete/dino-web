@@ -193,6 +193,9 @@ pub struct Message {
     /// What the reply cost at list price, and a research reply's cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<ReplyCost>,
+    /// The model asked, when its backup answered instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<String>,
     /// The reply ran out of time to look things up, so the page offers to ask
     /// again in research. Sent once with the reply, never stored.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -235,6 +238,7 @@ struct MessageRow {
     suggestions: String,
     truncated: i64,
     cost: Option<String>,
+    instead_of: Option<String>,
 }
 
 impl From<MessageRow> for Message {
@@ -255,13 +259,14 @@ impl From<MessageRow> for Message {
             suggestions: serde_json::from_str(&row.suggestions).unwrap_or_default(),
             truncated: row.truncated != 0,
             cost: row.cost.and_then(|c| serde_json::from_str(&c).ok()),
+            instead_of: row.instead_of,
             offer_research: false,
         }
     }
 }
 
 const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at, \
-     f.rating, f.comment, m.model, m.suggestions, m.truncated, m.cost";
+     f.rating, f.comment, m.model, m.suggestions, m.truncated, m.cost, m.instead_of";
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
@@ -462,7 +467,7 @@ pub async fn add_message(
 ) -> Result<Message> {
     let row: MessageRow = sqlx::query_as(
         "INSERT INTO messages (id, chat_id, role, content, sources, model) VALUES (?, ?, ?, ?, ?, ?) \
-         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model, suggestions, truncated, cost",
+         RETURNING id, role, content, sources, created_at, NULL AS rating, NULL AS comment, model, suggestions, truncated, cost, instead_of",
     )
     .bind(new_id())
     .bind(chat)
@@ -580,6 +585,15 @@ pub async fn set_memory(pool: &SqlitePool, user: &str, memory: &str) -> Result<(
     sqlx::query("UPDATE users SET memory = ? WHERE id = ?")
         .bind(memory)
         .bind(user)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_instead_of(pool: &SqlitePool, message: &str, asked: &str) -> Result<()> {
+    sqlx::query("UPDATE messages SET instead_of = ? WHERE id = ?")
+        .bind(asked)
+        .bind(message)
         .execute(pool)
         .await?;
     Ok(())

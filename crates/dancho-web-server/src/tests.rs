@@ -13168,7 +13168,7 @@ impl ModelSession for LateSession {
 }
 
 /// Asks "hi" of Kimi with a Claude backup raced after 30 ms, the answer wait
-/// left long. Gives the reply's trace and how long the reply took.
+/// left long. Gives the reply, with its trace, and how long the reply took.
 async fn raced(lineup: Arc<Lineup>) -> (Value, std::time::Duration) {
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), lineup)
@@ -13196,7 +13196,7 @@ async fn raced(lineup: Arc<Lineup>) -> (Value, std::time::Duration) {
         .filter(|m| m["role"] == "assistant")
         .collect();
     assert_eq!(replies.len(), 1, "{body}");
-    (replies[0]["trace"].clone(), took)
+    (replies[0].clone(), took)
 }
 
 #[tokio::test]
@@ -13206,7 +13206,11 @@ async fn sonnet_is_raced_against_a_silent_kimi_and_kimi_is_dropped() {
         late: Mutex::new(VecDeque::from([None])),
         dropped: Arc::default(),
     });
-    let (trace, took) = raced(lineup.clone()).await;
+    let (reply, took) = raced(lineup.clone()).await;
+    let trace = &reply["trace"];
+    assert_eq!(reply["instead_of"], "kimi-k3.1-pro", "{reply}");
+    let notes = trace["notes"].to_string();
+    assert!(notes.contains("kimi-k3.1-pro silent for"), "{notes}");
     // Kimi never answers and the answer wait is 20 s, so only dropping it ends the reply.
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     assert_eq!(lineup.dropped.load(Ordering::SeqCst), 1);
@@ -13231,7 +13235,9 @@ async fn a_late_kimi_that_begins_first_still_answers() {
         ])),
         dropped: Arc::default(),
     });
-    let (trace, _) = raced(lineup.clone()).await;
+    let (reply, _) = raced(lineup.clone()).await;
+    let trace = &reply["trace"];
+    assert!(reply.get("instead_of").is_none(), "{reply}");
     assert_eq!(trace["model"], "kimi-k3.1-pro");
     assert_eq!(trace["race"]["won"], "kimi-k3.1-pro", "{trace}");
     assert_eq!(trace["race"]["backup"], "claude-sonnet-5.5");
@@ -13246,7 +13252,8 @@ async fn a_kimi_that_begins_in_time_is_never_raced() {
         late: Mutex::new(VecDeque::new()),
         dropped: Arc::default(),
     });
-    let (trace, _) = raced(lineup.clone()).await;
+    let (reply, _) = raced(lineup.clone()).await;
+    let trace = &reply["trace"];
     assert_eq!(trace["model"], "kimi-k3.1-pro");
     assert!(trace.get("race").is_none_or(Value::is_null), "{trace}");
     assert_eq!(*lineup.scripted.models.lock().unwrap(), ["kimi-k3.1-pro"]);

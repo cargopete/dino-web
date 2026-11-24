@@ -18,6 +18,7 @@ export type Turn = {
   images?: ImageRef[];
   files?: FileRef[];
   model?: string | null;
+  insteadOf?: string;
   streaming?: boolean;
   stopped?: boolean;
   // How many private details a sensitive chat masked in this message.
@@ -98,6 +99,7 @@ export function fromMessage(m: Message): Turn {
     images: user ? images : undefined,
     files: user ? (m.files ?? []) : undefined,
     model: m.model ?? null,
+    insteadOf: m.instead_of,
     messageId: m.id,
     feedback: m.feedback ?? null,
     suggestions: m.suggestions ?? [],
@@ -185,6 +187,7 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
         ...turn,
         parts,
         model: final.model ?? turn.model,
+        insteadOf: final.instead_of,
         sources: final.sources.length ? final.sources : turn.sources,
         streaming: false,
         messageId: final.id,
