@@ -14332,3 +14332,20 @@ async fn chorus_says_so_when_it_is_not_set_up() {
         "chorus_off"
     );
 }
+
+#[test]
+fn every_dino_crate_is_pinned_to_one_commit() {
+    // Crates from different dino commits share types that can drift apart (#369).
+    let manifest = include_str!("../../../Cargo.toml");
+    let revs: std::collections::BTreeSet<&str> = manifest
+        .lines()
+        .filter(|line| line.contains("github.com/cargopete/dino"))
+        .map(|line| {
+            line.split("rev = \"")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .unwrap_or("")
+        })
+        .collect();
+    assert_eq!(revs.len(), 1, "dino crates are pinned to {revs:?}");
+}
