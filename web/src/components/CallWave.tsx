@@ -25,7 +25,7 @@ export function CallWave({ listen, size }: Props) {
     g.scale(dpr, dpr);
     const css = getComputedStyle(document.documentElement);
     const ink = (name: string) => css.getPropertyValue(name).trim();
-    const colours: Record<Voice, string> = { you: ink("--accent"), dancho: ink("--rust"), thinking: ink("--text-muted"), idle: ink("--text-faint") };
+    const colours: Record<Voice, string> = { you: ink("--text"), dancho: ink("--accent"), thinking: ink("--text-muted"), idle: ink("--text-faint") };
     const bins = new Uint8Array(512);
     const shown = new Float32Array(BARS);
     const centre = size / 2;

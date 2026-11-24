@@ -90,7 +90,7 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete, projects,
           menu ? (filing ? "pr-24" : "pr-16") : filing ? HOVER_ROOM.filing : HOVER_ROOM.plain
         } ${active ? "border-line bg-elev text-ink" : "border-transparent text-muted hover:bg-elev hover:text-ink"}`}
       >
-        {active && <span className="mr-2 inline-block size-1.5 rounded-full bg-rust align-middle" aria-hidden="true" />}
+        {active && <span className="mr-2 inline-block size-1.5 rounded-full bg-accent align-middle" aria-hidden="true" />}
         {chat.pinned && (
           <>
             <IconPin width={13} height={13} className="mr-1.5 inline-block align-[-2px] text-faint" />

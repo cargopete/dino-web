@@ -176,7 +176,7 @@ export function Chorus() {
         </Link>
         <LangToggle />
       </div>
-      <p className="label mb-2 text-rust">{t.chorus}</p>
+      <p className="label mb-2 text-accent">{t.chorus}</p>
       <h1 className="mb-2 max-w-[20ch] text-[clamp(1.8rem,5vw,3rem)] leading-tight font-semibold tracking-tight">
         {t.chorusTitle(models.length)}
       </h1>
@@ -229,7 +229,7 @@ export function Chorus() {
 
       {asked && (
         <>
-          <p lang={cyrillic(asked)} className="mb-4 border-l-2 border-rust py-1 pl-4 whitespace-pre-wrap">
+          <p lang={cyrillic(asked)} className="mb-4 border-l-2 border-accent py-1 pl-4 whitespace-pre-wrap">
             {asked}
           </p>
           {priced && (
@@ -300,7 +300,7 @@ function ModelCard({ name, search, card, now }: { name: string; search: boolean;
   return (
     <article className="min-h-36 rounded-[10px] border border-line bg-elev px-5 pt-5 pb-4">
       <header className="mb-3 flex items-baseline justify-between gap-3 border-b border-line pb-3">
-        <h2 className="label text-rust">
+        <h2 className="label text-accent">
           {name}
           {!search && <span className="text-faint"> · {t.chorusNoSearch}</span>}
         </h2>

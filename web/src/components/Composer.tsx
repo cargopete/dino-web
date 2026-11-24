@@ -244,7 +244,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
                 />
                 {p.status === "uploading" && (
                   <span className="absolute inset-0 grid place-items-center" role="status" aria-label={t.uploading}>
-                    <span className="pulse size-2 rounded-full bg-rust" />
+                    <span className="pulse size-2 rounded-full bg-accent" />
                   </span>
                 )}
                 <button
@@ -270,7 +270,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
                 </span>
                 <span className={`min-w-0 flex-1 truncate text-sm ${d.status === "failed" ? "text-rust" : "text-ink"}`}>{d.name}</span>
                 {d.status === "uploading" && (
-                  <span role="status" aria-label={t.uploading} className="pulse size-2 shrink-0 rounded-full bg-rust" />
+                  <span role="status" aria-label={t.uploading} className="pulse size-2 shrink-0 rounded-full bg-accent" />
                 )}
                 <button
                   type="button"
@@ -423,7 +423,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
               onClick={onStop}
               aria-label={t.stop}
               title={t.stop}
-              className="grid size-9 shrink-0 place-items-center rounded-[8px] border border-line-hi bg-inset text-ink transition hover:border-rust hover:text-rust active:scale-[0.98]"
+              className="grid size-9 shrink-0 place-items-center rounded-[8px] border border-line-hi bg-inset text-ink transition hover:border-accent hover:text-accent active:scale-[0.98]"
             >
               <IconStop />
             </button>

@@ -126,7 +126,7 @@ function Plan({ tool }: { tool: Tool }) {
 function Status({ tool }: { tool: Tool }) {
   const { t } = useI18n();
   if (tool.status === "running") {
-    return <span className="pulse ml-auto size-1.5 shrink-0 rounded-full bg-rust" aria-label="running" />;
+    return <span className="pulse ml-auto size-1.5 shrink-0 rounded-full bg-accent" aria-label="running" />;
   }
   const ok = tool.status === "ok";
   return (

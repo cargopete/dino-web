@@ -410,7 +410,7 @@ export function DocumentPanel({ doc: opened, onClose, project, revision = 0 }: P
         <div className="shrink-0 border-t border-line px-4 py-3">
           {revising ? (
             <p className="label text-muted" role="status">
-              <span className="pulse mr-2 inline-block size-2 rounded-full bg-rust" />
+              <span className="pulse mr-2 inline-block size-2 rounded-full bg-accent" />
               {t.docRevising}
             </p>
           ) : selection ? (

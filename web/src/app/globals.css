@@ -1,24 +1,26 @@
 @import "tailwindcss";
 
-/* cargopete palette, flat dialect. Dark is canonical; light follows the OS. */
+/* Dino's palette: violet-black, lilac ink, one ember accent, and a red kept for bad news
+   (--rust, so the class names did not have to move). Dark is canonical; light follows the OS.
+   scripts/contrast.py checks every pair against WCAG AA. */
 :root {
-  --bg: #171614;
-  --bg-elev: #201f1c;
-  --bg-code: #1b1a17;
-  --bg-inset: #262420;
-  --border: rgba(255, 255, 255, 0.09);
-  --border-hi: rgba(255, 255, 255, 0.16);
-  --text: #ece9e3;
-  --text-muted: #9c978c;
-  --text-faint: #8a857b;
-  --accent: #8bb8dc;
-  --accent-ink: #cfe3f2;
-  --rust: #cd8560;
-  --ok: #86b592;
-  --warn: #cdb06a;
-  --pale-blue-bg: rgba(139, 184, 220, 0.12);
-  --pale-rust-bg: rgba(205, 133, 96, 0.12);
-  --pale-green-bg: rgba(134, 181, 146, 0.12);
+  --bg: #14121a;
+  --bg-elev: #1b1823;
+  --bg-code: #17151e;
+  --bg-inset: #231f2c;
+  --border: rgba(232, 228, 240, 0.09);
+  --border-hi: rgba(232, 228, 240, 0.17);
+  --text: #e8e4f0;
+  --text-muted: #8b86a0;
+  --text-faint: #8a849e;
+  --accent: #ff8a4c;
+  --accent-ink: #ffc4a3;
+  --rust: #eb5757;
+  --ok: #6fcf97;
+  --warn: #f2c94c;
+  --pale-blue-bg: rgba(255, 138, 76, 0.13);
+  --pale-rust-bg: rgba(235, 87, 87, 0.13);
+  --pale-green-bg: rgba(111, 207, 151, 0.12);
   --pink: #f9a8d4;
   --pink-line: rgba(244, 114, 182, 0.55);
   --pale-pink-bg: rgba(244, 114, 182, 0.14);
@@ -29,23 +31,24 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #fbfbfa;
+    --bg: #fbfaf8;
     --bg-elev: #ffffff;
-    --bg-code: #f7f6f3;
-    --bg-inset: #f2f1ec;
-    --border: #eaeaea;
-    --border-hi: rgba(0, 0, 0, 0.14);
-    --text: #2f3437;
-    --text-muted: #706d69;
-    --text-faint: #75716a;
-    --accent: #1f6c9f;
-    --accent-ink: #1a5680;
-    --rust: #9d5433;
-    --ok: #346538;
-    --warn: #8a6400;
-    --pale-blue-bg: #e1f3fe;
-    --pale-rust-bg: #f7ebe4;
-    --pale-green-bg: #edf3ec;
+    --bg-code: #f6f4f2;
+    --bg-inset: #f1eef3;
+    --border: #e4e0e8;
+    --border-hi: rgba(29, 26, 36, 0.15);
+    --text: #1d1a24;
+    --text-muted: #6a657a;
+    --text-faint: #6e697f;
+    /* Dino's #ff8a4c is 2.4:1 on this ground, too faint for text. */
+    --accent: #b0440c;
+    --accent-ink: #8f3608;
+    --rust: #c0362c;
+    --ok: #2e7550;
+    --warn: #855f00;
+    --pale-blue-bg: #fcece2;
+    --pale-rust-bg: #fbe8e6;
+    --pale-green-bg: #e7f3ec;
     --pink: #be185d;
     --pink-line: #f472b6;
     --pale-pink-bg: #fce7f3;
@@ -112,6 +115,21 @@ body {
 
 /* Layered so utilities such as focus-visible:outline-none can override it. */
 @layer base {
+  /* Dino's instrument chrome is monospace; what people read stays in the text face. */
+  button,
+  select,
+  [role="menuitem"],
+  h1,
+  h2 {
+    font-family: var(--font-mono);
+    letter-spacing: 0;
+  }
+  .md h1,
+  .md h2 {
+    font-family: var(--font-sans);
+    letter-spacing: -0.01em;
+  }
+
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -124,7 +142,7 @@ body {
   font-size: 0.7rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--rust);
+  color: var(--accent);
 }
 
 .label {
@@ -171,9 +189,9 @@ body {
 .md ul { list-style: disc; }
 .md ol { list-style: decimal; }
 .md li + li { margin-top: 0.3em; }
-.md li::marker { color: var(--rust); }
+.md li::marker { color: var(--accent); }
 .md strong { font-weight: 600; }
-.md blockquote { border-left: 2px solid var(--rust); padding-left: 1em; color: var(--text-muted); }
+.md blockquote { border-left: 2px solid var(--accent); padding-left: 1em; color: var(--text-muted); }
 .md hr { border: 0; border-top: 1px solid var(--border); }
 .md code {
   font-family: var(--font-mono);
@@ -226,14 +244,14 @@ body {
 /* Mermaid names its node text .label, which is also the app's small-caps class, both while it measures and after. */
 [id^="dmermaid-"] .label,
 .md .diagram .label { font-family: inherit; font-size: inherit; letter-spacing: normal; text-transform: none; }
-.md .hljs-keyword, .md .hljs-selector-tag, .md .hljs-built_in, .md .hljs-type { color: var(--rust); }
+.md .hljs-keyword, .md .hljs-selector-tag, .md .hljs-built_in, .md .hljs-type { color: var(--accent); }
 .md .hljs-string, .md .hljs-regexp, .md .hljs-addition, .md .hljs-symbol { color: var(--ok); }
-.md .hljs-number, .md .hljs-literal, .md .hljs-variable, .md .hljs-attr, .md .hljs-attribute { color: var(--accent); }
+.md .hljs-number, .md .hljs-literal, .md .hljs-variable, .md .hljs-attr, .md .hljs-attribute { color: var(--accent-ink); }
 .md .hljs-title, .md .hljs-section, .md .hljs-name, .md .hljs-selector-class { color: var(--warn); }
 .md .hljs-comment, .md .hljs-quote, .md .hljs-meta { color: var(--text-muted); font-style: italic; }
 .md .hljs-deletion { color: var(--rust); }
 .md nav.contents { border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem 1rem; font-size: 0.92rem; }
-.md nav.contents summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--rust); }
+.md nav.contents summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); }
 .md nav.contents ol { list-style: none; padding: 0; margin-top: 0.5rem; }
 .md nav.contents li.sub { padding-left: 1.2em; }
 .md nav.contents li::marker { content: none; }
@@ -248,14 +266,14 @@ html:lang(bg) body {
   font-family: var(--font-onest), var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
 }
 
-/* The first-load spinner: a hairline ring with a rust arc going round. */
+/* The first-load spinner: a hairline ring with an ember arc going round. */
 .spinner {
   display: block;
   width: 2.5rem;
   height: 2.5rem;
   border-radius: 9999px;
   border: 3px solid var(--border-hi);
-  border-top-color: var(--rust);
+  border-top-color: var(--accent);
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin {
@@ -274,4 +292,4 @@ html:lang(bg) body {
 .pdf-page .textLayer ::selection { background: rgb(0 0 255 / 0.25); color: transparent; }
 .pdf-page .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; }
 .pdf-page .textLayer span.cited { background: rgb(255 196 0 / 0.42); border-radius: 2px; }
-mark.cited { background: var(--pale-rust-bg); color: inherit; border-radius: 3px; padding: 0 1px; box-decoration-break: clone; }
+mark.cited { background: var(--pale-blue-bg); color: inherit; border-radius: 3px; padding: 0 1px; box-decoration-break: clone; }

@@ -106,7 +106,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
         return <ToolRow key={p.id} tool={p} />;
       })}
       {waiting && !turn.parts.some((p) => p.kind === "tool" && p.status === "running") && (
-        <span className="pulse mt-2 inline-block size-2 rounded-full bg-rust" aria-label={t.working} />
+        <span className="pulse mt-2 inline-block size-2 rounded-full bg-accent" aria-label={t.working} />
       )}
       {turn.error && (
         <div role="alert" className="mt-3 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm">
