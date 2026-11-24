@@ -441,7 +441,7 @@ pub async fn profile_rule(pool: &SqlitePool, user: &str) -> anyhow::Result<Strin
     }
     Ok(format!(
         "\n\nWhat the person told you about themselves and how they like replies, on the Help \
-         Dancho page, where they can change it. Lines starting with a question are their answer \
+         Dino page, where they can change it. Lines starting with a question are their answer \
          to it; the others are how they want you to reply, which you follow unless they ask \
          otherwise in the chat:\n<profile>\n{lines}</profile>"
     ))

@@ -293,7 +293,7 @@ pub fn compose(
         .map(|s| s.replies)
         .sum();
     let mut text = format!(
-        "**Dancho spend, {}**: {} over {replies} {}",
+        "**Dino spend, {}**: {} over {replies} {}",
         day.strftime("%a %-d %b"),
         usd(billed),
         if replies == 1 { "reply" } else { "replies" },
@@ -469,7 +469,7 @@ mod tests {
         // Kimi: 12.00 over 30 days is 0.40 a day, so 36.00 lasts 90.
         assert_eq!(
             text,
-            "**Dancho spend, Fri 30 Oct**: $2.10 over 50 replies (42 paid, $0.050 each)\n\
+            "**Dino spend, Fri 30 Oct**: $2.10 over 50 replies (42 paid, $0.050 each)\n\
              Models: kimi-k3.1-pro $1.60, claude-opus-5.5 $0.50\n\
              Users: pepe $1.70, mama $0.40\n\
              October to date: $12.50\n\
@@ -490,7 +490,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "**Dancho spend, Sun 1 Nov**: $0.00 over 0 replies\n\
+            "**Dino spend, Sun 1 Nov**: $0.00 over 0 replies\n\
              November to date: $0.00\n\
              Moonshot balance: could not be read\n\
              Ghost chats keep no traces and are not counted."
@@ -603,7 +603,7 @@ mod tests {
         // 500K input at $4 a million on the 29th; the month runs from the 1st.
         assert!(
             posts[0].starts_with(
-                "**Dancho spend, Thu 29 Oct**: $2.00 over 2 replies (2 paid, $1.00 each)\n\
+                "**Dino spend, Thu 29 Oct**: $2.00 over 2 replies (2 paid, $1.00 each)\n\
                  Models: kimi-k3.1-pro $2.00\nUsers: carol $2.00\nOctober to date: $6.00\n"
             ),
             "{}",

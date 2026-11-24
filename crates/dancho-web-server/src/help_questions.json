@@ -175,8 +175,8 @@
       "v": 1,
       "type": "multi",
       "q": {
-        "bg": "За какво използваш Данчо най-често?",
-        "en": "What do you mainly use Dancho for?"
+        "bg": "За какво използваш Дино най-често?",
+        "en": "What do you mainly use Dino for?"
       },
       "hint": null,
       "options": [
@@ -599,8 +599,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "На какъв език предпочиташ да ти отговаря Данчо?",
-        "en": "Which language do you prefer Dancho to reply in?"
+        "bg": "На какъв език предпочиташ да ти отговаря Дино?",
+        "en": "Which language do you prefer Dino to reply in?"
       },
       "hint": null,
       "options": [
@@ -655,8 +655,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Колко често използваш Данчо?",
-        "en": "How often do you use Dancho?"
+        "bg": "Колко често използваш Дино?",
+        "en": "How often do you use Dino?"
       },
       "hint": null,
       "options": [
@@ -755,8 +755,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Какво правят те по-добре от Данчо?",
-        "en": "What do they do better than Dancho?"
+        "bg": "Какво правят те по-добре от Дино?",
+        "en": "What do they do better than Dino?"
       },
       "hint": null,
       "options": [],
@@ -783,8 +783,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "А какво прави Данчо по-добре от тях?",
-        "en": "And what does Dancho do better than them?"
+        "bg": "А какво прави Дино по-добре от тях?",
+        "en": "And what does Dino do better than them?"
       },
       "hint": null,
       "options": [],
@@ -896,8 +896,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Как да се обръща към теб Данчо?",
-        "en": "How should Dancho address you?"
+        "bg": "Как да се обръща към теб Дино?",
+        "en": "How should Dino address you?"
       },
       "hint": null,
       "options": [
@@ -1181,8 +1181,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Когато нещо не е ясно, Данчо да пита или да предположи и да отговори?",
-        "en": "When something is unclear, should Dancho ask or make a guess and answer?"
+        "bg": "Когато нещо не е ясно, Дино да пита или да предположи и да отговори?",
+        "en": "When something is unclear, should Dino ask or make a guess and answer?"
       },
       "hint": null,
       "options": [
@@ -1228,8 +1228,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Да предлага ли Данчо накрая следващи въпроси или стъпки?",
-        "en": "Should Dancho suggest follow-up questions or next steps at the end?"
+        "bg": "Да предлага ли Дино накрая следващи въпроси или стъпки?",
+        "en": "Should Dino suggest follow-up questions or next steps at the end?"
       },
       "hint": null,
       "options": [
@@ -1266,8 +1266,8 @@
       "v": 1,
       "type": "scale",
       "q": {
-        "bg": "Колко те дразни, когато Данчо повтаря въпроса ти, преди да отговори?",
-        "en": "How much does it bother you when Dancho repeats your question before answering?"
+        "bg": "Колко те дразни, когато Дино повтаря въпроса ти, преди да отговори?",
+        "en": "How much does it bother you when Dino repeats your question before answering?"
       },
       "hint": null,
       "options": [],
@@ -1316,8 +1316,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Да казва ли Данчо „Не съм сигурен“, когато наистина не е сигурен?",
-        "en": "Should Dancho say \"I'm not sure\" when it really isn't sure?"
+        "bg": "Да казва ли Дино „Не съм сигурен“, когато наистина не е сигурен?",
+        "en": "Should Dino say \"I'm not sure\" when it really isn't sure?"
       },
       "hint": null,
       "options": [
@@ -1475,8 +1475,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Какво да прави Данчо с английските думи (термини, жаргон)?",
-        "en": "How should Dancho handle English words (terms, slang)?"
+        "bg": "Какво да прави Дино с английските думи (термини, жаргон)?",
+        "en": "How should Dino handle English words (terms, slang)?"
       },
       "hint": null,
       "options": [
@@ -1522,8 +1522,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Да ти поправя ли Данчо правописа и граматиката, когато му пишеш?",
-        "en": "Should Dancho correct your spelling and grammar when you write to it?"
+        "bg": "Да ти поправя ли Дино правописа и граматиката, когато му пишеш?",
+        "en": "Should Dino correct your spelling and grammar when you write to it?"
       },
       "hint": null,
       "options": [
@@ -1569,8 +1569,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Когато грешиш, колко директно да ти го казва Данчо?",
-        "en": "When you're wrong about something, how directly should Dancho tell you?"
+        "bg": "Когато грешиш, колко директно да ти го казва Дино?",
+        "en": "When you're wrong about something, how directly should Dino tell you?"
       },
       "hint": null,
       "options": [
@@ -1782,8 +1782,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Данчо да ти дава отговора веднага или да те води до него стъпка по стъпка?",
-        "en": "Should Dancho give you the answer straight away, or lead you to it step by step?"
+        "bg": "Дино да ти дава отговора веднага или да те води до него стъпка по стъпка?",
+        "en": "Should Dino give you the answer straight away, or lead you to it step by step?"
       },
       "hint": null,
       "options": [
@@ -2266,8 +2266,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Би ли ти помогнало Данчо да ти напомня за срокове от записките ти?",
-        "en": "Would it help if Dancho reminded you about deadlines from your notes?"
+        "bg": "Би ли ти помогнало Дино да ти напомня за срокове от записките ти?",
+        "en": "Would it help if Dino reminded you about deadlines from your notes?"
       },
       "hint": null,
       "options": [
@@ -2298,8 +2298,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Би ли ползвал режим, в който Данчо те изпитва преди изпит?",
-        "en": "Would you use a mode where Dancho tests you before an exam?"
+        "bg": "Би ли ползвал режим, в който Дино те изпитва преди изпит?",
+        "en": "Would you use a mode where Dino tests you before an exam?"
       },
       "hint": null,
       "options": [
@@ -2490,8 +2490,8 @@
       "v": 1,
       "type": "multi",
       "q": {
-        "bg": "За какви задачи използваш Данчо в работата?",
-        "en": "What tasks do you use Dancho for at work?"
+        "bg": "За какви задачи използваш Дино в работата?",
+        "en": "What tasks do you use Dino for at work?"
       },
       "hint": null,
       "options": [
@@ -2608,8 +2608,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "С какво най-много искаш Данчо да се свързва?",
-        "en": "What would you most like Dancho to integrate with?"
+        "bg": "С какво най-много искаш Дино да се свързва?",
+        "en": "What would you most like Dino to integrate with?"
       },
       "hint": null,
       "options": [],
@@ -2627,8 +2627,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Пишеш ли често имейли на английски? Да ти помага ли Данчо с тона и учтивостта?",
-        "en": "Do you often write emails in English? Should Dancho help with tone and politeness?"
+        "bg": "Пишеш ли често имейли на английски? Да ти помага ли Дино с тона и учтивостта?",
+        "en": "Do you often write emails in English? Should Dino help with tone and politeness?"
       },
       "hint": null,
       "options": [
@@ -2771,8 +2771,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Би ли плащал за Данчо за работа? Колко на месец?",
-        "en": "Would you pay for Dancho for work? How much a month?"
+        "bg": "Би ли плащал за Дино за работа? Колко на месец?",
+        "en": "Would you pay for Dino for work? How much a month?"
       },
       "hint": null,
       "options": [
@@ -3089,8 +3089,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Искаш ли Данчо да ти предлага конкретни места, магазини или продукти с линкове?",
-        "en": "Do you want Dancho to suggest specific places, shops or products with links?"
+        "bg": "Искаш ли Дино да ти предлага конкретни места, магазини или продукти с линкове?",
+        "en": "Do you want Dino to suggest specific places, shops or products with links?"
       },
       "hint": null,
       "options": [
@@ -3165,8 +3165,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Би ли ползвал Данчо за административни неща (документи, срокове, НАП, НОИ, общината)?",
-        "en": "Would you use Dancho for administrative things (documents, deadlines, the NRA, NOI and municipality)?"
+        "bg": "Би ли ползвал Дино за административни неща (документи, срокове, НАП, НОИ, общината)?",
+        "en": "Would you use Dino for administrative things (documents, deadlines, the NRA, NOI and municipality)?"
       },
       "hint": null,
       "options": [
@@ -3197,8 +3197,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Питаш ли Данчо за здраве?",
-        "en": "Do you ask Dancho health questions?"
+        "bg": "Питаш ли Дино за здраве?",
+        "en": "Do you ask Dino health questions?"
       },
       "hint": {
         "bg": "По избор, можеш спокойно да го пропуснеш.",
@@ -3288,8 +3288,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Да помни ли Данчо хронични заболявания или алергии, които споделиш, за да съветва по-безопасно?",
-        "en": "Should Dancho remember chronic conditions or allergies you share, so its advice is safer?"
+        "bg": "Да помни ли Дино хронични заболявания или алергии, които споделиш, за да съветва по-безопасно?",
+        "en": "Should Dino remember chronic conditions or allergies you share, so its advice is safer?"
       },
       "hint": {
         "bg": "По избор, можеш спокойно да го пропуснеш.",
@@ -3376,8 +3376,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Питаш ли за психично здраве или стрес? Как да реагира Данчо?",
-        "en": "Do you ask about mental health or stress? How should Dancho respond?"
+        "bg": "Питаш ли за психично здраве или стрес? Как да реагира Дино?",
+        "en": "Do you ask about mental health or stress? How should Dino respond?"
       },
       "hint": {
         "bg": "По избор, можеш спокойно да го пропуснеш.",
@@ -3432,8 +3432,8 @@
       "v": 1,
       "type": "scale",
       "q": {
-        "bg": "Доколко си доволен от здравните отговори на Данчо досега?",
-        "en": "How satisfied are you with Dancho's health answers so far?"
+        "bg": "Доколко си доволен от здравните отговори на Дино досега?",
+        "en": "How satisfied are you with Dino's health answers so far?"
       },
       "hint": {
         "bg": "По избор, можеш спокойно да го пропуснеш.",
@@ -3460,8 +3460,8 @@
       "v": 1,
       "type": "multi",
       "q": {
-        "bg": "Какво пишеш с помощта на Данчо?",
-        "en": "What do you write with Dancho's help?"
+        "bg": "Какво пишеш с помощта на Дино?",
+        "en": "What do you write with Dino's help?"
       },
       "hint": null,
       "options": [
@@ -3528,8 +3528,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Искаш ли Данчо да пише в твоя стил?",
-        "en": "Should Dancho write in your style?"
+        "bg": "Искаш ли Дино да пише в твоя стил?",
+        "en": "Should Dino write in your style?"
       },
       "hint": {
         "bg": "Можеш да поставиш пример за твой текст в „Друго“.",
@@ -3616,8 +3616,8 @@
       "v": 1,
       "type": "multi",
       "q": {
-        "bg": "Ползваш ли Данчо за публикации в социалните мрежи? В кои?",
-        "en": "Do you use Dancho for social media posts? Which platforms?"
+        "bg": "Ползваш ли Дино за публикации в социалните мрежи? В кои?",
+        "en": "Do you use Dino for social media posts? Which platforms?"
       },
       "hint": null,
       "options": [
@@ -3734,8 +3734,8 @@
       "v": 1,
       "type": "scale",
       "q": {
-        "bg": "Какво мислиш за изображенията, които прави Данчо?",
-        "en": "What do you think of the images Dancho generates?"
+        "bg": "Какво мислиш за изображенията, които прави Дино?",
+        "en": "What do you think of the images Dino generates?"
       },
       "hint": null,
       "options": [],
@@ -3934,8 +3934,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Искаш ли Данчо сам да запомня важните неща от разговорите в проекта?",
-        "en": "Do you want Dancho to remember the important things from your chats in a project automatically?"
+        "bg": "Искаш ли Дино сам да запомня важните неща от разговорите в проекта?",
+        "en": "Do you want Dino to remember the important things from your chats in a project automatically?"
       },
       "hint": null,
       "options": [
@@ -4208,8 +4208,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Да цитира ли Данчо източници и в обикновените отговори?",
-        "en": "Should Dancho cite sources in ordinary replies too?"
+        "bg": "Да цитира ли Дино източници и в обикновените отговори?",
+        "en": "Should Dino cite sources in ordinary replies too?"
       },
       "hint": null,
       "options": [
@@ -4320,8 +4320,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Колко често Данчо греши така, че да го забележиш?",
-        "en": "How often does Dancho get something wrong in a way you notice?"
+        "bg": "Колко често Дино греши така, че да го забележиш?",
+        "en": "How often does Dino get something wrong in a way you notice?"
       },
       "hint": null,
       "options": [
@@ -4420,8 +4420,8 @@
       "v": 1,
       "type": "scale",
       "q": {
-        "bg": "Доколко вярваш на отговорите на Данчо?",
-        "en": "How much do you trust Dancho's answers?"
+        "bg": "Доколко вярваш на отговорите на Дино?",
+        "en": "How much do you trust Dino's answers?"
       },
       "hint": null,
       "options": [],
@@ -4464,8 +4464,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Отказвал ли ти е Данчо да помогне с нещо напълно нормално? С какво?",
-        "en": "Has Dancho refused to help with something legitimate? What was it?"
+        "bg": "Отказвал ли ти е Дино да помогне с нещо напълно нормално? С какво?",
+        "en": "Has Dino refused to help with something legitimate? What was it?"
       },
       "hint": null,
       "options": [],
@@ -4483,8 +4483,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Звучи ли Данчо понякога твърде „машинно“? Кога?",
-        "en": "Does Dancho sometimes sound too machine-like? When?"
+        "bg": "Звучи ли Дино понякога твърде „машинно“? Кога?",
+        "en": "Does Dino sometimes sound too machine-like? When?"
       },
       "hint": null,
       "options": [],
@@ -4540,8 +4540,8 @@
       "v": 1,
       "type": "scale",
       "q": {
-        "bg": "Доколко си доволен от бързината на Данчо?",
-        "en": "How happy are you with Dancho's speed?"
+        "bg": "Доколко си доволен от бързината на Дино?",
+        "en": "How happy are you with Dino's speed?"
       },
       "hint": null,
       "options": [],
@@ -4565,8 +4565,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Какво предпочиташ: по-бавен, но по-точен Данчо, или по-бърз?",
-        "en": "Would you rather Dancho were slower but more accurate, or faster?"
+        "bg": "Какво предпочиташ: по-бавен, но по-точен Дино, или по-бърз?",
+        "en": "Would you rather Dino were slower but more accurate, or faster?"
       },
       "hint": null,
       "options": [
@@ -4694,8 +4694,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Искаш ли Данчо сам да избира нивото за всеки въпрос?",
-        "en": "Do you want Dancho to choose the level automatically for each question?"
+        "bg": "Искаш ли Дино сам да избира нивото за всеки въпрос?",
+        "en": "Do you want Dino to choose the level automatically for each question?"
       },
       "hint": null,
       "options": [
@@ -4801,8 +4801,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "От какво ползваш Данчо най-често?",
-        "en": "Which device do you mostly use Dancho on?"
+        "bg": "От какво ползваш Дино най-често?",
+        "en": "Which device do you mostly use Dino on?"
       },
       "hint": null,
       "options": [
@@ -5141,8 +5141,8 @@
       "v": 1,
       "type": "multi",
       "q": {
-        "bg": "Би ли ползвал Данчо във Viber, Telegram или Messenger?",
-        "en": "Would you use Dancho in Viber, Telegram or Messenger?"
+        "bg": "Би ли ползвал Дино във Viber, Telegram или Messenger?",
+        "en": "Would you use Dino in Viber, Telegram or Messenger?"
       },
       "hint": null,
       "options": [
@@ -5185,8 +5185,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Искаш ли Данчо да помни неща за теб между разговорите?",
-        "en": "Do you want Dancho to remember things about you between chats?"
+        "bg": "Искаш ли Дино да помни неща за теб между разговорите?",
+        "en": "Do you want Dino to remember things about you between chats?"
       },
       "hint": null,
       "options": [
@@ -5232,8 +5232,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Какво винаги да помни Данчо за теб?",
-        "en": "What should Dancho always remember about you?"
+        "bg": "Какво винаги да помни Дино за теб?",
+        "en": "What should Dino always remember about you?"
       },
       "hint": null,
       "options": [],
@@ -5251,8 +5251,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Какво никога да не помни или да не пита Данчо?",
-        "en": "What should Dancho never remember or ask about?"
+        "bg": "Какво никога да не помни или да не пита Дино?",
+        "en": "What should Dino never remember or ask about?"
       },
       "hint": null,
       "options": [],
@@ -5270,8 +5270,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Искаш ли да виждаш и редактираш какво помни Данчо за теб?",
-        "en": "Would you like to see and edit what Dancho remembers about you?"
+        "bg": "Искаш ли да виждаш и редактираш какво помни Дино за теб?",
+        "en": "Would you like to see and edit what Dino remembers about you?"
       },
       "hint": null,
       "options": [
@@ -5302,8 +5302,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Да ти напомня ли Данчо за предишни разговори, когато са свързани?",
-        "en": "Should Dancho bring up earlier chats when they're relevant?"
+        "bg": "Да ти напомня ли Дино за предишни разговори, когато са свързани?",
+        "en": "Should Dino bring up earlier chats when they're relevant?"
       },
       "hint": null,
       "options": [
@@ -5340,8 +5340,8 @@
       "v": 1,
       "type": "rank",
       "q": {
-        "bg": "Кое е най-важно за теб в Данчо? Подреди по важност.",
-        "en": "What matters most to you in Dancho? Rank by importance."
+        "bg": "Кое е най-важно за теб в Дино? Подреди по важност.",
+        "en": "What matters most to you in Dino? Rank by importance."
       },
       "hint": null,
       "options": [
@@ -5507,8 +5507,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "В кои предмети или теми Данчо трябва да стане по-добър?",
-        "en": "Which subjects or topics should Dancho get better at?"
+        "bg": "В кои предмети или теми Дино трябва да стане по-добър?",
+        "en": "Which subjects or topics should Dino get better at?"
       },
       "hint": null,
       "options": [],
@@ -5526,8 +5526,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Какво прави Данчо, което изобщо не ти трябва?",
-        "en": "What does Dancho do that you don't need at all?"
+        "bg": "Какво прави Дино, което изобщо не ти трябва?",
+        "en": "What does Dino do that you don't need at all?"
       },
       "hint": null,
       "options": [],
@@ -5545,8 +5545,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Ако ти правеше Данчо, какво би променил първо?",
-        "en": "If you were Dancho's developer, what would you change first?"
+        "bg": "Ако ти правеше Дино, какво би променил първо?",
+        "en": "If you were Dino's developer, what would you change first?"
       },
       "hint": null,
       "options": [],
@@ -5602,8 +5602,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Колко би платил на месец за Данчо без ограничения?",
-        "en": "How much would you pay a month for an unlimited Dancho?"
+        "bg": "Колко би платил на месец за Дино без ограничения?",
+        "en": "How much would you pay a month for an unlimited Dino?"
       },
       "hint": null,
       "options": [
@@ -5728,8 +5728,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Какво би те накарало да платиш за Данчо?",
-        "en": "What would make you pay for Dancho?"
+        "bg": "Какво би те накарало да платиш за Дино?",
+        "en": "What would make you pay for Dino?"
       },
       "hint": null,
       "options": [],
@@ -5747,8 +5747,8 @@
       "v": 1,
       "type": "nps",
       "q": {
-        "bg": "Колко вероятно е да препоръчаш Данчо на приятел?",
-        "en": "How likely are you to recommend Dancho to a friend?"
+        "bg": "Колко вероятно е да препоръчаш Дино на приятел?",
+        "en": "How likely are you to recommend Dino to a friend?"
       },
       "hint": null,
       "options": [],
@@ -5773,7 +5773,7 @@
       "type": "text",
       "q": {
         "bg": "Защо даде тази оценка на препоръката?",
-        "en": "Why that score for recommending Dancho?"
+        "en": "Why that score for recommending Dino?"
       },
       "hint": null,
       "options": [],
@@ -5791,8 +5791,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Откъде научи за Данчо?",
-        "en": "How did you hear about Dancho?"
+        "bg": "Откъде научи за Дино?",
+        "en": "How did you hear about Dino?"
       },
       "hint": null,
       "options": [
@@ -5867,8 +5867,8 @@
       "v": 1,
       "type": "yesno",
       "q": {
-        "bg": "Може ли да се свържем с теб за кратък разговор за Данчо?",
-        "en": "May we contact you for a short conversation about Dancho?"
+        "bg": "Може ли да се свържем с теб за кратък разговор за Дино?",
+        "en": "May we contact you for a short conversation about Dino?"
       },
       "hint": {
         "bg": "По избор. Пишем ти само ако кажеш „да“.",
@@ -5902,8 +5902,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Ако Данчо беше човек, какъв да бъде?",
-        "en": "If Dancho were a person, what should it be like?"
+        "bg": "Ако Дино беше човек, какъв да бъде?",
+        "en": "If Dino were a person, what should it be like?"
       },
       "hint": null,
       "options": [
@@ -5958,8 +5958,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "По кое време на деня пишеш на Данчо най-често?",
-        "en": "What time of day do you write to Dancho most often?"
+        "bg": "По кое време на деня пишеш на Дино най-често?",
+        "en": "What time of day do you write to Dino most often?"
       },
       "hint": null,
       "options": [
@@ -6002,8 +6002,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Пишеш ли понякога на Данчо просто да си поговорите?",
-        "en": "Do you ever write to Dancho just to chat?"
+        "bg": "Пишеш ли понякога на Дино просто да си поговорите?",
+        "en": "Do you ever write to Dino just to chat?"
       },
       "hint": null,
       "options": [
@@ -6040,8 +6040,8 @@
       "v": 1,
       "type": "single",
       "q": {
-        "bg": "Харесва ли ти Данчо да се шегува от време на време?",
-        "en": "Do you like Dancho joking from time to time?"
+        "bg": "Харесва ли ти Дино да се шегува от време на време?",
+        "en": "Do you like Dino joking from time to time?"
       },
       "hint": null,
       "options": [
@@ -6087,8 +6087,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Коя е любимата ти тема за разговор с Данчо?",
-        "en": "What's your favourite subject or topic to talk to Dancho about?"
+        "bg": "Коя е любимата ти тема за разговор с Дино?",
+        "en": "What's your favourite subject or topic to talk to Dino about?"
       },
       "hint": null,
       "options": [],
@@ -6106,8 +6106,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Ако Данчо имаше талисман, какъв щеше да е?",
-        "en": "If Dancho had a mascot, what would it be?"
+        "bg": "Ако Дино имаше талисман, какъв щеше да е?",
+        "en": "If Dino had a mascot, what would it be?"
       },
       "hint": null,
       "options": [],
@@ -6125,8 +6125,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Една дума за Данчо в момента?",
-        "en": "One word for Dancho right now?"
+        "bg": "Една дума за Дино в момента?",
+        "en": "One word for Dino right now?"
       },
       "hint": null,
       "options": [],
@@ -6144,8 +6144,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Кой е най-странният въпрос, който си задавал на Данчо?",
-        "en": "What's the strangest question you've asked Dancho?"
+        "bg": "Кой е най-странният въпрос, който си задавал на Дино?",
+        "en": "What's the strangest question you've asked Dino?"
       },
       "hint": null,
       "options": [],
@@ -6163,8 +6163,8 @@
       "v": 1,
       "type": "text",
       "q": {
-        "bg": "Какво искаш Данчо да научи за България?",
-        "en": "What's one thing you'd like Dancho to learn about Bulgaria?"
+        "bg": "Какво искаш Дино да научи за България?",
+        "en": "What's one thing you'd like Dino to learn about Bulgaria?"
       },
       "hint": null,
       "options": [],

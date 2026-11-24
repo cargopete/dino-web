@@ -299,7 +299,7 @@ pub fn anki_text(project: &str, cards: &[AnkiCard]) -> String {
         "#separator:tab\n#html:true\n#notetype:Basic\n#deck column:3\n#tags column:4\n#guid column:5\n",
     );
     let project = match deck_part(project) {
-        name if name.is_empty() => "Dancho".to_owned(),
+        name if name.is_empty() => "Dino".to_owned(),
         name => name,
     };
     for card in cards {
