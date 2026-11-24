@@ -8,7 +8,10 @@ import { ChatApp } from "./ChatApp";
 import { DinoArt } from "./DinoArt";
 import { LangToggle } from "./LangToggle";
 
-type State = { kind: "loading" } | { kind: "out" } | { kind: "in"; me: Me } | { kind: "down" };
+type State = { kind: "loading" } | { kind: "out" } | { kind: "in"; me: Me } | { kind: "down"; tries: number };
+
+/** Tries, two seconds apart, before an unreachable server is shown as down: a release restarts it in about five. */
+const WAKE_TRIES = 45;
 
 export function AuthGate() {
   const { t } = useI18n();
@@ -19,7 +22,7 @@ export function AuthGate() {
       setState({ kind: "in", me: await api.me() });
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setState({ kind: "out" });
-      else setState({ kind: "down" });
+      else setState((s) => ({ kind: "down", tries: s.kind === "down" ? s.tries + 1 : 1 }));
     }
   }, []);
 
@@ -39,7 +42,15 @@ export function AuthGate() {
     }
   };
 
+  // An unreachable server is not a sign-out: keep asking, and keep the sign-in form away (#388).
+  useEffect(() => {
+    if (state.kind !== "down" || state.tries >= WAKE_TRIES) return;
+    const timer = window.setTimeout(() => void refresh(), 2000);
+    return () => window.clearTimeout(timer);
+  }, [state, refresh]);
+
   if (state.kind === "loading") return <Loader />;
+  if (state.kind === "down" && state.tries < WAKE_TRIES) return <Loader note={t.apiWaking} />;
   if (state.kind === "in" && state.me.must_change_password) {
     return <NewPassword username={state.me.username} onChange={(me) => setState({ kind: "in", me })} />;
   }
@@ -440,14 +451,15 @@ function Forgot({ initial, onBack }: { initial: string; onBack: () => void }) {
   );
 }
 
-function Loader() {
+function Loader({ note }: { note?: string }) {
   return (
-    <div className="grid h-dvh place-items-center" role="status" aria-busy="true" aria-label="Loading">
+    <div className="grid h-dvh place-items-center" role="status" aria-busy="true" aria-label={note ?? "Loading"}>
       <div className="flex flex-col items-center gap-5">
         <span className="spinner" aria-hidden="true" />
         <span className="font-mono text-base font-medium tracking-[0.04em] text-ink">
           dino web<span className="text-person">.</span>
         </span>
+        {note && <span className="text-sm text-muted">{note}</span>}
       </div>
     </div>
   );
