@@ -68,7 +68,7 @@ function Screen({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-dvh flex-col">
       <header className="flex h-14 items-center justify-between border-b border-line px-4 sm:px-6">
         <span className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
-          dancho<span className="text-rust">.</span>
+          dino<span className="text-accent">.</span>
         </span>
         <LangToggle />
       </header>
@@ -444,7 +444,7 @@ function Loader() {
       <div className="flex flex-col items-center gap-5">
         <span className="spinner" aria-hidden="true" />
         <span className="font-mono text-base font-medium tracking-[0.04em] text-ink">
-          dancho<span className="text-rust">.</span>
+          dino<span className="text-accent">.</span>
         </span>
       </div>
     </div>

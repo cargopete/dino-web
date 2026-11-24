@@ -12,9 +12,9 @@ const cyrillic = Onest({ variable: "--font-onest", subsets: ["latin", "cyrillic"
 const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["latin", "cyrillic"] });
 
 export const metadata: Metadata = {
-  title: "dancho",
+  title: "dino",
   description: "A chat assistant that can search Google and read the pages it finds.",
-  appleWebApp: { capable: true, title: "dancho", statusBarStyle: "default" },
+  appleWebApp: { capable: true, title: "dino", statusBarStyle: "default" },
   icons: { apple: "/apple-touch-icon.png" },
 };
 
@@ -22,8 +22,8 @@ export const viewport: Viewport = {
   // Lets the composer reach the bottom edge; it pads itself by the safe-area inset.
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#171614" },
-    { media: "(prefers-color-scheme: light)", color: "#fbfbfa" },
+    { media: "(prefers-color-scheme: dark)", color: "#14121a" },
+    { media: "(prefers-color-scheme: light)", color: "#fbfaf8" },
   ],
 };
 

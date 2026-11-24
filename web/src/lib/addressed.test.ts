@@ -71,3 +71,8 @@ test("a normal call is never held back", () => {
   assert.ok(namesDancho("Dancho, are you there?"));
   assert.ok(!namesDancho("Daniel, are you there?"));
 });
+
+test("Дино by name wakes a held call, and words that hold дин do not", () => {
+  for (const text of ["Дино, чуваш ли ме?", "Ей, дино", "Dino, are you there?", "Данчо?"]) assert.ok(namesDancho(text), text);
+  for (const text of ["Един въпрос още.", "Тази година", "Дините са сладки", "a dinosaur"]) assert.ok(!namesDancho(text), text);
+});

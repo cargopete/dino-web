@@ -5,31 +5,29 @@ import { useI18n } from "@/lib/i18n";
 import { IconClose } from "./Icons";
 
 // Bump when there is something new to announce; each device shows it once.
-const ANNOUNCEMENT = "2026-11-14";
+const ANNOUNCEMENT = "2026-11-24";
 const KEY = "dancho.news-seen";
 
 const copy = {
   en: {
-    title: "New in dancho",
-    lead: "A few things it can do now:",
+    title: "Dancho is now Dino",
+    lead: "A new name and a new look. Nothing else has changed:",
     items: [
-      ["Weather", "Ask about the weather and it reads a proper forecast for your town, not a search result."],
-      ["Find an old chat", "Type a word in the search box above the chat list to see where it was said."],
-      ["Today's news", "The day's stories now come straight from BNT, Nova, bTV, Darik and the BBC, and sooner."],
-      ["Back to where you were", "When a fresh chat opens after a long break, one tap takes you back to the last one."],
+      ["Your chats", "Every chat, project and file is where you left it."],
+      ["Your account", "Sign in as before, at the same address."],
+      ["What it remembers", "Its note about you and your food diary are kept as they were."],
     ],
-    go: "Try it",
+    go: "Carry on",
   },
   bg: {
-    title: "Ново в dancho",
-    lead: "Няколко неща, които вече може:",
+    title: "Данчо вече е Дино",
+    lead: "Ново име и нов вид. Нищо друго не се променя:",
     items: [
-      ["Времето", "Питай за времето и ще прочете истинска прогноза за твоя град, а не резултат от търсене."],
-      ["Намери стар чат", "Напиши дума в полето за търсене над списъка с чатове и ще видиш къде е казана."],
-      ["Новините днес", "Новините от деня вече идват направо от БНТ, Nova, bTV, Дарик и Би Би Си, и то по-бързо."],
-      ["Обратно към разговора", "Когато след дълга пауза се отвори нов разговор, с едно докосване се връщаш в предишния."],
+      ["Чатовете ти", "Всеки чат, проект и файл е там, където го остави."],
+      ["Профилът ти", "Влизаш както досега, на същия адрес."],
+      ["Какво помни", "Бележката му за теб и хранителният ти дневник са запазени."],
     ],
-    go: "Пробвай",
+    go: "Продължи",
   },
 } as const;
 

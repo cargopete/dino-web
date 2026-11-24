@@ -2,8 +2,9 @@
 // speech that was not meant for it, nothing is sent until someone says its name.
 const WAIT_AFTER = 2;
 
+// Дино alone, not inside "един" or "година"; the old name still wakes it.
 export function namesDancho(text: string): boolean {
-  return /данч|дънч|dancho/i.test(text);
+  return /(^|[^а-яё])дин[оа]?($|[^а-яё])|\bdino\b|данч|дънч|dancho/i.test(text);
 }
 
 export class Addressed {

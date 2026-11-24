@@ -10,7 +10,7 @@ export function AdminHelp() {
   const load = () => api.admin.help().then(setResults, (e: Error) => setResults(e.message));
   return (
     <details className="mb-10 rounded-[10px] border border-line" onToggle={(e) => e.currentTarget.open && results === null && void load()}>
-      <summary className="kicker cursor-pointer px-4 py-3 select-none">Help Dancho answers</summary>
+      <summary className="kicker cursor-pointer px-4 py-3 select-none">Help Dino answers</summary>
       <div className="border-t border-line px-4 py-4">
         {results === null ? (
           <span className="spinner" aria-label="Loading" />

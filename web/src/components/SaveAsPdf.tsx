@@ -68,8 +68,8 @@ export function pageOf(body: string, sources: Source[], lang: string, sourcesLab
     month: "long",
     year: "numeric",
   });
-  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>dancho</title><style>${STYLE}</style></head>
-<body><header><b>dancho.</b><span>${escape(date)}</span></header><main>${body}${listed}</main></body></html>`;
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>dino</title><style>${STYLE}</style></head>
+<body><header><b>dino.</b><span>${escape(date)}</span></header><main>${body}${listed}</main></body></html>`;
 }
 
 export function print(html: string) {
@@ -105,7 +105,7 @@ h1, h2, h3 { line-height: 1.25; margin: 14pt 0 6pt; break-after: avoid; }
 h1 { font-size: 18pt; } h2 { font-size: 14pt; } h3 { font-size: 12pt; }
 p, ul, ol { margin: 0 0 8pt; }
 a { color: inherit; text-decoration: none; }
-a.cite { font-size: 7.5pt; vertical-align: super; color: #8a5a3c; }
+a.cite { font-size: 7.5pt; vertical-align: super; color: #b0440c; }
 table { border-collapse: collapse; width: 100%; margin: 8pt 0; font-size: 10pt; break-inside: avoid; }
 th, td { border: 1px solid #ccc; padding: 4pt 6pt; text-align: left; vertical-align: top; }
 th { background: #f3f2ef; }

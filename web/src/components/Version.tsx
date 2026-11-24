@@ -28,7 +28,7 @@ export function useRelease() {
 // One line while the page and the API are the same release; both when they differ.
 export function Version({ server, stale }: { server: Release | null; stale: boolean }) {
   return (
-    <p className="label text-faint select-all" title="dancho release">
+    <p className="label text-faint select-all" title="dino release">
       {stale && server ? `web ${tag(WEB)} · api ${tag(server)}` : tag(WEB)}
     </p>
   );
