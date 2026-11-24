@@ -67,7 +67,7 @@ function UserTurn({ turn }: { turn: Turn }) {
       {!!turn.images?.length && <Photos images={turn.images} />}
       {!!turn.files?.length && <FileChips files={turn.files} />}
       {text && (
-        <div className="max-w-[85%] rounded-[10px] border border-line bg-inset px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+        <div className="max-w-[85%] rounded-[10px] border border-person/30 bg-wash-person px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">
           {text}
         </div>
       )}

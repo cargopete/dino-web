@@ -94,7 +94,7 @@ export function CameraDialog({ onShot, onClose }: Props) {
           type="button"
           onClick={shoot}
           disabled={!ready || !!error}
-          className="self-center rounded-[8px] bg-accent px-5 py-2 text-sm font-medium text-bg transition active:scale-[0.98] disabled:bg-inset disabled:text-faint"
+          className="self-center rounded-[8px] bg-person px-5 py-2 text-sm font-medium text-bg transition active:scale-[0.98] disabled:bg-inset disabled:text-faint"
         >
           {t.shutter}
         </button>

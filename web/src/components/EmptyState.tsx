@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { Mode } from "@/lib/useChats";
+import { DinoArt } from "./DinoArt";
 import { IconGhost, IconLock } from "./Icons";
 
 const SHOWN = 4;
@@ -29,7 +30,7 @@ export function EmptyState({
   const { t } = useI18n();
   const day = useSyncExternalStore(never, () => Math.floor(Date.now() / 86_400_000), () => 0);
   const copy = {
-    kept: { kicker: "dino", title: t.heroTitle, body: t.heroBody },
+    kept: { kicker: "dino web", title: t.heroTitle, body: t.heroBody },
     ghost: { kicker: t.ghostChat, title: t.ghostTitle, body: t.ghostBody },
     sensitive: { kicker: t.sensitiveChat, title: t.sensitiveTitle, body: t.sensitiveBody },
   }[mode];
@@ -37,6 +38,7 @@ export function EmptyState({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="rise mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-10 sm:px-6">
+        {mode === "kept" && <DinoArt className="mb-6" />}
         <p className="kicker mb-3 flex items-center gap-2">
           {mode !== "kept" && <Icon width={14} height={14} />}
           {copy.kicker}

@@ -112,7 +112,7 @@ export function Sidebar({
             onClick={onNew}
             className="font-mono text-sm font-medium tracking-[0.04em] text-ink transition-colors hover:text-accent"
           >
-            dino<span className="text-accent">.</span>
+            dino web<span className="text-person">.</span>
           </Link>
           <div className="flex items-center gap-1">
             {/* An installed app has no reload of its own, and keeps an old release until asked. */}
