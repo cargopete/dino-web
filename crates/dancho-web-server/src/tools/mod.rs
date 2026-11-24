@@ -1,3 +1,4 @@
+pub mod bgmamma;
 pub mod clock;
 pub mod fares;
 pub mod fetch;
@@ -30,6 +31,7 @@ pub struct Tools {
     weather: weather::OpenMeteo,
     news: news::Feeds,
     extractor: Option<crate::docs::Extractor>,
+    forum: bgmamma::Forum,
 }
 
 /// What a call produced, before it is numbered against the reply's sources.
@@ -84,7 +86,22 @@ impl Tools {
             weather: weather::OpenMeteo::default(),
             news: news::Feeds::default(),
             extractor: None,
+            forum: bgmamma::Forum::default(),
         }
+    }
+
+    /// Reads the forum through `forum` instead of the site itself.
+    #[cfg(test)]
+    pub fn with_forum(mut self, forum: bgmamma::Forum) -> Self {
+        self.forum = forum;
+        self
+    }
+
+    /// The БГ-мама pass, beside whatever the model searches for itself.
+    pub async fn bg_mamma(&self, question: &str, budget: bgmamma::Budget) -> bgmamma::Found {
+        self.forum
+            .pass(self.serper.as_ref(), question, budget)
+            .await
     }
 
     /// Lets `web_fetch` read PDFs and spreadsheets, with the reader uploads use.
@@ -320,9 +337,16 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
         Raw::Search(mut results) => {
             let first = sources.len() + 1;
             let mut new_sources = Vec::new();
-            results
-                .organic
-                .retain(|hit| !sources.iter().any(|s| s.url == hit.url));
+            // A topic the БГ-мама pass already read is cited there, by its posts.
+            let read_topics: Vec<u64> = sources
+                .iter()
+                .filter(|s| s.origin == crate::db::Origin::Bgmamma)
+                .filter_map(|s| bgmamma::topic_id(&s.url))
+                .collect();
+            results.organic.retain(|hit| {
+                !sources.iter().any(|s| s.url == hit.url)
+                    && !bgmamma::topic_id(&hit.url).is_some_and(|id| read_topics.contains(&id))
+            });
             for hit in &results.organic {
                 new_sources.push(hit.clone());
             }
@@ -347,6 +371,7 @@ pub fn finish(raw: Raw, sources: &mut Vec<Source>, lang: Lang) -> Done {
                     snippet: String::new(),
                     image: page.image.clone(),
                     read: true,
+                    ..Source::default()
                 };
                 sources.push(source.clone());
                 (sources.len(), vec![source])
@@ -440,7 +465,11 @@ fn forecast_done(forecast: weather::Forecast, sources: &mut Vec<Source>) -> Done
 
 /// The source's number, adding it when it is not cited yet. What is cited
 /// this way was given to the model whole, so it counts as read.
-fn cite(source: &Source, sources: &mut Vec<Source>, new_sources: &mut Vec<Source>) -> usize {
+pub(crate) fn cite(
+    source: &Source,
+    sources: &mut Vec<Source>,
+    new_sources: &mut Vec<Source>,
+) -> usize {
     if let Some(index) = sources.iter().position(|s| s.url == source.url) {
         sources[index].read = true;
         return index + 1;

@@ -190,6 +190,47 @@ pub async fn fetch_with(raw: &str, language: &str, reach: Reach) -> Result<Fetch
     Err(format!("more than {MAX_REDIRECTS} redirects"))
 }
 
+/// A page's HTML as it came, in its own encoding decoded, for a reader that
+/// parses the markup itself. Only public addresses, as for `fetch`.
+pub async fn fetch_html(raw: &str, user_agent: &str) -> Result<String, String> {
+    let mut url = Url::parse(raw).map_err(|error| format!("not a URL: {error}"))?;
+    for _ in 0..=MAX_REDIRECTS {
+        let (host, addrs) = public_addrs(&url).await?;
+        let client = reqwest::Client::builder()
+            .redirect(redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .user_agent(user_agent)
+            .resolve_to_addrs(&host, &addrs)
+            .build()
+            .map_err(|error| format!("could not build a client: {error}"))?;
+        let response = client
+            .get(url.clone())
+            .header(reqwest::header::ACCEPT_LANGUAGE, "bg-BG,bg;q=0.9")
+            .send()
+            .await
+            .map_err(|error| format!("request failed: {error}"))?;
+        if response.status().is_redirection() {
+            let location = location(response.headers()).ok_or("redirect without a location")?;
+            url = url
+                .join(location)
+                .map_err(|error| format!("bad redirect: {error}"))?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(format!("the page returned {}", response.status()));
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("text/html")
+            .to_ascii_lowercase();
+        let (body, _) = read_capped(response, MAX_DOWNLOAD).await?;
+        return Ok(decode(&content_type, &body));
+    }
+    Err(format!("more than {MAX_REDIRECTS} redirects"))
+}
+
 /// The `filename*` or `filename` of a Content-Disposition, without its path.
 fn attachment_name(headers: &reqwest::header::HeaderMap) -> Option<String> {
     let value = std::str::from_utf8(
