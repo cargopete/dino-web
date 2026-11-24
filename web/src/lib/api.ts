@@ -244,6 +244,8 @@ export type Outgoing = {
   texts?: { name: string; text: string }[];
   call?: boolean;
   research?: boolean;
+  // The БГ-мама switch: the forum is read as well, and cited apart.
+  bgmamma?: boolean;
   // The document open beside the chat, which "this" may mean.
   document?: string;
   socratic?: boolean;
@@ -286,7 +288,7 @@ export async function* continueReply(id: string, lang: Lang, signal: AbortSignal
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files, sensitive, texts, call, research, socratic, document, plan }: Outgoing,
+  { content, model, images, files, sensitive, texts, call, research, bgmamma, socratic, document, plan }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
@@ -303,6 +305,7 @@ export async function* sendMessage(
       texts: texts?.length ? texts : undefined,
       call: call || undefined,
       research: research || undefined,
+      bgmamma: bgmamma || undefined,
       socratic,
       document,
       plan,

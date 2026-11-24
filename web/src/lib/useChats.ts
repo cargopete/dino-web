@@ -12,7 +12,7 @@ export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split"
 // `local` are files a sensitive chat reads in the browser instead of uploading.
 // A call hears the reply as it streams; `restart` means it is being followed again from the start.
 export type Listener = { event: (ev: StreamEvent) => void; restart: () => void };
-export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener; research?: boolean; socratic?: boolean; document?: string; plan?: string[] };
+export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener; research?: boolean; bgmamma?: boolean; socratic?: boolean; document?: string; plan?: string[] };
 // A sensitive chat is a ghost chat whose private details are masked in the tab.
 export type Mode = "kept" | "ghost" | "sensitive";
 
@@ -326,7 +326,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   }, [route, refresh]);
 
   const send = useCallback(
-    async (content: string, { model, images = [], files = [], local = [], call, listen, research, socratic, document: openDocument, plan }: SendExtras = {}) => {
+    async (content: string, { model, images = [], files = [], local = [], call, listen, research, bgmamma, socratic, document: openDocument, plan }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
         try {
@@ -401,7 +401,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       try {
         const outgoing = masker
           ? { content: sent, model, sensitive: true, texts, call }
-          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id), call, research, socratic, document: openDocument, plan };
+          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id), call, research, bgmamma, socratic, document: openDocument, plan };
         let finished = false;
         let asked = false;
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {

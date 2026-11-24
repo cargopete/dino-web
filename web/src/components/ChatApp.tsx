@@ -67,11 +67,11 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const allModels = useModels();
   const names = Object.fromEntries(allModels.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
   const [socraticNext, setSocraticNext] = useState(false);
-  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = [], research = false) => {
+  const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = [], research = false, bgmamma = false) => {
     // A new chat has no row to keep the switch on until its first message makes one.
     const fresh = !c.activeId && socraticNext;
     if (fresh) setSocraticNext(false);
-    void c.send(text, { model: models.current?.key, images, files, local, research, socratic: fresh || undefined, document: openDoc?.id });
+    void c.send(text, { model: models.current?.key, images, files, local, research, bgmamma, socratic: fresh || undefined, document: openDoc?.id });
   };
   const { t, chatTitle } = useI18n();
   // The plan as the person left it; the notice question must come from this tap.

@@ -2,7 +2,8 @@
 
 // `image` is the picture a read page names for itself, such as a product photo.
 // `read`: the model was given the page itself, not only a search result's line about it.
-export type Source = { title: string; url: string; snippet: string; image?: string; read?: boolean };
+// `origin`: "bgmamma" when the БГ-мама switch read it; absent for everything else.
+export type Source = { title: string; url: string; snippet: string; image?: string; read?: boolean; origin?: "bgmamma" };
 
 export type ImageRef = { id: string; url: string };
 

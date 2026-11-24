@@ -33,7 +33,7 @@ type Doc = { key: number; name: string; kind: FileKind | string; status: Status;
 
 type Props = {
   busy: boolean;
-  onSend: (text: string, images: ImageRef[], files: FileRef[], local: File[], research: boolean) => void;
+  onSend: (text: string, images: ImageRef[], files: FileRef[], local: File[], research: boolean, bgmamma: boolean) => void;
   onStop: () => void;
   autoFocusKey: string;
   models: Models;
@@ -56,6 +56,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
   const [note, setNote] = useState<string | null>(null);
   // One long, cited report for the next message, then off again.
   const [research, setResearch] = useState(false);
+  const [bgmamma, setBgmamma] = useState(false);
   // Socratic stays on for the chat, so its explanation shows only after a tap, until the next send.
   const [socraticHint, setSocraticHint] = useState(false);
   const { t, lang } = useI18n();
@@ -205,8 +206,9 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
   const submit = (researched = research) => {
     if (!sendable) return;
     dictation.stop();
-    onSend(text.trim(), ready, readyDocs, local, researched && !ghost);
+    onSend(text.trim(), ready, readyDocs, local, researched && !ghost, bgmamma && !ghost);
     setResearch(false);
+    setBgmamma(false);
     setSocraticHint(false);
     setText("");
     photos.forEach((p) => URL.revokeObjectURL(p.preview));
@@ -381,6 +383,17 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
                 {t.research}
               </button>
             )}
+            {!ghost && (
+              <button
+                type="button"
+                onClick={() => setBgmamma((on) => !on)}
+                aria-pressed={bgmamma}
+                title={t.bgmammaHint}
+                className={`min-h-9 rounded-[6px] border px-1.5 py-1 font-mono sm:min-h-0 sm:px-2 text-[0.7rem] tracking-[0.06em] transition ${bgmamma ? "border-pink-line bg-wash-pink text-pink hover:bg-wash-pink-hi" : "border-transparent text-muted hover:text-ink"}`}
+              >
+                {t.bgmamma}
+              </button>
+            )}
             {socratic && (
               <button
                 type="button"
@@ -428,6 +441,11 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
         </div>
       </div>
       {!ghost && research && <p className={aside}>{t.researchOn}</p>}
+      {!ghost && bgmamma && (
+        <p role="status" className={aside}>
+          {t.bgmammaOn}
+        </p>
+      )}
       {quick && (
         <p className={aside}>
           {t.researchUnneeded}
