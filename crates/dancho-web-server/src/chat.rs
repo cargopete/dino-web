@@ -81,6 +81,9 @@ impl Limits {
 /// cited them stays, and a follow-up searches again. Keeping even four pages
 /// made a one-word "thanks" cost 34k input tokens.
 const KEEP_RECENT_RESULTS: usize = 0;
+/// Except small ones, such as a food diary, the weather or a price: they cost
+/// little, and a follow-up should see what was saved without calling again.
+const KEEP_RESULT_BYTES: usize = 1_024;
 /// Messages whose photos stay in the history as pixels; older ones keep their ids only.
 const KEEP_RECENT_PHOTOS: usize = 2;
 /// Failed page reads given back to a reply, at most.
@@ -2517,7 +2520,7 @@ impl Engine {
         chat: &str,
         reply: &str,
     ) -> anyhow::Result<()> {
-        let _ = session.elide_tool_results(KEEP_RECENT_RESULTS);
+        let _ = session.elide_tool_results(KEEP_RECENT_RESULTS, KEEP_RESULT_BYTES);
         match session.export_state() {
             Ok(mut state) => {
                 drop_old_photos(&mut state.payload, KEEP_RECENT_PHOTOS);
