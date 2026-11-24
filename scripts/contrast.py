@@ -26,7 +26,7 @@ def blend(fg, a, bg):
 
 MODES = {
     "dark": dict(
-        bg="#14121a", elev="#1b1823", code="#17151e", inset="#231f2c",
+        bg="#14110d", elev="#1c1813", code="#18140f", inset="#241f18",
         text="#ece9e3", muted="#c4a882", faint="#9a958d",
         accent="#b79be0", accent_ink="#d9c9f2", person="#e8944a", person_ink="#f4c08f",
         rust="#eb5757", ok="#8fbf8a", warn="#d8b45a", pink="#f9a8d4",
@@ -36,7 +36,7 @@ MODES = {
         },
     ),
     "light": dict(
-        bg="#fbfaf8", elev="#ffffff", code="#f6f4f2", inset="#f1eef3",
+        bg="#fbfaf8", elev="#ffffff", code="#f6f3ee", inset="#f2efea",
         text="#2a2824", muted="#6e5534", faint="#6a655e",
         accent="#6a3fa8", accent_ink="#55308a", person="#a3521a", person_ink="#85410f",
         rust="#c0362c", ok="#3c7343", warn="#7d5c0c", pink="#be185d",
