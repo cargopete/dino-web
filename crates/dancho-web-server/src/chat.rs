@@ -1531,6 +1531,10 @@ impl Engine {
                 db::set_truncated(&self.pool, &reply.id, true).await?;
                 reply.truncated = true;
             }
+            if model != ask.model {
+                db::set_instead_of(&self.pool, &reply.id, &ask.model).await?;
+                reply.instead_of = Some(ask.model.clone());
+            }
             // A drafted plan is not history: the research it starts reads it as text.
             if let (Ending::Finished, Some(session), false) =
                 (&ending, session.as_mut(), research.drafted())
@@ -1954,6 +1958,12 @@ impl Engine {
         if let Ending::Failed(reason) = &primary.ending {
             tracing::warn!(chat = %ask.chat.id, "{} failed, {backup} answers: {reason}", primary.model);
             notes.push(format!("{} failed: {reason}", primary.model));
+        } else if won == backup {
+            notes.push(format!(
+                "{} silent for {:.1} s, so {backup} was asked alongside and answered first",
+                ask.model,
+                after.as_secs_f64()
+            ));
         }
         Ok((second, notes))
     }

@@ -133,6 +133,7 @@ const en = {
   deleteAccountFailed: "Could not delete the account",
   admin: "Admin",
   chorus: "Chorus",
+  insteadOf: (model: string) => `in place of ${model}`,
   chorusTitle: (n: number) => `One question, ${n} models`,
   chorusBody:
     "Every model answers the same question side by side, searching the web for news and recent facts where it needs to, without memory. Then Opus sets out what all of them say is true, and where they disagree.",
@@ -800,6 +801,7 @@ const bg: Strings = {
   deleteAccountFailed: "Профилът не можа да бъде изтрит",
   admin: "Админ",
   chorus: "Хор",
+  insteadOf: (model: string) => `вместо ${model}`,
   chorusTitle: (n: number) => `Един въпрос, ${n} модела`,
   chorusBody:
     "Всеки модел отговаря на същия въпрос, един до друг, като търси в мрежата новини и актуални факти, когато му трябват, без памет. След това Opus излага какво всички твърдят като вярно и къде се разминават.",

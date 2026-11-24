@@ -257,6 +257,7 @@ pub const CHORUS: &str = "chorus";
 struct Run {
     started: Option<Instant>,
     ended: Option<(Instant, String)>,
+    searches: u32,
 }
 
 /// Passes chorus's lines on whole, with a keep-alive line in any quiet spell, and
@@ -301,9 +302,16 @@ fn relay(upstream: reqwest::Response, user: String, what: &'static str) -> Respo
             .iter()
             .map(|(model, r)| {
                 let start = r.started.unwrap_or(begun);
+                let searches = r.searches;
                 match &r.ended {
-                    Some((at, how)) => format!("{model} {how} {:.1}s", (*at - start).as_secs_f64()),
-                    None => format!("{model} unfinished {:.1}s", start.elapsed().as_secs_f64()),
+                    Some((at, how)) => format!(
+                        "{model} {how} {:.1}s, {searches} searches",
+                        (*at - start).as_secs_f64()
+                    ),
+                    None => format!(
+                        "{model} unfinished {:.1}s, {searches} searches",
+                        start.elapsed().as_secs_f64()
+                    ),
                 }
             })
             .collect();
@@ -343,6 +351,7 @@ fn note(run: &str, models: &mut Vec<(String, Run)>, line: &str) {
     entry.started.get_or_insert_with(Instant::now);
     match kind {
         "done" => entry.ended = Some((Instant::now(), "done".into())),
+        "searching" => entry.searches += 1,
         "error" => {
             let text = event["text"].as_str().unwrap_or_default();
             tracing::warn!(run = %run, model = %model, "chorus model failed: {text}");

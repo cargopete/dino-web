@@ -92,7 +92,12 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
   return (
     <StudyContext value={study}>
     <article ref={article} className="turn min-w-0">
-      {turn.model && <p className="label mb-2 text-faint">{names[turn.model] ?? (turn.model === "chorus" ? t.chorus : turn.model)}</p>}
+      {turn.model && (
+        <p className="label mb-2 text-faint">
+          {names[turn.model] ?? (turn.model === "chorus" ? t.chorus : turn.model)}
+          {turn.insteadOf && ` · ${t.insteadOf(names[turn.insteadOf] ?? turn.insteadOf)}`}
+        </p>
+      )}
       {turn.parts.map((p, i) => {
         if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? wholeWords(withoutCites(withoutSuggestions(p.text))) : p.text} streaming={turn.streaming} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;
