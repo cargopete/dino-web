@@ -166,6 +166,25 @@ pub struct Source {
     /// Its text was given to the model, not only a search result's line about it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read: bool,
+    #[serde(default, skip_serializing_if = "Origin::is_general")]
+    pub origin: Origin,
+}
+
+/// Which part of a reply found a source: the БГ-мама pass, or everything else,
+/// which would have been there with the switch off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    #[default]
+    General,
+    Bgmamma,
+}
+
+impl Origin {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_general(&self) -> bool {
+        *self == Self::General
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

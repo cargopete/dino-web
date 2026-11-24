@@ -1,4 +1,5 @@
 import { useContext, useState } from "react";
+import { byOrigin, type Numbered } from "@/lib/bgmamma";
 import { useI18n } from "@/lib/i18n";
 import type { Source } from "@/lib/types";
 import { hostOf, isProjectFile } from "@/lib/url";
@@ -23,14 +24,38 @@ export function Sources({ sources }: { sources: Source[] }) {
           ))}
         </span>
       </summary>
-      <ol className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {sources.map((s, i) => (
-          <li key={s.url}>
-            <SourceCard source={s} n={i + 1} />
-          </li>
-        ))}
-      </ol>
+      <Grouped sources={sources} />
     </details>
+  );
+}
+
+function Grouped({ sources }: { sources: Source[] }) {
+  const { t } = useI18n();
+  const { forum, other } = byOrigin(sources);
+  if (!forum.length) return <Cards items={other} />;
+  return (
+    <>
+      <p className="mt-3 w-fit rounded-[6px] border border-pink-line bg-wash-pink px-2 py-0.5 font-mono text-[0.7rem] tracking-[0.06em] text-pink">{t.bgmammaSources}</p>
+      <Cards items={forum} />
+      {other.length > 0 && (
+        <>
+          <p className="mt-4 font-mono text-[0.7rem] tracking-[0.06em] text-muted">{t.otherSources}</p>
+          <Cards items={other} />
+        </>
+      )}
+    </>
+  );
+}
+
+function Cards({ items }: { items: Numbered[] }) {
+  return (
+    <ol className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      {items.map(({ source, n }) => (
+        <li key={source.url}>
+          <SourceCard source={source} n={n} />
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -108,7 +133,7 @@ function SourceCard({ source, n }: { source: Source; n: number }) {
       onClick={(e) => {
         if (view && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && view(source)) e.preventDefault();
       }}
-      className="group flex h-full flex-col gap-1.5 rounded-[10px] border border-line bg-elev px-3 py-2.5 transition-colors duration-200 hover:border-line-hi"
+      className={`group flex h-full flex-col gap-1.5 rounded-[10px] border bg-elev px-3 py-2.5 transition-colors duration-200 ${source.origin === "bgmamma" ? "border-pink-line" : "border-line hover:border-line-hi"}`}
     >
       <span className="line-clamp-2 text-sm leading-snug text-ink group-hover:text-accent">{source.title || host}</span>
       <span className="mt-auto flex min-w-0 items-center gap-1.5 text-xs text-muted">

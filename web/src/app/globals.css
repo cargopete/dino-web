@@ -19,6 +19,10 @@
   --pale-blue-bg: rgba(139, 184, 220, 0.12);
   --pale-rust-bg: rgba(205, 133, 96, 0.12);
   --pale-green-bg: rgba(134, 181, 146, 0.12);
+  --pink: #f9a8d4;
+  --pink-line: rgba(244, 114, 182, 0.55);
+  --pale-pink-bg: rgba(244, 114, 182, 0.14);
+  --pale-pink-bg-hi: rgba(244, 114, 182, 0.22);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: dark;
 }
@@ -42,6 +46,10 @@
     --pale-blue-bg: #e1f3fe;
     --pale-rust-bg: #f7ebe4;
     --pale-green-bg: #edf3ec;
+    --pink: #be185d;
+    --pink-line: #f472b6;
+    --pale-pink-bg: #fce7f3;
+    --pale-pink-bg-hi: #fbdcee;
     color-scheme: light;
   }
 }
@@ -64,6 +72,10 @@
   --color-wash-blue: var(--pale-blue-bg);
   --color-wash-rust: var(--pale-rust-bg);
   --color-wash-green: var(--pale-green-bg);
+  --color-wash-pink: var(--pale-pink-bg);
+  --color-wash-pink-hi: var(--pale-pink-bg-hi);
+  --color-pink: var(--pink);
+  --color-pink-line: var(--pink-line);
   --font-sans: var(--font-space-grotesk), var(--font-onest), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, "SF Mono", Menlo, monospace;
   --ease-house: var(--ease);
@@ -202,6 +214,8 @@ body {
   border-radius: 4px;
 }
 .md a.cite:hover { background: var(--accent); color: var(--bg); }
+.md a.cite.forum { background: var(--pale-pink-bg); color: var(--pink); }
+.md a.cite.forum:hover { background: var(--pink); color: var(--bg); }
 
 .md .katex { font-size: 1.1em; }
 /* KaTeX's fonts have no Cyrillic, so \text{...} falls through to the reply's own face. */

@@ -14349,3 +14349,164 @@ fn every_dino_crate_is_pinned_to_one_commit() {
         .collect();
     assert_eq!(revs.len(), 1, "dino crates are pinned to {revs:?}");
 }
+
+/// A search that finds one БГ-мама topic and one ordinary page, whatever is asked.
+async fn forum_serper() -> String {
+    let app = Router::new().route(
+        "/search",
+        axum::routing::post(|| async {
+            axum::Json(json!({
+                "organic": [
+                    { "title": "Бебето не спи", "link": "https://www.bg-mamma.com/?topic=900001.15",
+                      "snippet": "форум" },
+                    { "title": "Сън при бебета", "link": "https://health.example/sleep",
+                      "snippet": "съвети" }
+                ]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/search")
+}
+
+/// bg-mamma.com as the checked-in pages of one topic, counting what is asked of it.
+fn fixture_forum(asked: Arc<Mutex<Vec<String>>>) -> crate::tools::bgmamma::Forum {
+    let page = |bytes: &[u8]| encoding_rs::WINDOWS_1251.decode(bytes).0.into_owned();
+    crate::tools::bgmamma::Forum::with_fetch(
+        Arc::new(move |url: String| {
+            asked.lock().unwrap().push(url.clone());
+            let body = if url.ends_with("/robots.txt") {
+                Ok("User-agent: *\nAllow: /\n".to_owned())
+            } else if url.ends_with("?topic=900001") {
+                Ok(page(include_bytes!("tools/fixtures/bgmamma_topic.html")))
+            } else if url.ends_with("?topic=900001.15") {
+                Ok(page(include_bytes!("tools/fixtures/bgmamma_topic_15.html")))
+            } else {
+                Err("the page returned 404 Not Found".to_owned())
+            };
+            Box::pin(async move { body })
+        }),
+        std::time::Duration::ZERO,
+    )
+}
+
+async fn forum_chat(bgmamma: bool) -> (Vec<(String, Value)>, Arc<Factory>, Vec<String>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let reply = "Майки разказват, че ранен час за лягане помага \
+                 [1](https://www.bg-mamma.com/?topic=900001.msg51770001#msg51770001).";
+    let factory = scripted(vec![vec![saying(reply)]]);
+    let tools = Tools::new(Some(Serper::with_endpoint(
+        "test-key".into(),
+        forum_serper().await,
+    )))
+    .with_forum(fixture_forum(asked.clone()));
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, tools, factory.clone()));
+    let chat = new_chat(&app).await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Как да оправим съня на бебето?", "bgmamma": bgmamma })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = asked.lock().unwrap().clone();
+    (sse_events(&body), factory, asked)
+}
+
+#[tokio::test]
+async fn the_bg_mamma_switch_reads_the_forum_and_cites_it_apart() {
+    let (events, factory, asked) = forum_chat(true).await;
+    assert_eq!(
+        asked,
+        [
+            "https://www.bg-mamma.com/robots.txt",
+            "https://www.bg-mamma.com/?topic=900001",
+            "https://www.bg-mamma.com/?topic=900001.15"
+        ],
+        "both pages of the topic, and nothing else on the site"
+    );
+    let step = events
+        .iter()
+        .find(|(name, data)| name == "tool_done" && data["id"] == "bg-mamma")
+        .expect("the forum pass is shown as a step");
+    assert_eq!(step.1["ok"], true);
+    assert!(
+        step.1["summary"].as_str().unwrap().starts_with("1 topic, "),
+        "{}",
+        step.1
+    );
+
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::User { content } = &inputs[0] else {
+        panic!("the question goes first: {inputs:?}");
+    };
+    assert!(content.contains("[What the БГ-мама switch read"));
+    assert!(content.contains("https://www.bg-mamma.com/?topic=900001.msg51770000#msg51770000"));
+    assert!(
+        !content.contains("0888"),
+        "a phone number never reaches the model"
+    );
+    assert!(
+        content.contains("потребител"),
+        "a post about a child's health is not tied to its author"
+    );
+    assert!(content.ends_with("Как да оправим съня на бебето?"));
+
+    let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+    let sources = done["sources"].as_array().unwrap();
+    assert!(!sources.is_empty());
+    assert!(
+        sources.iter().all(|s| s["origin"] == "bgmamma"),
+        "{sources:?}"
+    );
+}
+
+#[tokio::test]
+async fn with_the_switch_off_the_forum_is_never_asked() {
+    let (events, factory, asked) = forum_chat(false).await;
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(!events.iter().any(|(_, data)| data["id"] == "bg-mamma"));
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::User { content } = &inputs[0] else {
+        panic!("{inputs:?}");
+    };
+    assert!(!content.contains("БГ-мама"));
+}
+
+#[test]
+fn a_general_hit_on_a_topic_the_forum_pass_read_is_cited_once() {
+    let mut sources = vec![db::Source {
+        url: "https://www.bg-mamma.com/?topic=900001.msg51770000#msg51770000".into(),
+        origin: db::Origin::Bgmamma,
+        ..db::Source::default()
+    }];
+    let results = crate::tools::search::SearchResults {
+        organic: vec![
+            db::Source {
+                url: "https://www.bg-mamma.com/?topic=900001.15".into(),
+                ..db::Source::default()
+            },
+            db::Source {
+                url: "https://www.bg-mamma.com/?topic=12".into(),
+                ..db::Source::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let done = crate::tools::finish(
+        crate::tools::Raw::Search(results),
+        &mut sources,
+        crate::lang::Lang::Bg,
+    );
+    let urls: Vec<&str> = done.new_sources.iter().map(|s| s.url.as_str()).collect();
+    assert_eq!(urls, ["https://www.bg-mamma.com/?topic=12"]);
+    assert_eq!(
+        done.new_sources[0].origin,
+        db::Origin::General,
+        "found by ordinary search"
+    );
+}

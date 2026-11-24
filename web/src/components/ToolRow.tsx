@@ -67,6 +67,9 @@ function describe(tool: Tool, t: Strings): { verb: string; object: string } {
   if (tool.name === "news") {
     return { verb: running ? t.readingHeadlines : t.readHeadlines, object: "" };
   }
+  if (tool.name === "bg_mamma") {
+    return { verb: running ? t.readingBgmamma : t.readBgmamma, object: "" };
+  }
   if (tool.name === "weather") {
     return { verb: running ? t.checkingWeather : t.checkedWeather, object: tool.input.place ?? "" };
   }

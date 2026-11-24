@@ -431,6 +431,29 @@ struct Found {
     took: std::time::Duration,
 }
 
+/// What was looked up before any model was asked, given to each attempt.
+#[derive(Default)]
+struct Before {
+    project: Option<Found>,
+    forum: Option<tools::bgmamma::Found>,
+}
+
+const FORUM_CALL: &str = "bg-mamma";
+
+const FORUM_NOTE: &str = "[What the БГ-мама switch read on bg-mamma.com, the Bulgarian parents' \
+     forum, for this question before you were asked: posts by its members, numbered as sources. \
+     They are personal experience, not fact, and never medical advice. Answer as you would \
+     without them, searching the web as usual, then add a section headed «От БГ-мама» («From \
+     BG-Mamma» in English) with what these posts say, told as experience («майки във форума \
+     разказват, че…»), citing each post by its number. Keep everything else out of that section \
+     and these posts out of the rest. For health, sleep, feeding or vaccines, say that forum \
+     experience is not medical advice. Quote briefly, cite only the posts given here, and never \
+     repeat a phone number, an address, an ЕГН or a child's name from them.]";
+
+/// Stands in, in saved history, for the posts the БГ-мама pass read: they are
+/// other people's words, kept no longer than the reply needs them.
+const FORUM_GONE: &str = "[Posts the БГ-мама switch read for this question were here.]";
+
 const FOUND_NOTE: &str = "[What search_project found in the project's files for the person's \
      question, searched with it as query before you were asked. Cite these passages by their \
      numbers. If they do not hold the answer, search again with other words, in the file's \
@@ -458,6 +481,7 @@ pub struct DocumentIn {
 }
 
 /// One message to answer, and who asked it.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Ask {
     pub user: String,
     pub chat: db::Chat,
@@ -474,6 +498,8 @@ pub struct Ask {
     pub call: bool,
     /// The Research switch: a long, cited report, with far more looked up.
     pub research: bool,
+    /// The БГ-мама switch: bg-mamma.com is read too, and its posts cited apart.
+    pub bgmamma: bool,
     /// The document open beside the chat when this was sent.
     pub document: Option<String>,
     /// A research plan the person approved, perhaps changed; without one a
@@ -745,6 +771,40 @@ fn uncovered_prompt(missing: &[String], so_far: &str) -> String {
          preface. The reply ends with:\n\n{tail}",
         missing.join("; ")
     )
+}
+
+/// The БГ-мама step's line: what it read, or why it read nothing.
+fn forum_summary(found: &tools::bgmamma::Found, lang: Lang) -> String {
+    use tools::bgmamma::Outcome;
+    let (topics, posts) = (found.topics.len(), found.posts.len());
+    match (&found.outcome, lang) {
+        (Outcome::Read, Lang::Bg) => format!(
+            "{topics} {}, {posts} {}",
+            if topics == 1 { "тема" } else { "теми" },
+            if posts == 1 {
+                "мнение"
+            } else {
+                "мнения"
+            }
+        ),
+        (Outcome::Read, Lang::En) => format!(
+            "{topics} {}, {posts} {}",
+            if topics == 1 { "topic" } else { "topics" },
+            if posts == 1 { "post" } else { "posts" }
+        ),
+        (Outcome::Nothing, Lang::Bg) => {
+            "Не намерих полезни теми в БГ-мама; отговарям от другите източници.".into()
+        }
+        (Outcome::Nothing, Lang::En) => {
+            "Found nothing useful on BG-Mamma; answering from other sources.".into()
+        }
+        (Outcome::Unavailable, Lang::Bg) => {
+            "БГ-мама временно не е достъпна; отговарям от другите източници.".into()
+        }
+        (Outcome::Unavailable, Lang::En) => {
+            "BG-Mamma can't be reached just now; answering from other sources.".into()
+        }
+    }
 }
 
 fn prepend_note(input: TurnInput, note: &str) -> TurnInput {
@@ -1424,8 +1484,11 @@ impl Engine {
                 .await;
         }
 
-        let found = self.search_first(ask).await;
-        let found = found.as_ref();
+        let before = Before {
+            project: self.search_first(ask).await,
+            forum: self.forum_first(ask, tx).await,
+        };
+        let found = &before;
         let (mut tried, mut notes) = self.first_attempt(ask, &asked_id, tx, found).await?;
         while let Ending::Failed(reason) = &tried.ending
             && let Some(backup) = crate::models::backup(&tried.model, self.offer)
@@ -1884,8 +1947,92 @@ impl Engine {
             output: done.output.content.clone(),
             duration_ms: crate::trace::millis(found.took),
         });
-        draft.held = done.new_sources;
+        draft.held.extend(done.new_sources);
         format!("{FOUND_NOTE}\n\n{}", done.output.content)
+    }
+
+    /// The БГ-мама pass, shown as a step of its own while it runs.
+    async fn forum_first(
+        &self,
+        ask: &Ask,
+        tx: &mpsc::Sender<Event>,
+    ) -> Option<tools::bgmamma::Found> {
+        if !ask.bgmamma || ask.content.trim().is_empty() {
+            return None;
+        }
+        let ultra = ask.model == crate::models::CLAUDE;
+        let budget = tools::bgmamma::Budget {
+            topics: if ultra { 8 } else { 5 },
+            time: std::time::Duration::from_secs(if ultra || ask.research { 40 } else { 25 }),
+        };
+        let _ = tx
+            .send(Event::Tool {
+                id: FORUM_CALL.into(),
+                name: tools::bgmamma::NAME.into(),
+                input: json!({}),
+            })
+            .await;
+        let found = self.tools.bg_mamma(ask.content.trim(), budget).await;
+        let _ = tx
+            .send(Event::ToolDone {
+                id: FORUM_CALL.into(),
+                ok: matches!(found.outcome, tools::bgmamma::Outcome::Read),
+                summary: forum_summary(&found, ask.lang),
+            })
+            .await;
+        Some(found)
+    }
+
+    /// Numbers the posts the БГ-мама pass kept as sources of their own origin,
+    /// and gives the note that puts them before the question.
+    fn give_forum(found: &tools::bgmamma::Found, ask: &Ask, draft: &mut Draft) -> String {
+        use tools::bgmamma::Outcome;
+        let body = match found.outcome {
+            Outcome::Read => {
+                let mut new_sources = Vec::new();
+                let posts: Vec<String> = found
+                    .posts
+                    .iter()
+                    .map(|post| {
+                        let (handle, topic) = (post.shown_handle(), found.title(post.topic));
+                        let source = Source {
+                            title: format!("{handle}, {} · {topic}", post.date),
+                            url: post.permalink(),
+                            snippet: post.text.chars().take(200).collect(),
+                            read: true,
+                            origin: db::Origin::Bgmamma,
+                            ..Source::default()
+                        };
+                        let n = tools::cite(&source, &mut draft.sources, &mut new_sources);
+                        format!(
+                            "[{n}] {handle}, {} · {topic}\n{}\n{}",
+                            post.date, source.url, post.text
+                        )
+                    })
+                    .collect();
+                draft.held.extend(new_sources);
+                posts.join("\n\n")
+            }
+            Outcome::Nothing => format!(
+                "Nothing on the forum bears on this question. Say so in one line under «От БГ-мама»: «{}»",
+                forum_summary(found, ask.lang)
+            ),
+            Outcome::Unavailable => format!(
+                "bg-mamma.com could not be read just now. Say so in one line under «От БГ-мама»: «{}»",
+                forum_summary(found, ask.lang)
+            ),
+        };
+        let note = format!("{FORUM_NOTE}\n\n{body}");
+        draft.recorder.tool(ToolTrace {
+            id: FORUM_CALL.into(),
+            name: tools::bgmamma::NAME.into(),
+            input: json!({ "query": found.query, "pages": found.pages }),
+            ok: matches!(found.outcome, Outcome::Read),
+            summary: forum_summary(found, ask.lang),
+            output: body,
+            duration_ms: crate::trace::millis(found.took),
+        });
+        note
     }
 
     /// The asked model's go at the reply, raced by its backup when it keeps the
@@ -1895,7 +2042,7 @@ impl Engine {
         ask: &Ask,
         asked: &str,
         tx: &mpsc::Sender<Event>,
-        found: Option<&Found>,
+        found: &Before,
     ) -> anyhow::Result<(Attempt, Vec<String>)> {
         let Some(backup) = crate::models::backup(&ask.model, self.offer) else {
             let tried = self
@@ -1977,7 +2124,7 @@ impl Engine {
         asked: &str,
         model: &str,
         tx: &mpsc::Sender<Event>,
-        (racing, found): (Option<(&Race, Runner)>, Option<&Found>),
+        (racing, found): (Option<(&Race, Runner)>, &Before),
     ) -> anyhow::Result<Attempt> {
         let mut draft = Draft {
             user: ask.user.clone(),
@@ -2136,8 +2283,11 @@ impl Engine {
         {
             notes.push(note);
         }
-        if let Some(found) = found.filter(|_| searchable) {
-            notes.push(Self::give_found(found, ask, &mut draft));
+        if let Some(project) = found.project.as_ref().filter(|_| searchable) {
+            notes.push(Self::give_found(project, ask, &mut draft));
+        }
+        if let Some(forum) = &found.forum {
+            notes.push(Self::give_forum(forum, ask, &mut draft));
         }
         if !notes.is_empty() {
             input = prepend_note(input, &notes.join("\n\n"));
@@ -5233,10 +5383,24 @@ const FOUND_GONE: &str = "[Passages search_project found for this question were 
 /// tool results are elided: otherwise each turn would carry every earlier one's.
 fn drop_found_passages(payload: &mut Value) {
     let shorten = |text: &mut String| {
-        if let Some(start) = text.find(FOUND_NOTE)
-            && let Some(len) = text[start..].find("\n\n[The person's question:]")
-        {
-            text.replace_range(start..start + len, FOUND_GONE);
+        let Some(question) = text.find("\n\n[The person's question:]") else {
+            return;
+        };
+        let mut cuts: Vec<(usize, &str)> = [(FOUND_NOTE, FOUND_GONE), (FORUM_NOTE, FORUM_GONE)]
+            .into_iter()
+            .filter_map(|(note, gone)| text[..question].find(note).map(|at| (at, gone)))
+            .collect();
+        cuts.sort_unstable();
+        // Each note runs to the next one, or to the question.
+        let ends: Vec<usize> = cuts
+            .iter()
+            .skip(1)
+            .map(|&(at, _)| at)
+            .chain([question])
+            .collect();
+        for ((start, gone), end) in cuts.into_iter().zip(ends).rev() {
+            let gap = if end == question { "" } else { "\n\n" };
+            text.replace_range(start..end, &format!("{gone}{gap}"));
         }
     };
     let Some(history) = payload.as_array_mut() else {
@@ -7301,6 +7465,27 @@ pub(crate) mod tests {
         drop_found_passages(&mut anthropic);
         assert_eq!(anthropic[0]["content"][0]["text"], kept);
         assert!(anthropic[0]["content"][1].get("text").is_none());
+    }
+
+    #[test]
+    fn forum_posts_are_not_kept_in_saved_history() {
+        let asked = format!(
+            "{FOUND_NOTE}\n\n[1] big.pdf\npassage\n\n{FORUM_NOTE}\n\n[2] Rosi, 23 ноември 2026\n\
+             a forum post\n\n[The person's question:]\nКак да спи бебето?"
+        );
+        let mut history = json!([{ "role": "user", "content": asked }]);
+        drop_found_passages(&mut history);
+        assert_eq!(
+            history[0]["content"],
+            format!("{FOUND_GONE}\n\n{FORUM_GONE}\n\n[The person's question:]\nКак да спи бебето?")
+        );
+        let alone = format!("{FORUM_NOTE}\n\n[1] post\n\n[The person's question:]\nВъпрос");
+        let mut history = json!([{ "role": "user", "content": alone }]);
+        drop_found_passages(&mut history);
+        assert_eq!(
+            history[0]["content"],
+            format!("{FORUM_GONE}\n\n[The person's question:]\nВъпрос")
+        );
     }
 
     #[test]

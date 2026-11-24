@@ -368,6 +368,7 @@ async fn delete_chat(
 }
 
 #[derive(Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 struct NewMessage {
     #[serde(default)]
     content: String,
@@ -389,6 +390,9 @@ struct NewMessage {
     /// The Research switch, in a kept chat only.
     #[serde(default)]
     research: bool,
+    /// The БГ-мама switch: the forum is read as well, and cited apart.
+    #[serde(default)]
+    bgmamma: bool,
     /// The document open beside the chat, which "this" may mean.
     #[serde(default)]
     document: Option<String>,
@@ -582,6 +586,7 @@ async fn send_message(
         sensitive: body.sensitive,
         call: body.call,
         research: body.research && !body.call && !engine.ghost,
+        bgmamma: body.bgmamma && !body.call && !body.sensitive && !engine.ghost,
         document: body.document.filter(|_| !engine.ghost),
         plan: body
             .plan

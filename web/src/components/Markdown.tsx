@@ -8,6 +8,7 @@ import { normaliseMath, plugins, rehypePositions } from "@/lib/markdown";
 import { STUDY_LANGUAGES, type StudyKind } from "@/lib/study";
 import { CopyCode } from "./Copy";
 import { ResearchPlan } from "./ResearchPlan";
+import { fromForum } from "@/lib/bgmamma";
 import { SourceViewerContext, preload } from "./SourceViewer";
 import { StudyBlock, StudyContext } from "./Study";
 
@@ -36,7 +37,7 @@ function Link({ href, title, children }: { href?: string; title?: string; childr
   };
   const warm = () => view && href && preload(href);
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" title={title} className={cite ? "cite" : undefined} onClick={open} onPointerEnter={warm} onPointerDown={warm} onFocus={warm}>
+    <a href={href} target="_blank" rel="noopener noreferrer" title={title} className={cite ? (fromForum(href, sources) ? "cite forum" : "cite") : undefined} onClick={open} onPointerEnter={warm} onPointerDown={warm} onFocus={warm}>
       {children}
     </a>
   );
