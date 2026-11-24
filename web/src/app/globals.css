@@ -5,10 +5,10 @@
    (--rust, so the class names did not move; --pale-blue-bg is the lavender wash for the same reason).
    Dark is canonical; light follows the OS. scripts/contrast.py checks every pair against WCAG AA. */
 :root {
-  --bg: #14121a;
-  --bg-elev: #1b1823;
-  --bg-code: #17151e;
-  --bg-inset: #231f2c;
+  --bg: #14110d;
+  --bg-elev: #1c1813;
+  --bg-code: #18140f;
+  --bg-inset: #241f18;
   --border: rgba(236, 233, 227, 0.09);
   --border-hi: rgba(236, 233, 227, 0.17);
   --text: #ece9e3;
@@ -39,9 +39,9 @@
   :root {
     --bg: #fbfaf8;
     --bg-elev: #ffffff;
-    --bg-code: #f6f4f2;
-    --bg-inset: #f1eef3;
-    --border: #e4e0e8;
+    --bg-code: #f6f3ee;
+    --bg-inset: #f2efea;
+    --border: #e5dfd5;
     --border-hi: rgba(42, 40, 36, 0.15);
     /* The CLI's darker inks of the same hues: its dark ones wash out on white. */
     --text: #2a2824;
