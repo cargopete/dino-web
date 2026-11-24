@@ -5,13 +5,13 @@ import { useI18n } from "@/lib/i18n";
 import { IconClose } from "./Icons";
 
 // Bump when there is something new to announce; each device shows it once.
-const ANNOUNCEMENT = "2026-11-24";
+const ANNOUNCEMENT = "2026-11-24-dino-web";
 const KEY = "dancho.news-seen";
 
 const copy = {
   en: {
-    title: "Dancho is now Dino",
-    lead: "A new name and a new look. Nothing else has changed:",
+    title: "Dancho is now Dino Web",
+    lead: "A new name and the look of the dino CLI. The assistant answers to Dino. Nothing else has changed:",
     items: [
       ["Your chats", "Every chat, project and file is where you left it."],
       ["Your account", "Sign in as before, at the same address."],
@@ -20,8 +20,8 @@ const copy = {
     go: "Carry on",
   },
   bg: {
-    title: "Данчо вече е Дино",
-    lead: "Ново име и нов вид. Нищо друго не се променя:",
+    title: "Данчо вече е Dino Web",
+    lead: "Ново име и видът на dino CLI. Асистентът вече се казва Дино. Нищо друго не се променя:",
     items: [
       ["Чатовете ти", "Всеки чат, проект и файл е там, където го остави."],
       ["Профилът ти", "Влизаш както досега, на същия адрес."],
