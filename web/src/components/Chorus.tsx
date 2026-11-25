@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { chorusMakers } from "@/lib/chorusMakers";
 import { ApiError, api, askChorus, chorusModels, chorusSummary, chorusToChat, type ChorusEvent, type ChorusModel } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { LangToggle } from "./LangToggle";
@@ -187,7 +188,7 @@ export function Chorus() {
       <div role="note" className="mb-6 max-w-[60ch] rounded-[10px] border border-rust/40 bg-wash-rust px-4 py-3 text-sm text-ink">
         <p className="label mb-1 text-rust">{t.chorusExpensive}</p>
         <p>{t.chorusCostWarning(models.length + 1)}</p>
-        <p className="mt-1 text-muted">{t.chorusWhere}</p>
+        <p className="mt-1 text-muted">{t.chorusWhere(chorusMakers(models.map((m) => m.name)))}</p>
       </div>
 
       <form

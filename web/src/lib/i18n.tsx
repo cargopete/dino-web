@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { listed } from "./chorusMakers";
 import { amount, pickLang, type Lang } from "./lang";
 
 export type { Lang };
@@ -140,7 +141,7 @@ const en = {
   chorusExpensive: "Expensive",
   chorusCostWarning: (n: number) =>
     `Every question is paid for ${n} times over, once for each model plus the summary, several of them the dearest models there are, and every web search costs extra. The cost is shown when it finishes. It also counts as one of today's messages.`,
-  chorusWhere: "Your question goes to Anthropic, OpenAI, xAI, Moonshot AI and Google (USA, Singapore), and is not kept in your chats.",
+  chorusWhere: (makers: string[]) => `Your question goes to ${listed(makers, "and")} (USA, Singapore), and is not kept in your chats.`,
   chorusQuestion: "Your question",
   chorusPlaceholder: "Ask something you want checked by every model",
   chorusAsk: "Ask them all",
@@ -817,7 +818,7 @@ const bg: Strings = {
   chorusExpensive: "Скъпо",
   chorusCostWarning: (n: number) =>
     `Всеки въпрос се плаща ${n} пъти: по веднъж за всеки модел и за обобщението, а някои от тях са най-скъпите модели изобщо. Всяко търсене в мрежата струва отделно. Цената се показва накрая. Въпросът се брои и като едно от днешните съобщения.`,
-  chorusWhere: "Въпросът ви отива при Anthropic, OpenAI, xAI, Moonshot AI и Google (САЩ, Сингапур) и не се пази в чатовете ви.",
+  chorusWhere: (makers: string[]) => `Въпросът ви отива при ${listed(makers, "и")} (САЩ, Сингапур) и не се пази в чатовете ви.`,
   chorusQuestion: "Вашият въпрос",
   chorusPlaceholder: "Попитайте нещо, което искате да проверите при всички модели",
   chorusAsk: "Попитай всички",
