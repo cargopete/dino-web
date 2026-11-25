@@ -122,7 +122,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
       )}
       {latest && turn.truncated && !turn.streaming && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <p className="label text-muted">{t.cutOff}</p>
+          <p className="label text-muted">{turn.parts.some((p) => p.kind === "text" && p.text.trim()) ? t.cutOff : t.stopped}</p>
           {onContinue && (
             <button
               type="button"

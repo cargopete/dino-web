@@ -4504,6 +4504,48 @@ async fn a_request_that_stays_silent_after_a_search_is_sent_again() {
     assert!(body.contains("asked again after 0 s of silence"), "{body}");
 }
 
+#[tokio::test]
+async fn a_stop_after_tools_but_before_a_word_keeps_a_reply_to_carry_on_from() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let endpoint = fake_serper(hits, Arc::default()).await;
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![searching("call-1")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let app = api::router(Engine::new(
+        pool,
+        tools,
+        Arc::new(SilentAfterSearch(factory, Arc::default())),
+    ));
+    let chat = new_chat(&app).await;
+    let response = app
+        .clone()
+        .oneshot(asking(&chat, "Electricity prices this week?"))
+        .await
+        .unwrap();
+    let mut body = response.into_body();
+    read_until(&mut body, "tool_done").await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/chats/{chat}/stop"), None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    let reply = &saved["messages"][1];
+    assert_eq!(reply["role"], "assistant", "{saved}");
+    assert_eq!(reply["content"], "");
+    assert_eq!(reply["truncated"], true, "it can be carried on");
+    let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
+    assert!(body.contains("stopped"), "{body}");
+}
+
 async fn read_until(body: &mut Body, what: &str) -> String {
     let mut seen = String::new();
     while !seen.contains(what) {

@@ -739,6 +739,11 @@ fn cut_off(draft: &mut Draft, continuations: usize) -> Ending {
 }
 
 fn continue_prompt(so_far: &str) -> String {
+    if so_far.trim().is_empty() {
+        return "The reply was stopped before its first word. Answer the question now, \
+                in the same language, without a preface."
+            .to_owned();
+    }
     let tail: String = so_far
         .chars()
         .rev()
@@ -1524,6 +1529,7 @@ impl Engine {
             ending,
         } = tried;
         let spent = draft.spent();
+        let worked = draft.recorder.has_tools() || spent > 0.0;
         let model = model.as_str();
         // Reports that ran out of search time were never told research existed (#310).
         let offer_research =
@@ -1542,7 +1548,9 @@ impl Engine {
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
-        let truncated = matches!(ending, Ending::Truncated);
+        let stopped_bare = matches!(ending, Ending::Cancelled) && text.trim().is_empty() && worked;
+        // A stop before the first word still ran tools and was billed (#397): keep it, to carry on from.
+        let truncated = matches!(ending, Ending::Truncated) || stopped_bare;
         if finished && !research.drafted() {
             self.own_up(&mut text, &made, unchecked, lang, &mut recorder)
                 .await;
@@ -1584,6 +1592,7 @@ impl Engine {
         if !text.is_empty()
             || !made.is_empty()
             || !drawn.is_empty()
+            || stopped_bare
             || matches!(ending, Ending::Finished | Ending::Refused(_))
         {
             let mut reply = self
