@@ -6,7 +6,7 @@ members = ["crates/dancho-web-server"]
 edition = "2024"
 license = "MIT"
 publish = false
-repository = "https://github.com/cargopete/dancho-web"
+repository = "https://github.com/cargopete/dino-web"
 
 [workspace.dependencies]
 # The agent is now Dino; the old names are kept here so the code need not change.
