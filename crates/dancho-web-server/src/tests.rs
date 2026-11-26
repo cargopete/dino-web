@@ -4021,6 +4021,55 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
 }
 
 #[tokio::test]
+async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_interface() {
+    let factory = scripted(vec![
+        vec![saying("Грешката е малка, то есть около 1,6%.")],
+        vec![saying("not a line-for-line answer\nat all")],
+        vec![saying(
+            "[{\"text\": \"то есть\", \"context\": \"малка, то есть около\", \"fix\": \"тоест\"}]",
+        )],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(
+            crate::models::Offer {
+                claude: true,
+                qwen: true,
+            },
+        ),
+    );
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Колко е грешката?", "lang": "en", "model": "claude-haiku-5.5" })),
+    )
+    .await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    assert_eq!(done["content"], "Грешката е малка, тоест около 1,6%.");
+    assert_eq!(factory.models.lock().unwrap()[2], crate::models::CLAUDE);
+    let saved: String = sqlx::query_scalar("SELECT content FROM messages WHERE role = 'assistant'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        crate::reply_text::foreign_words(&saved, crate::lang::Lang::Bg).is_empty(),
+        "{saved}"
+    );
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(trace.contains("1 fixed: то есть → тоест"), "{trace}");
+    assert!(!trace.contains("still in another script"), "{trace}");
+}
+
+#[tokio::test]
 async fn a_stopping_server_takes_no_new_replies_and_unanswered_questions_are_marked() {
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool.clone(), Tools::new(None), scripted(Vec::new()));
