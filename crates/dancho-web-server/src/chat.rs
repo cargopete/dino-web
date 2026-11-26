@@ -118,6 +118,8 @@ const FIRST_EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(30)
 const SILENT_RETRIES: usize = 1;
 /// Starts the trace note that lists the cited pages the model never read.
 const CITED_UNREAD: &str = "cited from search results only";
+/// A price before VAT in a column said to include it (#403).
+const VAT_SLIP: &str = "price before VAT in a column with VAT";
 /// A page cited after it failed to load: its citation came off (#313).
 const UNCITED_FAILED: &str = "citation taken off a page that failed to load";
 /// Text this short before a file is made says what is about to be done.
@@ -137,6 +139,36 @@ const PROOFREAD: [&str; 5] = [
     crate::models::CLAUDE,
 ];
 const PROOF_PROMPT: &str = include_str!("../../../scripts/bg-eval/prompt.txt");
+/// A table that says its prices include VAT gets a line on any that plainly do not.
+fn vat_line(text: String, lang: Lang, recorder: &mut Recorder) -> String {
+    let slips = crate::figures::vat_slips(&text);
+    if slips.is_empty() {
+        return text;
+    }
+    let pairs: Vec<String> = slips
+        .iter()
+        .map(|(net, gross)| format!("{net} → {gross}"))
+        .collect();
+    recorder.note(format!("{VAT_SLIP}: {}", pairs.join(", ")));
+    let line = match reply_text::written_in(&text, lang) {
+        Lang::Bg => format!(
+            "Бележка: {} в таблицата изглеждат цени без ДДС; с 20% ДДС са съответно {}.",
+            join(slips.iter().map(|(net, _)| net.as_str())),
+            join(slips.iter().map(|(_, gross)| gross.as_str())),
+        ),
+        Lang::En => format!(
+            "Note: {} in the table look to be prices before VAT; with 20% VAT they are {} respectively.",
+            join(slips.iter().map(|(net, _)| net.as_str())),
+            join(slips.iter().map(|(_, gross)| gross.as_str())),
+        ),
+    };
+    format!("{}\n\n{line}", text.trim_end())
+}
+
+fn join<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    items.collect::<Vec<_>>().join(", ")
+}
+
 /// The model's repair could not be used, so a half-Latin word at least gets its letters.
 fn spell_out(text: &str, recorder: &mut Recorder) -> String {
     let (spelled, words) = reply_text::cyrillic_spelling(text);
@@ -2416,6 +2448,11 @@ impl Engine {
             } else {
                 text
             }
+        } else {
+            text
+        };
+        let text = if finished {
+            vat_line(text, lang, recorder)
         } else {
             text
         };
@@ -7254,7 +7291,10 @@ const PRICES_RULE: &str = "Prices, dates, timetables and availability are always
      of people change, search again rather than rescaling the earlier figures. A \
      table described as ranked or sorted must be in that order, totals must agree with \
      their parts and with each other, and a cell that would say only \"low price\" gets \
-     the price or is left out. To scale or convert an amount, such as a dose, a quantity or \
+     the price or is left out. Prices set side by side share one basis, with or without \
+     VAT and fees, and the table says which; a figure whose source does not say its basis \
+     is read from its page or marked as unknown, and a gap between rows is put down only to \
+     a cause a source gives. To scale or convert an amount, such as a dose, a quantity or \
      a price, start from the figure the source gives, work it out step by step, and give \
      the one result asked for rather than several equivalents. When the person weighs \
      several products or places over a chat, keep the ones still in the running with their \

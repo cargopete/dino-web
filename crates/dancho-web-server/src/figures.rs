@@ -237,6 +237,102 @@ fn unseen(texts: &[&str], seen: &[&str], (percent_only, own): (bool, &[&str])) -
     unseen
 }
 
+/// Bulgaria's VAT, by which a price given before it sits below the others in its column.
+const VAT: f64 = 1.2;
+
+/// Cells in a table column headed as VAT-inclusive whose figure is the column's
+/// other figures without VAT, each with what it comes to with VAT (#403).
+pub fn vat_slips(reply: &str) -> Vec<(String, String)> {
+    let mut slips = Vec::new();
+    let mut lines = reply.lines().peekable();
+    while let Some(line) = lines.next() {
+        let is_row = |l: &str| l.trim_start().starts_with('|');
+        if !is_row(line) {
+            continue;
+        }
+        let header = cells(line);
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        while let Some(next) = lines.peek().copied().filter(|l| is_row(l)) {
+            lines.next();
+            if !next.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
+                rows.push(cells(next));
+            }
+        }
+        for (column, name) in header.iter().enumerate() {
+            if !with_vat(name) {
+                continue;
+            }
+            let figures: Vec<(&str, f64)> = rows
+                .iter()
+                .filter_map(|row| first_number(row.get(column)?))
+                .collect();
+            for (at, &(written, value)) in figures.iter().enumerate() {
+                let others: Vec<f64> = figures
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != at)
+                    .map(|(_, &(_, v))| v)
+                    .collect();
+                let (Some(low), Some(high)) = (
+                    others.iter().copied().reduce(f64::min),
+                    others.iter().copied().reduce(f64::max),
+                ) else {
+                    continue;
+                };
+                let agree = others.len() >= 2 && high / low < 1.03;
+                let ratio = f64::midpoint(low, high) / value;
+                if agree && (ratio / VAT - 1.0).abs() < 0.015 {
+                    let decimals =
+                        written.len() - written.find([',', '.']).map_or(written.len(), |d| d + 1);
+                    let gross = format!("{:.*}", decimals, value * VAT);
+                    let gross = if written.contains(',') {
+                        gross.replace('.', ",")
+                    } else {
+                        gross
+                    };
+                    slips.push((written.to_owned(), gross));
+                }
+            }
+        }
+    }
+    slips
+}
+
+fn cells(row: &str) -> Vec<String> {
+    row.trim()
+        .trim_matches('|')
+        .split('|')
+        .map(|c| c.trim().to_owned())
+        .collect()
+}
+
+fn with_vat(header: &str) -> bool {
+    let header = header.to_lowercase();
+    [
+        "с ддс",
+        "с включен ддс",
+        "incl. vat",
+        "including vat",
+        "with vat",
+        "inc. vat",
+    ]
+    .iter()
+    .any(|h| header.contains(h))
+}
+
+fn first_number(cell: &str) -> Option<(&str, f64)> {
+    let start = cell.find(|c: char| c.is_ascii_digit())?;
+    let rest = &cell[start..];
+    let mut end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.'))
+        .unwrap_or(rest.len());
+    while rest[..end].ends_with([',', '.']) {
+        end -= 1;
+    }
+    let written = &rest[..end];
+    Some((written, written.replace(',', ".").parse().ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -327,5 +423,27 @@ mod tests {
     fn words_are_counted_across_every_text_in_the_file() {
         let made = json!({ "title": "Two words", "blocks": [{ "type": "paragraph", "text": "three more words" }, { "rows": [["a", "b"]] }] });
         assert_eq!(words(&made), 7);
+    }
+
+    #[test]
+    fn a_price_before_vat_in_a_column_with_vat_is_found() {
+        let reply = "| Район и доставчик | Дневна, с ДДС | Нощна, с ДДС |\n|---|---:|---:|\n\
+            | Западна България – Електрохолд | 0,15425 €/kWh | 0,09192 €/kWh |\n\
+            | Югоизточна България – EVN | 0,15458 €/kWh | 0,09226 €/kWh |\n\
+            | Североизточна България – Енерго-Про | 0,12927 €/kWh* | 0,07733 €/kWh* |";
+        assert_eq!(
+            vat_slips(reply),
+            [
+                ("0,12927".to_owned(), "0,15512".to_owned()),
+                ("0,07733".to_owned(), "0,09280".to_owned())
+            ]
+        );
+        let all_gross = reply
+            .replace("0,12927", "0,15512")
+            .replace("0,07733", "0,09280");
+        assert!(vat_slips(&all_gross).is_empty());
+        assert!(vat_slips(&reply.replace("с ДДС", "без ДДС")).is_empty());
+        let labelled = "| Доставчик | Дневна, с ДДС |\n|---|---|\n| A | 0,155 |\n| B | 0,154 |\n| C, без ДДС | — |";
+        assert!(vat_slips(labelled).is_empty());
     }
 }
