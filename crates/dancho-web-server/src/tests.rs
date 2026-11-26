@@ -4070,6 +4070,44 @@ async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_
 }
 
 #[tokio::test]
+async fn a_tariff_row_before_vat_under_a_with_vat_heading_is_pointed_out() {
+    let reply = "Цените на тока от 1 юли 2026 г.:\n\n\
+        | Район и доставчик | Дневна, с ДДС | Нощна, с ДДС |\n|---|---:|---:|\n\
+        | Западна България – Електрохолд | 0,15425 €/kWh | 0,09192 €/kWh |\n\
+        | Югоизточна България – EVN | 0,15458 €/kWh | 0,09226 €/kWh |\n\
+        | Североизточна България – Енерго-Про | 0,12927 €/kWh | 0,07733 €/kWh |";
+    let factory = scripted(vec![vec![saying(reply)]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+    let id = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Колко струва токът?", "lang": "en" })),
+    )
+    .await;
+    let saved: String = sqlx::query_scalar("SELECT content FROM messages WHERE role = 'assistant'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        saved.ends_with(
+            "Бележка: 0,12927, 0,07733 в таблицата изглеждат цени без ДДС; с 20% ДДС са съответно 0,15512, 0,09280."
+        ),
+        "{saved}"
+    );
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        trace.contains("price before VAT in a column with VAT: 0,12927 → 0,15512"),
+        "{trace}"
+    );
+}
+
+#[tokio::test]
 async fn a_stopping_server_takes_no_new_replies_and_unanswered_questions_are_marked() {
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool.clone(), Tools::new(None), scripted(Vec::new()));
