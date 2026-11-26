@@ -14381,7 +14381,7 @@ fn every_dino_crate_is_pinned_to_one_commit() {
     let manifest = include_str!("../../../Cargo.toml");
     let revs: std::collections::BTreeSet<&str> = manifest
         .lines()
-        .filter(|line| line.contains("github.com/cargopete/dino"))
+        .filter(|line| line.contains("github.com/cargopete/dino-code"))
         .map(|line| {
             line.split("rev = \"")
                 .nth(1)
