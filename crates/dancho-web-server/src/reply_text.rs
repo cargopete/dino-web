@@ -434,6 +434,20 @@ pub fn foreign_words(text: &str, lang: Lang) -> Vec<String> {
     found
 }
 
+/// The language a reply is written in, by its letters, else the one it was asked in.
+/// A Bulgarian answer to an English interface is still held to Bulgarian (#400).
+pub fn written_in(text: &str, asked: Lang) -> Lang {
+    let cyrillic = text.chars().filter(|&c| is_cyrillic(c)).count();
+    let latin = text.chars().filter(char::is_ascii_alphabetic).count();
+    if cyrillic > 0 && cyrillic >= 2 * latin {
+        Lang::Bg
+    } else if latin > 0 && latin >= 2 * cyrillic {
+        Lang::En
+    } else {
+        asked
+    }
+}
+
 /// Lower-case Latin-letter words set in running Bulgarian, like "а netto резултатът":
 /// a Cyrillic word on each side with only spaces between. A name or brand has a
 /// capital, and a gloss, code, formula or link is set off by punctuation.
@@ -1250,6 +1264,38 @@ mod tests {
         assert_eq!(words, vec!["Изbral", "да锁定"]);
         assert_eq!(lines_with(text, &words).len(), 2);
         assert!(foreign_words("Летище BGY, Terravision за €5.", Lang::Bg).is_empty());
+    }
+
+    #[test]
+    fn every_word_left_on_the_admin_table_is_found() {
+        for (text, word) in [
+            ("когато силните мrazове отминат", "мrazове"),
+            ("Изbral съм дати.", "Изbral"),
+            ("относителна грешка, то есть около 1,6%.", "есть"),
+            ("За да锁定 (заключиш) тези цени.", "да锁定"),
+            ("а netto резултатът са две молекули АТФ", "netto"),
+            ("Изпраща push нотификации и SMS-и.", "push"),
+            ("Основни contendents са партиите.", "contendents"),
+            ("се дава като infusion в болница", "infusion"),
+            ("риска от загуба на compliance видимост", "compliance"),
+        ] {
+            assert_eq!(foreign_words(text, Lang::Bg), [word], "{text}");
+        }
+        for kept in [
+            "Виж [Reuters](https://www.reuters.com/us-pushes-restore-gas) за повече.",
+            "Купи от IKEA или от Decathlon, по 5 kg на кутия.",
+            "Пусни `npm run build` и после `git push`.",
+            "Скоростта е 30 km/h, а мощността 2 kW.",
+        ] {
+            assert!(foreign_words(kept, Lang::Bg).is_empty(), "{kept}");
+        }
+    }
+
+    #[test]
+    fn a_reply_is_judged_by_its_own_letters() {
+        assert_eq!(written_in("Добре, ето отговорът.", Lang::En), Lang::Bg);
+        assert_eq!(written_in("Fine, here it is.", Lang::Bg), Lang::En);
+        assert_eq!(written_in("42", Lang::Bg), Lang::Bg);
     }
 
     #[test]

@@ -2399,13 +2399,19 @@ impl Engine {
         let (text, topic) = reply_text::split_topic(text);
         let (text, suggestions) = reply_text::split_suggestions(&text);
         let text = if finished {
+            let lang = reply_text::written_in(&text, lang);
             let text = self.repair_script(model, text, lang, recorder).await;
             if lang == Lang::Bg {
-                let text = if call || !PROOFREAD.contains(&model) {
+                let flagged = !reply_text::foreign_words(&text, lang).is_empty();
+                let text = if call || !(flagged || PROOFREAD.contains(&model)) {
                     text
                 } else {
-                    self.proofread(text, recorder).await
+                    self.proofread(text, flagged, recorder).await
                 };
+                let left = reply_text::foreign_words(&text, lang);
+                if !left.is_empty() {
+                    recorder.note(format!("still in another script: {}", left.join(", ")));
+                }
                 reply_text::bulgarian_typography(&text)
             } else {
                 text
@@ -2498,9 +2504,10 @@ impl Engine {
 
     /// Opus marks the language errors in a finished Bulgarian reply and only
     /// those words are replaced; anything it cannot place safely stays as written.
-    async fn proofread(&self, text: String, recorder: &mut Recorder) -> String {
+    /// A `flagged` reply still holds a word in another script, so is read however short.
+    async fn proofread(&self, text: String, flagged: bool, recorder: &mut Recorder) -> String {
         let opus = crate::models::CLAUDE;
-        if text.split_whitespace().count() < 15
+        if (!flagged && text.split_whitespace().count() < 15)
             || !crate::models::is_offered(opus, &self.default_model, self.offer)
         {
             return text;
