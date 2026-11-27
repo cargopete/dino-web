@@ -563,6 +563,7 @@ pub const MAX_MEMORY_CHARS: usize = 2_000;
 const MAKE_SLIDES: &str = "make_slides";
 const MAKE_SPREADSHEET: &str = "make_spreadsheet";
 const READ_DOCUMENT: &str = "read_document";
+const READ_SHEET: &str = "read_sheet";
 const ADD_TO_DOCUMENT: &str = "add_to_document";
 const EDIT_SLIDES: &str = "edit_slides";
 /// What stands in saved history for a made file's outline, which is kept with
@@ -1398,6 +1399,9 @@ impl Engine {
                     "required": ["name", "page", "question"]
                 }),
             });
+        }
+        if self.extractor.is_some() && self.files.is_some() {
+            tools.push(read_sheet_definition());
         }
         if self.docgen.is_some() && self.files.is_some() {
             tools.extend(document_definitions());
@@ -3560,6 +3564,8 @@ impl Engine {
             Outcome::File(self.add_to_document_tool(call, (user, chat), made).await)
         } else if call.name == READ_DOCUMENT {
             Outcome::Read(self.read_document_tool(call, (user, chat), made).await)
+        } else if call.name == READ_SHEET {
+            Outcome::Read(self.read_sheet_tool(call, (user, chat)).await)
         } else {
             Outcome::Tool(self.tools.run(call, lang).await)
         }
@@ -4643,6 +4649,79 @@ impl Engine {
         }
     }
 
+    /// Rows and columns of a spreadsheet attached to or made in this chat, read from the
+    /// whole file, for the parts its attached text left out.
+    async fn read_sheet_tool(
+        &self,
+        call: &ToolCall,
+        (user, chat): (&str, &str),
+    ) -> Result<(String, String), String> {
+        let (Some(files), Some(extractor)) = (&self.files, &self.extractor) else {
+            return Err("spreadsheets are not available".into());
+        };
+        let found: Vec<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT f.id, f.prompt, f.media_type FROM message_images mi \
+             JOIN messages m ON m.id = mi.message_id JOIN files f ON f.id = mi.file_id \
+             WHERE m.chat_id = ? AND f.user_id = ? \
+             ORDER BY m.seq DESC, mi.position DESC",
+        )
+        .bind(chat)
+        .bind(user)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let sheets: Vec<(String, String, String)> = found
+            .into_iter()
+            .filter(|(_, _, media_type)| crate::docs::is_spreadsheet(media_type))
+            .map(|(id, title, media_type)| {
+                let name = crate::docs::filename(title.as_deref().unwrap_or_default(), &media_type);
+                (id, name, media_type)
+            })
+            .collect();
+        let wanted = call.arguments["file"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let file = if wanted.is_empty() {
+            sheets.first()
+        } else {
+            sheets.iter().find(|(_, name, _)| {
+                let name = name.to_lowercase();
+                name == wanted
+                    || name
+                        .rsplit_once('.')
+                        .is_some_and(|(stem, _)| stem == wanted)
+            })
+        };
+        let Some((id, name, media_type)) = file else {
+            if sheets.is_empty() {
+                return Err("no spreadsheet is attached to or made in this chat".into());
+            }
+            let mut names: Vec<&str> = sheets.iter().map(|(_, name, _)| name.as_str()).collect();
+            names.dedup();
+            return Err(format!(
+                "no spreadsheet here is called \"{wanted}\"; here: {}",
+                names.join(", ")
+            ));
+        };
+        let (text, _) = extractor
+            .text_up_to(&files.path(id), media_type, usize::MAX)
+            .await
+            .map_err(|e| e.to_string())?;
+        let read = crate::docs::read_sheet(
+            &text,
+            call.arguments["sheet"].as_str().unwrap_or_default(),
+            call.arguments["rows"].as_str(),
+            call.arguments["columns"].as_str(),
+            crate::docs::MAX_SHEET_READ,
+        )?;
+        Ok((
+            name.clone(),
+            format!("[{name}, read from the whole file.]\n{read}\n[End of {name}]"),
+        ))
+    }
+
     async fn read_document_tool(
         &self,
         call: &ToolCall,
@@ -5615,7 +5694,8 @@ fn model_input(
                 let cut = match (doc.cut, crate::docs::is_spreadsheet(&doc.file.media_type)) {
                     (false, _) => "",
                     (true, true) => {
-                        " It was read in full; it is too large to show whole, so it is cut as noted."
+                        " It was read in full but is too large to show whole, so it is cut as noted: \
+                         read a part left out with read_sheet."
                     }
                     (true, false) => " The file is longer; this is its beginning.",
                 };
@@ -6476,6 +6556,27 @@ const RESEARCH_RULE: &str = "The person expects a long, thorough and fully cited
      claim inline by its number, the project's passages and web pages alike. Do not make a \
      Word document: the report is the reply, and one that reaches the length limit is carried \
      on for you. The numbers above for searches and reads replace the ones given earlier.";
+
+fn read_sheet_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: READ_SHEET.into(),
+        description: "Read rows and columns of a spreadsheet attached to this chat or made in \
+                      it, from the whole file. Use it when the person asks about a sheet, row or \
+                      column that the attached text says was left out; the answer is the cell, \
+                      never a value guessed from the rows that were shown."
+            .into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "file": { "type": "string", "description": "The file's name as attached, such as data.xlsx. Without it, the latest." },
+                "sheet": { "type": "string", "description": "The sheet's name or number." },
+                "rows": { "type": "string", "description": "Rows by Excel number, such as 290-300 or 300. Without it, from the top." },
+                "columns": { "type": "string", "description": "Columns by letter, such as A-C, CZ. Without it, every column." }
+            },
+            "required": ["sheet"]
+        }),
+    }
+}
 
 fn read_document_definition() -> ToolDefinition {
     ToolDefinition {

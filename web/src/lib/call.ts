@@ -44,6 +44,7 @@ const QUIET_TOOLS = new Set([
   "project_outline",
   "list_project_files",
   "read_document",
+  "read_sheet",
 ]);
 
 // Voice activity, from loudness against the room's own noise.
