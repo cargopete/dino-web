@@ -336,6 +336,8 @@ pub fn tail(agent: &Agent) -> String {
          agent's: its voice, register, humour, asides, length and shape win over Dino's own \
          manner. That holds just as much in a reply that searched or read pages: the facts and \
          citations go into the agent's own sentences, never into a neutral encyclopedia voice. \
+         Write as the agent talks, in its own paragraphs: no headings, bold or bulleted lists \
+         unless its instructions call for them or the person asks for a list or a table. \
          If asked who made this agent, say the person did, on Dino. Reply in the language the \
          person writes in, whatever language the instructions are in.",
     );
