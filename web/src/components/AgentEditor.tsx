@@ -22,6 +22,11 @@ type Props = {
 export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClose }: Props) {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
+  // The saved agent once there is one, so a second save edits it instead of making another (#408).
+  const [current, setCurrent] = useState(agent);
+  // Set at once, where state would let a double click through before it re-renders.
+  const busy = useRef(false);
+  const [writing, setWriting] = useState(false);
   const [name, setName] = useState(agent?.name ?? "");
   const [avatar, setAvatar] = useState(agent?.avatar ?? "");
   const [description, setDescription] = useState(agent?.description ?? "");
@@ -40,11 +45,14 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
   }, []);
 
   const save = async (andStart: boolean) => {
+    if (busy.current) return;
+    busy.current = true;
     setSaving(true);
     setNote(null);
     const fields = { name, avatar, description, instructions, opening, default_model: model, web_search: web, bgmamma };
     try {
-      const saved = agent ? await api.agents.update(agent.id, fields) : await api.agents.create(fields);
+      const saved = current ? await api.agents.update(current.id, fields) : await api.agents.create(fields);
+      setCurrent(saved);
       onSaved(saved);
       if (andStart) {
         onStart(saved);
@@ -53,16 +61,30 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
     } catch (e) {
       setNote(e instanceof ApiError && e.code === "too_long" ? (e as Error).message : t.notSaved);
     } finally {
+      busy.current = false;
       setSaving(false);
     }
   };
 
+  const writeOpening = async () => {
+    setWriting(true);
+    setNote(null);
+    try {
+      const { opening } = await api.agents.writeOpening({ name, instructions, model: model || undefined });
+      setOpening(opening);
+    } catch {
+      setNote(t.agentOpeningFailed);
+    } finally {
+      setWriting(false);
+    }
+  };
+
   const remove = async () => {
-    if (!agent) return;
+    if (!current) return;
     setSaving(true);
     try {
-      await api.agents.remove(agent.id);
-      onDeleted(agent.id);
+      await api.agents.remove(current.id);
+      onDeleted(current.id);
       dialog.current?.close();
     } catch {
       setNote(t.notSaved);
@@ -92,7 +114,7 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
       >
         <div className="flex items-center justify-between gap-3">
           <h2 id="agent-title" className="kicker">
-            {agent ? t.agentEdit : t.agentNew}
+            {current ? t.agentEdit : t.agentNew}
           </h2>
           <button
             type="button"
@@ -134,7 +156,17 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
           </span>
         </label>
         <label className="block text-sm text-muted">
-          {t.agentOpening}
+          <span className="flex items-center justify-between gap-2">
+            {t.agentOpening}
+            <button
+              type="button"
+              onClick={() => void writeOpening()}
+              disabled={writing || !name.trim() || !instructions.trim()}
+              className="label normal-case tracking-normal text-accent hover:underline disabled:text-faint disabled:no-underline"
+            >
+              {writing ? t.agentOpeningWriting : t.agentOpeningWrite}
+            </button>
+          </span>
           <textarea
             value={opening}
             rows={2}
@@ -172,7 +204,7 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
           </span>
         </label>
         <div className="flex flex-wrap items-center gap-2">
-          {agent &&
+          {current &&
             (confirming ? (
               <>
                 <span className="label text-rust">{t.agentDeleteAsk}</span>
