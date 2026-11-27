@@ -1265,10 +1265,16 @@ impl Engine {
     /// The tools a reply is offered. A project set to answer from its files gets
     /// none that look at the web.
     #[allow(clippy::too_many_lines)]
-    fn definitions(&self, project: Option<&crate::projects::Context>) -> Vec<ToolDefinition> {
+    fn definitions(
+        &self,
+        project: Option<&crate::projects::Context>,
+        agent: Option<&crate::agents::Agent>,
+    ) -> Vec<ToolDefinition> {
         let project_search = project.is_some_and(crate::projects::Context::searchable);
         let mut tools = self.tools.definitions();
-        if project.is_some_and(crate::projects::Context::offline) {
+        if project.is_some_and(crate::projects::Context::offline)
+            || agent.is_some_and(|agent| !agent.web_search)
+        {
             tools.retain(|tool| !looks_up(&tool.name));
         }
         if self.painter.is_some() && self.files.is_some() {
@@ -1745,12 +1751,14 @@ impl Engine {
             project.viewable = self.can_view_pages();
             project
         });
+        let agent = self.agent(&job.user, &job.chat).await?;
         let mut prompt = system_prompt(
             job.lang,
             &job.model,
             (account.as_deref(), memory.as_deref()),
             false,
             project.as_ref(),
+            agent.as_ref(),
         );
         prompt.push_str(if self.painter.is_some() && self.files.is_some() {
             DRAWING_RULE
@@ -1764,7 +1772,7 @@ impl Engine {
             }
             prompt.push_str(&crate::help::profile_rule(&self.accounts, &job.user).await?);
         }
-        let tools = self.definitions(project.as_ref());
+        let tools = self.definitions(project.as_ref(), agent.as_ref());
         let mut session = match self.sessions.create(&job.model, prompt, tools) {
             Ok(session) => session,
             Err(error) => {
@@ -2243,12 +2251,14 @@ impl Engine {
                         .await?;
             }
         }
+        let agent = self.agent(&ask.user, &ask.chat).await?;
         let mut prompt = system_prompt(
             ask.lang,
             model,
             (account.as_deref(), memory.as_deref()),
             ask.sensitive,
             project.as_ref(),
+            agent.as_ref(),
         );
         prompt.push_str(if self.painter.is_some() && self.files.is_some() {
             DRAWING_RULE
@@ -2267,7 +2277,7 @@ impl Engine {
             }
             prompt.push_str(&crate::help::profile_rule(&self.accounts, &ask.user).await?);
         }
-        let mut tools = self.definitions(project.as_ref());
+        let mut tools = self.definitions(project.as_ref(), agent.as_ref());
         // A sensitive chat's documents would hold its stand-ins, which the panel cannot put back.
         if !self.ghost && !ask.sensitive && !ask.call {
             let listed = crate::canvas::listed(&self.pool, &ask.user, &ask.chat.id).await?;
@@ -2375,6 +2385,18 @@ impl Engine {
             draft,
             ending,
         })
+    }
+
+    /// The chat's agent, read afresh each turn so an edit applies to the next reply.
+    async fn agent(
+        &self,
+        user: &str,
+        chat: &db::Chat,
+    ) -> anyhow::Result<Option<crate::agents::Agent>> {
+        match &chat.agent_id {
+            Some(id) if !self.ghost => crate::agents::find(&self.pool, user, id).await,
+            _ => Ok(None),
+        }
     }
 
     /// The note about this person, or `None` in a ghost chat, which neither
@@ -6650,8 +6672,10 @@ fn system_prompt(
     (account, memory): (Option<&str>, Option<&str>),
     sensitive: bool,
     project: Option<&crate::projects::Context>,
+    agent: Option<&crate::agents::Agent>,
 ) -> SystemPrompt {
-    let head = project.map(project_head).unwrap_or_default();
+    let head = agent.map(crate::agents::head).unwrap_or_default()
+        + &project.map(project_head).unwrap_or_default();
     let rest = system_rules(lang, model, (account, memory), sensitive, project);
     SystemPrompt {
         stable: head.len(),

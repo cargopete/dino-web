@@ -82,6 +82,7 @@ pub fn router(engine: Engine) -> Router {
         .merge(auth::routes())
         .merge(crate::admin::routes())
         .merge(crate::projects::routes())
+        .merge(crate::agents::routes())
         .merge(crate::sources::routes())
         .merge(crate::google::routes())
         .merge(crate::filing::routes())
@@ -235,6 +236,7 @@ struct NewChat {
     #[serde(default)]
     ghost: bool,
     project: Option<String>,
+    agent: Option<String>,
 }
 
 async fn create_chat(
@@ -242,6 +244,9 @@ async fn create_chat(
     CurrentUser(user): CurrentUser,
     Query(query): Query<NewChat>,
 ) -> ApiResult<(StatusCode, Json<db::Chat>)> {
+    if let Some(agent) = &query.agent {
+        return agent_chat(&engine, &user, &query, agent).await;
+    }
     let chat = match (query.ghost, &query.project) {
         (true, Some(_)) => {
             return Err(ApiError::coded(
@@ -269,6 +274,33 @@ async fn create_chat(
         }
         (false, None) => db::create_chat(&engine.pool, &user, None).await?,
     };
+    Ok((StatusCode::CREATED, Json(chat)))
+}
+
+/// A chat with one of this person's agents, opened with its message if it has one.
+async fn agent_chat(
+    engine: &Engine,
+    user: &str,
+    query: &NewChat,
+    agent: &str,
+) -> ApiResult<(StatusCode, Json<db::Chat>)> {
+    if query.ghost || query.project.is_some() {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "not_with_agent",
+            "an agent's chat is neither a ghost chat nor in a project",
+        ));
+    }
+    let agent = crate::agents::find(&engine.pool, user, agent)
+        .await?
+        .ok_or_else(|| ApiError::coded(StatusCode::NOT_FOUND, "not_found", "no such agent"))?;
+    let mut chat = db::create_agent_chat(&engine.pool, user, &agent.id).await?;
+    let opening = agent.opening.trim();
+    if !opening.is_empty() {
+        db::add_message(&engine.pool, &chat.id, "assistant", opening, &[], None).await?;
+    }
+    chat.agent_name = Some(agent.name);
+    chat.agent_avatar = Some(agent.avatar);
     Ok((StatusCode::CREATED, Json(chat)))
 }
 
@@ -300,6 +332,9 @@ async fn get_chat(
         "title": chat.title,
         "updated_at": chat.updated_at,
         "project_id": chat.project_id,
+        "agent_id": chat.agent_id,
+        "agent_name": chat.agent_name,
+        "agent_avatar": chat.agent_avatar,
         "socratic": chat.socratic,
         "messages": messages,
         "answering": engine.is_answering(&chat.id),
@@ -540,12 +575,22 @@ async fn send_message(
         db::set_socratic(&engine.pool, &user, &id, on).await?;
         chat.socratic = on;
     }
-    let model = match &chat.project_id {
-        Some(project) if body.model.is_none() && !body.call => {
+    let agent = match &chat.agent_id {
+        Some(agent) => crate::agents::find(&engine.pool, &user, agent).await?,
+        None => None,
+    };
+    let model = match (&chat.project_id, &agent) {
+        (Some(project), _) if body.model.is_none() && !body.call => {
             project_model(&engine, project).await?.unwrap_or(model)
         }
+        (_, Some(agent)) if body.model.is_none() && !body.call => agent
+            .default_model
+            .clone()
+            .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer))
+            .unwrap_or(model),
         _ => model,
     };
+    let bgmamma = body.bgmamma || agent.as_ref().is_some_and(|a| a.bgmamma);
     if !auth::consented(&accounts, &user).await? {
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
@@ -586,7 +631,7 @@ async fn send_message(
         sensitive: body.sensitive,
         call: body.call,
         research: body.research && !body.call && !engine.ghost,
-        bgmamma: body.bgmamma && !body.call && !body.sensitive && !engine.ghost,
+        bgmamma: bgmamma && !body.call && !body.sensitive && !engine.ghost,
         document: body.document.filter(|_| !engine.ghost),
         plan: body
             .plan

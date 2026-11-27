@@ -97,6 +97,7 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete, projects,
             <span className="sr-only">{t.pinned}: </span>
           </>
         )}
+        {chat.agent_name && <span className="text-faint">{chat.agent_avatar || chat.agent_name} · </span>}
         {title}
       </button>
       <div

@@ -44,7 +44,23 @@ export type Rating = 1 | -1;
 
 export type Feedback = { rating: Rating; comment: string | null };
 
-export type ChatSummary = { id: string; title: string; updated_at: string; project_id?: string | null; pinned?: boolean };
+// `agent_*`: the person's own agent the chat is with.
+export type ChatSummary = { id: string; title: string; updated_at: string; project_id?: string | null; pinned?: boolean; agent_id?: string | null; agent_name?: string | null; agent_avatar?: string | null };
+
+// A persona or task the person wrote, chatted with like a custom GPT. `default_model` null leaves their own pick.
+export type Agent = {
+  id: string;
+  name: string;
+  description: string;
+  avatar: string;
+  instructions: string;
+  opening: string;
+  default_model: string | null;
+  web_search: boolean;
+  bgmamma: boolean;
+  updated_at: string;
+};
+export type AgentChange = Partial<Omit<Agent, "id" | "updated_at" | "default_model">> & { default_model?: string };
 
 // A chat a search found. `snippet` is the words round the match in a message, or the title when only that matched.
 export type SnippetPart = { text: string; hit: boolean };
@@ -183,6 +199,7 @@ export type AdminUser = {
   // The latest "Forgotten password?" not yet answered.
   password_requested_at: string | null;
   chats: number;
+  agents: number;
   messages: number;
   thumbs_up: number;
   thumbs_down: number;
@@ -191,7 +208,7 @@ export type AdminUser = {
 // `user_id` is null when the name matched no account.
 export type PasswordRequest = { id: string; username: string; user_id: string | null; note: string; created_at: string };
 
-export type AdminChatSummary = { id: string; title: string; created_at: string; updated_at: string; messages: number };
+export type AdminChatSummary = { id: string; title: string; created_at: string; updated_at: string; messages: number; agent: string | null };
 
 export type TraceTool = {
   id: string;
@@ -219,7 +236,7 @@ export type Trace = {
 // The trace sits on the user message when a reply stored no message of its own.
 export type AdminMessage = Message & { trace: Trace | null };
 
-export type AdminChat = { id: string; title: string; user: { id: string; username: string }; messages: AdminMessage[] };
+export type AdminChat = { id: string; title: string; user: { id: string; username: string }; agent: string | null; messages: AdminMessage[] };
 
 // `billed` is false on the flat-rate Token Plan, where `usd` is only what the tokens would cost at list price.
 export type Cost = { usd: number; billed: boolean };
@@ -241,6 +258,8 @@ export type PlanUsage = {
   moonshot: { balance: number | null } | null;
   models: { today: ModelUsage[]; month: ModelUsage[] };
   users: { today: UserUsage[]; month: UserUsage[] };
+  // Named "Agent (owner)".
+  agents: { today: UserUsage[]; month: UserUsage[] };
   quota_exhausted: { at: string; error: string } | null;
   console_url: string;
 };

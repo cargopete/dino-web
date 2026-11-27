@@ -14639,3 +14639,269 @@ fn a_general_hit_on_a_topic_the_forum_pass_read_is_cited_once() {
         "found by ordinary search"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn agents_are_private_and_their_instructions_hold_across_models() {
+    let english = "Good afternoon. Aldric Fynch, at your service, more or less. What would you like to learn today?";
+    let factory = scripted(vec![
+        vec![saying(english)],
+        vec![saying(
+            "The Kybalion is from 1908, which makes it a good deal younger than my Aga.",
+        )],
+        vec![saying("Само Дино.")],
+    ]);
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+        alerter: None,
+    });
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), tools, factory.clone())
+            .with_auth(auth, 100)
+            .with_offer(crate::models::Offer {
+                claude: true,
+                qwen: true,
+            }),
+    );
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+    let (_, alice, _) = account(&app, "register", "alice", "correct horse").await;
+    let (_, bob, _) = account(&app, "register", "bob", "battery staple").await;
+    let (alice, bob) = (alice.unwrap(), bob.unwrap());
+    for who in [&alice, &bob] {
+        call(
+            &app,
+            "POST",
+            "/api/consent",
+            Some(who),
+            Some(json!({ "accept": true })),
+        )
+        .await;
+    }
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/agents",
+        Some(&alice),
+        Some(json!({ "name": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/agents",
+        Some(&alice),
+        Some(json!({ "name": "Long", "instructions": "a".repeat(32_001) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Long enough for the 7,762-character Aldric Fynch prompt and then some.
+    let instructions = format!(
+        "You are Aldric Fynch, a Hermetic scholar. {} Never pretend the Kybalion is ancient. \
+         Now greet the student and ask what they would like to learn.",
+        "Pedantic, dry, fond. ".repeat(500)
+    );
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/api/agents",
+        Some(&alice),
+        Some(json!({
+            "name": " Aldric  Fynch ",
+            "description": "Hermetic tutor",
+            "avatar": "🜍",
+            "instructions": instructions,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let agent = json(&body);
+    assert_eq!(agent["name"], "Aldric Fynch");
+    assert_eq!(agent["web_search"], true);
+    assert!(agent["default_model"].is_null());
+    let id = agent["id"].as_str().unwrap().to_owned();
+    let uri = format!("/api/agents/{id}");
+
+    let (_, _, body) = call(&app, "GET", "/api/agents", Some(&alice), None).await;
+    assert_eq!(json(&body).as_array().unwrap().len(), 1);
+    let (status, _, body) = call(
+        &app,
+        "PATCH",
+        &uri,
+        Some(&alice),
+        Some(json!({ "default_model": "claude-haiku-5.5", "web_search": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["default_model"], "claude-haiku-5.5");
+    assert_eq!(json(&body)["instructions"], instructions.as_str());
+
+    // Bob sees none of it, and cannot change, delete or chat with it.
+    let (_, _, body) = call(&app, "GET", "/api/agents", Some(&bob), None).await;
+    assert_eq!(json(&body), json!([]));
+    for (method, uri, body) in [
+        ("GET", uri.clone(), None),
+        ("PATCH", uri.clone(), Some(json!({ "name": "Mine now" }))),
+        ("DELETE", uri.clone(), None),
+        ("POST", format!("/api/chats?agent={id}"), Some(json!({}))),
+    ] {
+        let (status, _, _) = call(&app, method, &uri, Some(&bob), body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?agent={id}"),
+        Some(&alice),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let chat = json(&body);
+    assert_eq!(chat["agent_name"], "Aldric Fynch");
+    let chat = chat["id"].as_str().unwrap().to_owned();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(&bob),
+        Some(json!({ "content": "hi" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // From the Bulgarian interface, an English reply is left as it is.
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(&alice),
+        Some(json!({ "content": "Hello", "lang": "bg" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    assert_eq!(done["content"], english);
+    let prompt = factory.prompt.lock().unwrap().clone();
+    let stable = *factory.stable.lock().unwrap();
+    let head = &prompt[..stable];
+    assert!(
+        head.starts_with("In this chat you are \"Aldric Fynch\""),
+        "{head}"
+    );
+    assert!(
+        head.contains(&format!(
+            "<agent_instructions>\n{instructions}\n</agent_instructions>"
+        )),
+        "{head}"
+    );
+    assert!(!head.contains("Today's date"), "{head}");
+    assert!(prompt.contains("the rules below win"), "{prompt}");
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(!offered.iter().any(|t| t == "web_search"), "{offered:?}");
+    // The agent's model, and one call: nothing was proofread.
+    assert_eq!(
+        *factory.models.lock().unwrap(),
+        vec!["claude-haiku-5.5".to_owned()]
+    );
+
+    // Another model is picked, and an edit applies from the next reply.
+    call(
+        &app,
+        "PATCH",
+        &uri,
+        Some(&alice),
+        Some(json!({ "web_search": true })),
+    )
+    .await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(&alice),
+        Some(json!({ "content": "Is the Kybalion ancient?", "model": "claude-opus-5.5" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(factory.models.lock().unwrap()[1], "claude-opus-5.5");
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains(&instructions), "{prompt}");
+    let offered = factory.tools_offered.lock().unwrap().clone();
+    assert!(offered.iter().any(|t| t == "web_search"), "{offered:?}");
+
+    let (_, _, body) = call(&app, "GET", "/api/chats", Some(&alice), None).await;
+    assert_eq!(json(&body)[0]["agent_name"], "Aldric Fynch", "{body}");
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{chat}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(json(&body)["agent_name"], "Aldric Fynch", "{body}");
+
+    // An opening message starts the chat, and the model is told it said it.
+    let (_, _, body) = call(
+        &app,
+        "PATCH",
+        &uri,
+        Some(&alice),
+        Some(json!({ "opening": "Ah. A visitor." })),
+    )
+    .await;
+    assert_eq!(json(&body)["opening"], "Ah. A visitor.");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?agent={id}"),
+        Some(&alice),
+        Some(json!({})),
+    )
+    .await;
+    let opened = json(&body)["id"].as_str().unwrap().to_owned();
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        &format!("/api/chats/{opened}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    let messages = json(&body)["messages"].clone();
+    assert_eq!(messages.as_array().unwrap().len(), 1, "{messages}");
+    assert_eq!(
+        (
+            messages[0]["role"].as_str(),
+            messages[0]["content"].as_str()
+        ),
+        (Some("assistant"), Some("Ah. A visitor."))
+    );
+
+    // Deleted, its chats go on with Dino.
+    let (status, _, _) = call(&app, "DELETE", &uri, Some(&alice), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(&alice),
+        Some(json!({ "content": "Ещё?", "lang": "bg" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(!prompt.contains("agent_instructions"), "{prompt}");
+}

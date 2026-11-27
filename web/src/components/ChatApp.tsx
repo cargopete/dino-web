@@ -6,13 +6,15 @@ import { useCallOffered } from "@/lib/speech";
 import { useI18n } from "@/lib/i18n";
 import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
+import { useAgents } from "@/lib/agents";
 import { type DocumentWritten, useChats } from "@/lib/useChats";
 import { api } from "@/lib/api";
 import { dropped, picked } from "@/lib/dropped";
 import { notifyWhenDone } from "@/lib/push";
 import type { Turn } from "@/lib/thread";
-import type { ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
+import type { Agent, ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
 import type { HelpProgress } from "@/lib/help";
+import { AgentEditor } from "./AgentEditor";
 import { ChatDocuments } from "./ChatDocuments";
 import { DocumentPanel } from "./DocumentPanel";
 import { CallView } from "./CallView";
@@ -118,12 +120,19 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const dropTarget = c.activeId && c.mode === "kept" ? (found?.project_id ?? null) : null;
   // A project's own model is shown in its chats until the person picks another there.
   const [pickedIn, setPickedIn] = useState<string | null>(null);
-  const projectModel = allModels.list.find((m) => m.key === projects.projects.find((p) => p.id === activeProject)?.default_model);
+  // An agent's model likewise, in its chats.
+  const agents = useAgents();
+  const [editing, setEditing] = useState<Agent | null | undefined>(undefined);
+  const activeAgent = c.activeId ? (found?.agent_id ?? null) : null;
+  const agentOf = agents.agents.find((a) => a.id === activeAgent);
+  const ownModel = activeAgent ? agentOf?.default_model : projects.projects.find((p) => p.id === activeProject)?.default_model;
+  const pickedKey = activeAgent ?? activeProject;
+  const projectModel = allModels.list.find((m) => m.key === ownModel);
   const models = {
     ...allModels,
-    current: projectModel && pickedIn !== activeProject ? projectModel : allModels.current,
+    current: projectModel && pickedIn !== pickedKey ? projectModel : allModels.current,
     choose: (key: string) => {
-      setPickedIn(activeProject);
+      setPickedIn(pickedKey);
       allModels.choose(key);
     },
   };
@@ -196,7 +205,27 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onOpenProject={close(openProject)}
         onMove={(id, project) => void c.move(id, project)}
         onPin={(id, pinned) => void c.pin(id, pinned)}
+        agents={agents.agents}
+        activeAgent={activeAgent}
+        onStartAgent={close((a: Agent) => void c.startWithAgent(a.id))}
+        onEditAgent={close((a: Agent | null) => setEditing(a))}
       />
+      {editing !== undefined && (
+        <AgentEditor
+          agent={editing}
+          models={allModels.list}
+          onSaved={(a) => {
+            agents.saved(a);
+            void c.refreshChats().catch(() => {});
+          }}
+          onDeleted={(id) => {
+            agents.removed(id);
+            void c.refreshChats().catch(() => {});
+          }}
+          onStart={(a) => void c.startWithAgent(a.id)}
+          onClose={() => setEditing(undefined)}
+        />
+      )}
       <WhatsNew />
       {helpOpen && <HelpDancho onProgress={helpProgress} onClose={() => setHelpOpen(false)} />}
       {memoryOpen && <MemoryPanel memory={memory} onChange={setMemory} onClose={() => setMemoryOpen(false)} />}
@@ -231,6 +260,22 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
                   className="max-w-[40%] shrink-0 truncate text-muted hover:text-accent"
                 >
                   {projectName}
+                </button>
+                <span className="text-faint" aria-hidden="true">
+                  /
+                </span>
+              </>
+            )}
+            {found?.agent_name && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => agentOf && setEditing(agentOf)}
+                  title={t.agentEdit}
+                  className="max-w-[40%] shrink-0 truncate text-muted hover:text-accent"
+                >
+                  {found.agent_avatar && <span className="mr-1">{found.agent_avatar}</span>}
+                  {found.agent_name}
                 </button>
                 <span className="text-faint" aria-hidden="true">
                   /
@@ -351,7 +396,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           mode={c.mode}
           socratic={socratic === null ? undefined : { on: socratic, toggle: toggleSocratic }}
           onProjectFiles={offerTo ? (files) => setDropOffer(offerFor(offerTo, picked(files))) : undefined}
-          placeholder={inProject ? t.projectPlaceholder(projectName) : undefined}
+          placeholder={inProject ? t.projectPlaceholder(projectName) : found?.agent_name ? t.agentPlaceholder(found.agent_name) : undefined}
           onCall={callOffered ? () => setCall(unlockAudio()) : undefined}
         />
       </main>
