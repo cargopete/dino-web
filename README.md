@@ -71,7 +71,7 @@ sudo apt-get install -y ffmpeg
 
 Accounts are a username and a password. A session lasts 30 days from the last
 visit: every page load renews it, both through the API and through the web's own
-`/session` route, since Safari keeps a cookie set by `api.dancho.online` (another
+`/session` route, since Safari keeps a cookie set by `api.dino-web.online` (another
 network from Vercel's) only seven days.
 
 "Forgotten password?" on the sign-in page asks for the username and a note on how
@@ -110,16 +110,16 @@ Setting it up, in the [Google Cloud console](https://console.cloud.google.com/):
 2. APIs & Services, Library: enable the **Google Drive API** and the
    **Google Picker API**.
 3. Google Auth Platform: on Branding, give the app's name and support email
-   and add `dancho.online` as an authorised domain. On Data access, add the
+   and add `dino-web.online` as an authorised domain. On Data access, add the
    scope `https://www.googleapis.com/auth/drive.file`. On Audience, choose
    External and publish the app to production (while it is in testing, only
    the test users listed there can connect).
 4. Clients: create an OAuth client of type **Web application**, with
-   authorised JavaScript origin `https://dancho.online` and authorised
-   redirect URI `https://dancho.online/api/google/callback`, which is
+   authorised JavaScript origin `https://dino-web.online` and authorised
+   redirect URI `https://dino-web.online/api/google/callback`, which is
    `DANCHO_WEB_APP_URL` followed by `/api/google/callback`.
 5. APIs & Services, Credentials: create an API key, restrict it to the Google
-   Picker API, and allow only the website `https://dancho.online/*`.
+   Picker API, and allow only the website `https://dino-web.online/*`.
 6. On the API host, set and restart:
 
 ```sh

@@ -32,6 +32,6 @@ ssh thinkpad "cd ~/dancho-web && . ~/.cargo/env 2>/dev/null; mkdir -p data/tmp &
     --build-env NEXT_PUBLIC_VERSION="$version" --build-env NEXT_PUBLIC_COMMIT="$commit" >/dev/null)
 
 sleep 3
-health=$(curl -s https://api.dancho.online/api/health)
+health=$(curl -s https://api.dino-web.online/api/health)
 echo "api: $health"
 echo "$health" | grep -q "\"version\":\"$version\"" || { echo "the API is not on $version" >&2; exit 1; }
