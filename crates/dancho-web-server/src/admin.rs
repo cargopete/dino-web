@@ -98,6 +98,7 @@ struct AdminUser {
     /// The latest "Forgotten password?" not yet answered.
     password_requested_at: Option<String>,
     chats: i64,
+    agents: i64,
     messages: i64,
     thumbs_up: i64,
     thumbs_down: i64,
@@ -111,6 +112,7 @@ async fn users(State(engine): State<Engine>, _: Admin) -> Result<Json<Vec<AdminU
          (SELECT max(r.created_at) FROM password_requests r WHERE r.user_id = u.id) \
             AS password_requested_at, \
          (SELECT count(*) FROM chats c WHERE c.user_id = u.id) AS chats, \
+         (SELECT count(*) FROM agents a WHERE a.user_id = u.id) AS agents, \
          (SELECT count(*) FROM messages m JOIN chats c ON c.id = m.chat_id \
             WHERE c.user_id = u.id) AS messages, \
          (SELECT count(*) FROM feedback f WHERE f.user_id = u.id AND f.rating = 1) AS thumbs_up, \
@@ -249,6 +251,7 @@ async fn merge_accounts(
     move_rows("feedback", &mut tx).await?;
     // Before the old row goes, or its projects take their chats with them.
     move_rows("projects", &mut tx).await?;
+    move_rows("agents", &mut tx).await?;
     // The kept account's own answers win; the rest go with the old row.
     sqlx::query("UPDATE OR IGNORE help_answers SET user_id = ? WHERE user_id = ?")
         .bind(into)
@@ -298,6 +301,7 @@ struct AdminChat {
     created_at: String,
     updated_at: String,
     messages: i64,
+    agent: Option<String>,
 }
 
 async fn user_chats(
@@ -307,8 +311,9 @@ async fn user_chats(
 ) -> Result<Json<Vec<AdminChat>>, ApiError> {
     let rows = sqlx::query_as(
         "SELECT c.id, c.title, c.created_at, c.updated_at, \
-         (SELECT count(*) FROM messages m WHERE m.chat_id = c.id) AS messages \
-         FROM chats c WHERE c.user_id = ? ORDER BY c.updated_at DESC",
+         (SELECT count(*) FROM messages m WHERE m.chat_id = c.id) AS messages, \
+         a.name AS agent FROM chats c LEFT JOIN agents a ON a.id = c.agent_id \
+         WHERE c.user_id = ? ORDER BY c.updated_at DESC",
     )
     .bind(user)
     .fetch_all(&engine.pool)
@@ -330,14 +335,29 @@ async fn chat(
 
 /// One chat in full: owner, messages, feedback, and each reply's trace.
 async fn transcript(engine: &Engine, chat: &str) -> anyhow::Result<Option<Value>> {
-    let head: Option<(String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT c.title, c.created_at, u.id, u.username FROM chats c \
-         JOIN users u ON u.id = c.user_id WHERE c.id = ?",
+    #[derive(FromRow)]
+    struct Head {
+        title: String,
+        created_at: String,
+        user_id: String,
+        username: Option<String>,
+        agent: Option<String>,
+    }
+    let head: Option<Head> = sqlx::query_as(
+        "SELECT c.title, c.created_at, u.id AS user_id, u.username, a.name AS agent FROM chats c \
+         JOIN users u ON u.id = c.user_id LEFT JOIN agents a ON a.id = c.agent_id WHERE c.id = ?",
     )
     .bind(chat)
     .fetch_optional(&engine.pool)
     .await?;
-    let Some((title, created_at, user_id, username)) = head else {
+    let Some(Head {
+        title,
+        created_at,
+        user_id,
+        username,
+        agent,
+    }) = head
+    else {
         return Ok(None);
     };
     let rows: Vec<(String, Option<String>, String)> = sqlx::query_as(
@@ -370,6 +390,7 @@ async fn transcript(engine: &Engine, chat: &str) -> anyhow::Result<Option<Value>
         "title": title,
         "created_at": created_at,
         "user": { "id": user_id, "username": username },
+        "agent": agent,
         "messages": messages,
     })))
 }
@@ -536,6 +557,10 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
         None => Value::Null,
     };
     let users = |spend: Vec<crate::report::Spend>| crate::report::totals(&spend, |s| &s.user);
+    let agents = |spend: Vec<crate::report::Spend>| {
+        let spend: Vec<_> = spend.into_iter().filter(|s| s.agent.is_some()).collect();
+        crate::report::totals(&spend, |s| s.agent.as_deref().unwrap_or_default())
+    };
     Ok(Json(json!({
         "serper": serper,
         "moonshot": moonshot,
@@ -546,6 +571,10 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
         "users": {
             "today": users(crate::report::spend(&engine.pool, &today, None).await?),
             "month": users(crate::report::spend(&engine.pool, &month, None).await?),
+        },
+        "agents": {
+            "today": agents(crate::report::spend(&engine.pool, &today, None).await?),
+            "month": agents(crate::report::spend(&engine.pool, &month, None).await?),
         },
         "quota_exhausted": exhausted,
         "console_url": CONSOLE_URL,

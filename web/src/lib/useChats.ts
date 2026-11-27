@@ -254,6 +254,21 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     [open, open_],
   );
 
+  // An agent's chat is made at once, so its opening message is there before anything is typed.
+  const startWithAgent = useCallback(
+    async (agent: string) => {
+      try {
+        const chat = await api.createChat(false, undefined, agent);
+        made.current.add(chat.id);
+        setChats((cs) => [chat, ...cs]);
+        select(chat.id);
+      } catch (e) {
+        setListError({ kind: "start", detail: (e as Error).message });
+      }
+    },
+    [select],
+  );
+
   const openProject = useCallback(
     (project: string, push = true) => {
       open(null);
@@ -640,6 +655,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
 
   return {
     chats,
+    startWithAgent,
+    refreshChats: refresh,
     projectNext: activeId ? null : projectNext,
     openProject,
     dropProject,

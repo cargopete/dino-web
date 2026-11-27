@@ -24,6 +24,8 @@ const EVERY: Duration = Duration::from_mins(5);
 pub struct Spend {
     pub model: String,
     pub user: String,
+    /// "Agent (user)" for replies in an agent's chat.
+    pub agent: Option<String>,
     pub replies: i64,
     /// None for a model with no price.
     pub cost: Option<Cost>,
@@ -41,6 +43,7 @@ impl Spend {
 struct Sums {
     model: String,
     user: String,
+    agent: Option<String>,
     replies: i64,
     input_tokens: i64,
     cached_input_tokens: i64,
@@ -56,16 +59,19 @@ pub async fn spend(
 ) -> anyhow::Result<Vec<Spend>> {
     let rows: Vec<Sums> = sqlx::query_as(
         "SELECT json_extract(t.trace, '$.model') AS model, \
-         coalesce(u.username, u.name) AS user, count(*) AS replies, \
+         coalesce(u.username, u.name) AS user, \
+         CASE WHEN a.id IS NOT NULL THEN a.name || ' (' || coalesce(u.username, u.name) || ')' END \
+            AS agent, count(*) AS replies, \
          coalesce(sum(json_extract(t.trace, '$.usage.input_tokens')), 0) AS input_tokens, \
          coalesce(sum(json_extract(t.trace, '$.usage.cached_input_tokens')), 0) AS cached_input_tokens, \
          coalesce(sum(json_extract(t.trace, '$.usage.output_tokens')), 0) AS output_tokens \
          FROM traces t JOIN messages m ON m.id = t.user_message_id \
          JOIN chats c ON c.id = m.chat_id JOIN users u ON u.id = c.user_id \
+         LEFT JOIN agents a ON a.id = c.agent_id \
          WHERE json_extract(t.trace, '$.started_at') >= ? \
          AND (? IS NULL OR json_extract(t.trace, '$.started_at') < ?) \
          AND json_extract(t.trace, '$.model') != '' \
-         GROUP BY json_extract(t.trace, '$.model'), u.id",
+         GROUP BY json_extract(t.trace, '$.model'), u.id, c.agent_id",
     )
     .bind(since)
     .bind(until)
@@ -86,6 +92,7 @@ pub async fn spend(
                 cost: crate::prices::cost(&row.model, &usage),
                 model: row.model,
                 user: row.user,
+                agent: row.agent,
                 replies: row.replies,
             }
         })
@@ -435,6 +442,7 @@ mod tests {
         Spend {
             model: model.into(),
             user: user.into(),
+            agent: None,
             replies,
             cost: Some(Cost {
                 usd,

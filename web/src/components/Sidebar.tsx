@@ -4,10 +4,10 @@ import { useRelease, Version } from "./Version";
 import Link from "next/link";
 import type { HelpProgress } from "@/lib/help";
 import { useI18n } from "@/lib/i18n";
-import type { ChatSummary, Me, ProjectSummary, SnippetPart } from "@/lib/types";
+import type { Agent, ChatSummary, Me, ProjectSummary, SnippetPart } from "@/lib/types";
 import { useChatSearch, type ChatSearch } from "@/lib/useChatSearch";
 import { CHAT_DRAG, ChatItem, pinnedFirst } from "./ChatItem";
-import { IconClose, IconPlus, IconRefresh, IconSearch } from "./Icons";
+import { IconClose, IconPencil, IconPlus, IconRefresh, IconSearch } from "./Icons";
 import { InstallButton } from "./InstallButton";
 import { LangToggle } from "./LangToggle";
 import { useEffect, useRef, useState } from "react";
@@ -36,6 +36,12 @@ type Props = {
   onOpenProject: (id: string) => void;
   onMove: (id: string, project: string | null) => void;
   onPin: (id: string, pinned: boolean) => void;
+  agents: Agent[];
+  // The agent of the open chat.
+  activeAgent: string | null;
+  onStartAgent: (agent: Agent) => void;
+  // Null makes a new one.
+  onEditAgent: (agent: Agent | null) => void;
 };
 
 // Where a dragged chat can be dropped: a project, or the list of chats in none.
@@ -80,6 +86,10 @@ export function Sidebar({
   onOpenProject,
   onMove,
   onPin,
+  agents,
+  activeAgent,
+  onStartAgent,
+  onEditAgent,
 }: Props) {
   const { t } = useI18n();
   const search = useChatSearch();
@@ -257,6 +267,47 @@ export function Sidebar({
                 ))}
               </ul>
             )
+          )}
+          <div className="flex items-center justify-between px-2 pt-2 pb-2">
+            <p className="kicker">{t.agents}</p>
+            <button
+              type="button"
+              onClick={() => onEditAgent(null)}
+              aria-label={t.agentNew}
+              title={t.agentNew}
+              className="-mr-1 grid size-7 place-items-center rounded-[6px] text-muted hover:bg-elev hover:text-ink"
+            >
+              <IconPlus width={15} height={15} />
+            </button>
+          </div>
+          {agents.length > 0 && (
+            <ul className="flex flex-col gap-0.5 pb-3">
+              {agents.map((a) => (
+                <li key={a.id} className="group relative">
+                  <button
+                    type="button"
+                    onClick={() => onStartAgent(a)}
+                    title={a.description || t.agentStart(a.name)}
+                    aria-current={a.id === activeAgent ? "page" : undefined}
+                    className={`block w-full truncate rounded-[6px] border py-1.5 pr-9 pl-2.5 text-left text-sm transition-colors duration-150 ${
+                      a.id === activeAgent ? "border-line bg-elev text-ink" : "border-transparent text-muted hover:bg-elev hover:text-ink"
+                    }`}
+                  >
+                    {a.avatar && <span className="mr-1.5">{a.avatar}</span>}
+                    {a.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEditAgent(a)}
+                    aria-label={`${t.agentEdit}: ${a.name}`}
+                    title={t.agentEdit}
+                    className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-[6px] text-muted hover:bg-inset hover:text-ink sm:hidden sm:group-focus-within:grid sm:group-hover:grid"
+                  >
+                    <IconPencil width={15} height={15} />
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
           <div {...dropTarget((chat) => onMove(chat, null), hover(""))} className={`rounded-[8px] ${over === "" ? "bg-inset ring-1 ring-accent" : ""}`}>
             <p className="kicker px-2 pt-2 pb-2">{t.chats}</p>

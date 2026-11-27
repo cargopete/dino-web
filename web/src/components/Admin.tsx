@@ -156,7 +156,10 @@ export function Admin() {
           {chat && (
             <>
               <span className="text-faint">/</span>
-              <span className="min-w-0 truncate text-ink">{chat.title}</span>
+              <span className="min-w-0 truncate text-ink">
+                {chat.title}
+                {chat.agent && <span className="text-faint"> · with {chat.agent}</span>}
+              </span>
             </>
           )}
         </nav>
@@ -355,6 +358,8 @@ function Usage({ usage }: { usage: PlanUsage | string | null }) {
         <ModelTable title="This month" rows={usage.models.month} />
         <UserTable title="Today by user" rows={usage.users.today} />
         <UserTable title="This month by user" rows={usage.users.month} />
+        {usage.agents.month.length > 0 && <UserTable title="Today by agent" rows={usage.agents.today} />}
+        {usage.agents.month.length > 0 && <UserTable title="This month by agent" rows={usage.agents.month} />}
       </div>
     </section>
   );
@@ -455,7 +460,7 @@ function Users({ users, onOpen }: { users: AdminUser[]; onOpen: (u: AdminUser) =
       <table className="w-full border-collapse text-sm">
         <thead>
           <tr>
-            {["User", "Created", "Last seen", "Consent", "Chats", "Messages", "Feedback"].map((h) => (
+            {["User", "Created", "Last seen", "Consent", "Chats", "Agents", "Messages", "Feedback"].map((h) => (
               <th key={h} className={th}>{h}</th>
             ))}
           </tr>
@@ -477,6 +482,7 @@ function Users({ users, onOpen }: { users: AdminUser[]; onOpen: (u: AdminUser) =
                 </span>
               </td>
               <td className={`${td} font-mono`}>{u.chats}</td>
+              <td className={`${td} font-mono`}>{u.agents}</td>
               <td className={`${td} font-mono`}>{u.messages}</td>
               <td className={`${td} font-mono whitespace-nowrap`}>
                 {u.thumbs_up} up / {u.thumbs_down} down
@@ -737,6 +743,7 @@ function Chats({ chats, onOpen }: { chats: AdminChatSummary[]; onOpen: (id: stri
                 <button type="button" className="text-left text-accent hover:underline" onClick={() => onOpen(c.id)}>
                   {c.title || "Untitled"}
                 </button>
+                {c.agent && <span className="label ml-2 normal-case tracking-normal text-faint">with {c.agent}</span>}
               </td>
               <td className={`${td} text-muted`}>{when(c.created_at)}</td>
               <td className={`${td} text-muted`}>{when(c.updated_at)}</td>

@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, GoogleStatus, Grade, Me, MemoryMode, Model, NewCard, PasswordRequest, PlanUsage, Project, ProjectFile, ProjectFolder, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Agent, AgentChange, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, GoogleStatus, Grade, Me, MemoryMode, Model, NewCard, PasswordRequest, PlanUsage, Project, ProjectFile, ProjectFolder, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
 import type { Lang } from "./i18n";
 import type { HelpPage, HelpProgress, HelpResults, HelpValue } from "./help";
 
@@ -42,8 +42,11 @@ async function toError(res: Response): Promise<ApiError> {
 export const api = {
   listChats: () => call<ChatSummary[]>("/chats"),
   searchChats: (q: string, signal: AbortSignal) => call<ChatHit[]>(`/chats/search?q=${encodeURIComponent(q)}`, { signal }),
-  createChat: (ghost = false, project?: string) =>
-    call<ChatSummary>(`/chats${ghost ? "?ghost=true" : project ? `?project=${encodeURIComponent(project)}` : ""}`, { method: "POST", body: "{}" }),
+  createChat: (ghost = false, project?: string, agent?: string) =>
+    call<ChatSummary>(
+      `/chats${ghost ? "?ghost=true" : project ? `?project=${encodeURIComponent(project)}` : agent ? `?agent=${encodeURIComponent(agent)}` : ""}`,
+      { method: "POST", body: "{}" },
+    ),
   getChat: (id: string) => call<Chat>(`/chats/${id}`),
   renameChat: (id: string, title: string) =>
     call<ChatSummary>(`/chats/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
@@ -137,6 +140,12 @@ export const api = {
     disconnect: () => call<void>("/google", { method: "DELETE" }),
     // A page the browser is sent to, not a call: it ends on Google's consent screen.
     connectUrl: `${BASE}/api/google/connect`,
+  },
+  agents: {
+    list: () => call<Agent[]>("/agents"),
+    create: (agent: AgentChange & { name: string }) => call<Agent>("/agents", { method: "POST", body: JSON.stringify(agent) }),
+    update: (id: string, patch: AgentChange) => call<Agent>(`/agents/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    remove: (id: string) => call<void>(`/agents/${id}`, { method: "DELETE" }),
   },
   projects: {
     list: () => call<ProjectSummary[]>("/projects"),

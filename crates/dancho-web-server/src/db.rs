@@ -153,6 +153,16 @@ pub struct Chat {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "is_false")]
     pub socratic: bool,
+    /// The person's own agent this chat is with, if any.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_avatar: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,8 +299,10 @@ const MESSAGE_COLUMNS: &str = "m.id, m.role, m.content, m.sources, m.created_at,
 
 pub async fn list_chats(pool: &SqlitePool, user: &str) -> Result<Vec<Chat>> {
     Ok(sqlx::query_as(
-        "SELECT id, title, updated_at, project_id, pinned FROM chats WHERE user_id = ? \
-         ORDER BY updated_at DESC",
+        "SELECT c.id, c.title, c.updated_at, c.project_id, c.pinned, c.agent_id, \
+         a.name AS agent_name, a.avatar AS agent_avatar FROM chats c \
+         LEFT JOIN agents a ON a.id = c.agent_id WHERE c.user_id = ? \
+         ORDER BY c.updated_at DESC",
     )
     .bind(user)
     .fetch_all(pool)
@@ -310,10 +322,24 @@ pub async fn create_chat(pool: &SqlitePool, user: &str, project: Option<&str>) -
     .await?)
 }
 
+/// `agent` must already be checked as this person's.
+pub async fn create_agent_chat(pool: &SqlitePool, user: &str, agent: &str) -> Result<Chat> {
+    Ok(sqlx::query_as(
+        "INSERT INTO chats (id, user_id, title, agent_id) VALUES (?, ?, 'New chat', ?) \
+         RETURNING id, title, updated_at, project_id, agent_id",
+    )
+    .bind(new_id())
+    .bind(user)
+    .bind(agent)
+    .fetch_one(pool)
+    .await?)
+}
+
 pub async fn get_chat(pool: &SqlitePool, user: &str, chat: &str) -> Result<Option<Chat>> {
     Ok(sqlx::query_as(
-        "SELECT id, title, updated_at, project_id, pinned, socratic FROM chats \
-         WHERE id = ? AND user_id = ?",
+        "SELECT c.id, c.title, c.updated_at, c.project_id, c.pinned, c.socratic, c.agent_id, \
+         a.name AS agent_name, a.avatar AS agent_avatar FROM chats c \
+         LEFT JOIN agents a ON a.id = c.agent_id WHERE c.id = ? AND c.user_id = ?",
     )
     .bind(chat)
     .bind(user)
