@@ -237,6 +237,7 @@ export function Sidebar({
                     <button
                       type="button"
                       onClick={() => onOpenProject(p.id)}
+                      title={p.shared_by ? `${p.name} · ${t.sharedProject(p.shared_by)}` : p.name}
                       {...dropTarget((chat) => onMove(chat, p.id), hover(p.id))}
                       aria-current={p.id === activeProject ? "page" : undefined}
                       className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors duration-150 ${
