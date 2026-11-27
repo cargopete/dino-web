@@ -1,5 +1,5 @@
 // Safari caps a cookie at seven days when the host that set it is on another
-// network from the site, as api.dancho.online is. The same renewal passed back
+// network from the site, as api.dino-web.online is. The same renewal passed back
 // from this site's own host keeps its full month.
 const API = (process.env.NEXT_PUBLIC_API_URL || process.env.DANCHO_API_URL || "http://127.0.0.1:8787").replace(/\/$/, "");
 const SESSION = "dancho_session";

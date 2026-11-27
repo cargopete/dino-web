@@ -108,8 +108,8 @@ pub enum Auth {
 pub struct Password {
     /// The frontend's origin: the one origin allowed to call with credentials.
     pub app_url: String,
-    /// Shared with subdomains, so `dancho.online` pages can send the cookie
-    /// to `api.dancho.online`. Absent means host-only.
+    /// Shared with subdomains, so `dino-web.online` pages can send the cookie
+    /// to `api.dino-web.online`. Absent means host-only.
     pub cookie_domain: Option<String>,
     /// Required to create an account, when set.
     pub signup_code: Option<String>,

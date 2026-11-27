@@ -1,5 +1,5 @@
 [Unit]
-Description=dancho web API (tailnet :8795, fronted by Helsinki Caddy as api.dancho.online)
+Description=dancho web API (tailnet :8795, fronted by Helsinki Caddy as api.dino-web.online)
 After=network-online.target
 
 [Service]

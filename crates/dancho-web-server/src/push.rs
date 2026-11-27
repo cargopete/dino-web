@@ -32,7 +32,7 @@ use crate::chat::Engine;
 type ApiResult<T> = Result<T, ApiError>;
 
 /// Who a push service may contact about these messages.
-const SUBJECT: &str = "https://dancho.online";
+const SUBJECT: &str = "https://dino-web.online";
 const TTL_SECS: u32 = 24 * 60 * 60;
 
 pub fn routes() -> Router<Engine> {

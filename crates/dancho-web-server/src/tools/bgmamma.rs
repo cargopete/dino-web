@@ -25,7 +25,7 @@ const SITE: &str = "https://www.bg-mamma.com";
 pub const USER_AGENT: &str = concat!(
     "dancho-web/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://dancho.online)"
+    " (+https://dino-web.online)"
 );
 const AGENT_TOKEN: &str = "dancho-web";
 
