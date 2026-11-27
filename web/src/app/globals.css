@@ -1,68 +1,69 @@
 @import "tailwindcss";
 
-/* Bedrock, the dino CLI's palette, softened for a warm ground: what Dino shows is dusty lavender,
-   what a person wrote is apricot,
-   sandstone for chrome that carries meaning, stone grey for the rest, and a red kept for bad news
-   (--rust, so the class names did not move; --pale-blue-bg is the lavender wash for the same reason).
+/* Dino's own colours, from the artwork (#413): what Dino shows is his purple, what a person wrote
+   is the terracotta ground, cream and the outline black for the page, and a red kept for bad news
+   (--rust, so the class names did not move; --pale-blue-bg is the purple wash for the same reason).
+   Light inks are darker cuts of the same hues, since the raw mid-tones fail on cream.
    Dark is canonical; light follows the OS. scripts/contrast.py checks every pair against WCAG AA. */
 :root {
-  --bg: #15120f;
-  --bg-elev: #1d1915;
-  --bg-code: #191612;
-  --bg-inset: #26211b;
-  --border: rgba(236, 228, 214, 0.09);
-  --border-hi: rgba(236, 228, 214, 0.17);
-  --text: #ece4d6;
-  --text-muted: #b3a58f;
-  --text-faint: #9a8f7e;
-  --accent: #a99cc8;
-  --accent-ink: #d3cae6;
-  --person: #dd9a6b;
-  --person-ink: #f0c7a6;
-  --rust: #e07060;
-  --ok: #93b88c;
-  --warn: #d4b46a;
-  --hide: #9a8cc0;
-  --spot: #1a1620;
-  --pale-blue-bg: rgba(169, 156, 200, 0.13);
-  --pale-person-bg: rgba(221, 154, 107, 0.12);
-  --pale-rust-bg: rgba(224, 112, 96, 0.13);
-  --pale-green-bg: rgba(147, 184, 140, 0.12);
-  --pink: #f9a8d4;
-  --pink-line: rgba(244, 114, 182, 0.55);
-  --pale-pink-bg: rgba(244, 114, 182, 0.14);
-  --pale-pink-bg-hi: rgba(244, 114, 182, 0.22);
+  --bg: #110a0d;
+  --bg-elev: #1c1422;
+  --bg-code: #160e14;
+  --bg-inset: #2a1b33;
+  --border: rgba(249, 229, 194, 0.1);
+  --border-hi: rgba(249, 229, 194, 0.19);
+  --text: #f9e5c2;
+  --text-muted: #c9c3bb;
+  --text-faint: #c2b8a8;
+  --accent: #c9a8d4;
+  --accent-ink: #e2d0ea;
+  --person: #e89a78;
+  --person-ink: #f3c4a8;
+  --rust: #f08a78;
+  --ok: #8fcb8a;
+  --warn: #e0c07a;
+  --hide: #a47eb2;
+  --spot: #110a0d;
+  --pale-blue-bg: rgba(164, 126, 178, 0.18);
+  --pale-person-bg: rgba(204, 104, 71, 0.16);
+  --pale-rust-bg: rgba(224, 112, 96, 0.16);
+  --pale-green-bg: rgba(143, 203, 138, 0.14);
+  --pink: #f3a8d0;
+  --pink-line: rgba(243, 168, 208, 0.55);
+  --pale-pink-bg: rgba(243, 168, 208, 0.14);
+  --pale-pink-bg-hi: rgba(243, 168, 208, 0.22);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: dark;
 }
 
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #fbf9f6;
-    --bg-elev: #ffffff;
-    --bg-code: #f6f2ec;
-    --bg-inset: #f1ece4;
-    --border: #e6dfd3;
-    --border-hi: rgba(43, 39, 34, 0.15);
-    /* Darker inks of the same hues: the dark ones wash out on white. */
-    --text: #2b2722;
-    --text-muted: #6b5c45;
-    --text-faint: #6a6258;
-    --accent: #5f4f8e;
-    --accent-ink: #4b3d75;
-    --person: #9a5528;
-    --person-ink: #7d4119;
-    --rust: #b8432f;
-    --ok: #3f6f45;
-    --warn: #7a5c14;
-    --pale-blue-bg: #efecf6;
-    --pale-person-bg: #f8ece2;
-    --pale-rust-bg: #f9e7e3;
-    --pale-green-bg: #e9f1e7;
-    --pink: #be185d;
-    --pink-line: #f472b6;
-    --pale-pink-bg: #fce7f3;
-    --pale-pink-bg-hi: #fbdcee;
+    --bg: #fbf1dd;
+    --bg-elev: #fffbf3;
+    --bg-code: #f6e9d2;
+    --bg-inset: #f3e2c8;
+    --border: #eadbc0;
+    --border-hi: rgba(17, 10, 13, 0.16);
+    --text: #110a0d;
+    --text-muted: #5a534e;
+    --text-faint: #5e574f;
+    --accent: #503d6a;
+    --accent-ink: #3f2e58;
+    --person: #8a3e28;
+    --person-ink: #6f2f1c;
+    --rust: #a33a28;
+    --ok: #2f6a3a;
+    --warn: #7a5410;
+    --hide: #503d6a;
+    --spot: #fbf1dd;
+    --pale-blue-bg: #ede4f2;
+    --pale-person-bg: #f8e4d8;
+    --pale-rust-bg: #f8e0d8;
+    --pale-green-bg: #e5f0e4;
+    --pink: #9b1858;
+    --pink-line: #e879b0;
+    --pale-pink-bg: #f8e3ee;
+    --pale-pink-bg-hi: #f4d4e5;
     color-scheme: light;
   }
 }
@@ -104,11 +105,7 @@ body {
   height: 100%;
 }
 
-/* Every size is in rem, so the root sets the whole page's text size. */
-html[data-text-size="small"] {
-  font-size: 87.5%;
-}
-
+/* Every size is in rem, so the root sets the whole page's text size. It never goes below 16px. */
 html[data-text-size="large"] {
   font-size: 118.75%;
 }
@@ -118,7 +115,7 @@ body {
   color: var(--text);
   font-family: var(--font-sans);
   font-size: 1rem;
-  line-height: 1.6;
+  line-height: 1.65;
   letter-spacing: -0.01em;
   -webkit-font-smoothing: antialiased;
 }
@@ -154,16 +151,16 @@ body {
 /* The mono instrument label. */
 .kicker {
   font-family: var(--font-mono);
-  font-size: 0.7rem;
-  letter-spacing: 0.14em;
+  font-size: 0.8125rem;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent);
 }
 
 .label {
   font-family: var(--font-mono);
-  font-size: 0.68rem;
-  letter-spacing: 0.1em;
+  font-size: 0.8125rem;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
@@ -237,7 +234,7 @@ body {
   margin: 0 0.1em;
   padding: 0 0.3em;
   font-family: var(--font-mono);
-  font-size: 0.7em;
+  font-size: 0.75em;
   line-height: 1.6;
   text-align: center;
   vertical-align: 0.2em;
@@ -266,7 +263,7 @@ body {
 .md .hljs-comment, .md .hljs-quote, .md .hljs-meta { color: var(--text-muted); font-style: italic; }
 .md .hljs-deletion { color: var(--rust); }
 .md nav.contents { border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem 1rem; font-size: 0.92rem; }
-.md nav.contents summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); }
+.md nav.contents summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.8125rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
 .md nav.contents ol { list-style: none; padding: 0; margin-top: 0.5rem; }
 .md nav.contents li.sub { padding-left: 1.2em; }
 .md nav.contents li::marker { content: none; }

@@ -5,7 +5,7 @@ import { ApiError, api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { Me } from "@/lib/types";
 import { ChatApp } from "./ChatApp";
-import { DinoArt } from "./DinoArt";
+import { DinoMark } from "./DinoMark";
 import { LangToggle } from "./LangToggle";
 
 type State = { kind: "loading" } | { kind: "out" } | { kind: "in"; me: Me } | { kind: "down"; tries: number };
@@ -79,8 +79,11 @@ function Screen({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="flex h-14 items-center justify-between border-b border-line px-4 sm:px-6">
-        <span className="font-mono text-sm font-medium tracking-[0.04em] text-ink">
-          dino web<span className="text-person">.</span>
+        <span className="flex items-center gap-2 font-mono text-sm font-medium tracking-[0.04em] text-ink">
+          <DinoMark size={28} />
+          <span>
+            dino web<span className="text-person">.</span>
+          </span>
         </span>
         <LangToggle />
       </header>
@@ -278,7 +281,7 @@ function SignIn({ down, onSignedIn }: { down: boolean; onSignedIn: (me: Me) => v
 
   return (
     <Screen>
-      <DinoArt className="mb-6" />
+      <DinoMark className="mb-6" />
       <h1 className="text-[clamp(1.9rem,5vw,2.6rem)] leading-[1.1] font-semibold tracking-[-0.03em]">{t.heroTitle}</h1>
       <p className="mt-4 text-muted">{t.signInBody}</p>
       {/* What can be asked once signed in, so a first visit shows more than a form. */}
@@ -455,6 +458,7 @@ function Loader({ note }: { note?: string }) {
   return (
     <div className="grid h-dvh place-items-center" role="status" aria-busy="true" aria-label={note ?? "Loading"}>
       <div className="flex flex-col items-center gap-5">
+        <DinoMark size={72} />
         <span className="spinner" aria-hidden="true" />
         <span className="font-mono text-base font-medium tracking-[0.04em] text-ink">
           dino web<span className="text-person">.</span>

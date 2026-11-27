@@ -72,7 +72,7 @@ export function Badge({ kind, small }: { kind: FileKind | string; small?: boolea
   return (
     <span
       className={`grid shrink-0 place-items-center font-mono font-medium tracking-[0.04em] ${
-        small ? "h-7 w-10 rounded-[6px] text-[0.62rem]" : "size-10 rounded-[8px] text-[0.68rem]"
+        small ? "h-7 w-10 rounded-[6px] text-[0.75rem]" : "size-10 rounded-[8px] text-[0.75rem]"
       } ${TONE[kind as FileKind] ?? "bg-inset text-muted"}`}
       aria-hidden="true"
     >

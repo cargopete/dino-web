@@ -11,19 +11,27 @@ const sans = Space_Grotesk({ variable: "--font-space-grotesk", subsets: ["latin"
 const cyrillic = Onest({ variable: "--font-onest", subsets: ["latin", "cyrillic"] });
 const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["latin", "cyrillic"] });
 
+const TITLE = "Dino Web";
+const DESCRIPTION = "A chat assistant that can search Google and read the pages it finds.";
+// Icons are renamed when the artwork changes: iOS keeps a home-screen icon until its URL does.
+const OG_IMAGE = { url: "/og-image-v2.png", width: 1200, height: 630, alt: "Dino Web" };
+
 export const metadata: Metadata = {
-  title: "Dino Web",
-  description: "A chat assistant that can search Google and read the pages it finds.",
-  appleWebApp: { capable: true, title: "Dino Web", statusBarStyle: "default" },
-  icons: { apple: "/apple-touch-icon.png" },
+  metadataBase: new URL("https://dino-web.online"),
+  title: TITLE,
+  description: DESCRIPTION,
+  appleWebApp: { capable: true, title: TITLE, statusBarStyle: "default" },
+  icons: { apple: "/apple-touch-icon-v2.png" },
+  openGraph: { type: "website", url: "/", siteName: TITLE, title: TITLE, description: DESCRIPTION, images: [OG_IMAGE] },
+  twitter: { card: "summary_large_image", title: TITLE, description: DESCRIPTION, images: [OG_IMAGE.url] },
 };
 
 export const viewport: Viewport = {
   // Lets the composer reach the bottom edge; it pads itself by the safe-area inset.
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#15120f" },
-    { media: "(prefers-color-scheme: light)", color: "#fbfaf8" },
+    { media: "(prefers-color-scheme: dark)", color: "#110A0D" },
+    { media: "(prefers-color-scheme: light)", color: "#FBF1DD" },
   ],
 };
 

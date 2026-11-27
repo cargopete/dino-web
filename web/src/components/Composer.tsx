@@ -378,7 +378,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
                 onClick={() => setResearch((r) => !r)}
                 aria-pressed={research}
                 title={t.researchHint}
-                className={`min-h-9 rounded-[6px] px-1.5 py-1 font-mono sm:min-h-0 sm:px-2 text-[0.7rem] tracking-[0.06em] uppercase transition ${research ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
+                className={`min-h-9 rounded-[6px] px-1.5 py-1 font-mono sm:min-h-0 sm:px-2 text-[0.75rem] tracking-[0.06em] uppercase transition ${research ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
               >
                 {t.research}
               </button>
@@ -389,7 +389,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
                 onClick={() => setBgmamma((on) => !on)}
                 aria-pressed={bgmamma}
                 title={t.bgmammaHint}
-                className={`min-h-9 rounded-[6px] border px-1.5 py-1 font-mono sm:min-h-0 sm:px-2 text-[0.7rem] tracking-[0.06em] transition ${bgmamma ? "border-pink-line bg-wash-pink text-pink hover:bg-wash-pink-hi" : "border-transparent text-muted hover:text-ink"}`}
+                className={`min-h-9 rounded-[6px] border px-1.5 py-1 font-mono sm:min-h-0 sm:px-2 text-[0.75rem] tracking-[0.06em] transition ${bgmamma ? "border-pink-line bg-wash-pink text-pink hover:bg-wash-pink-hi" : "border-transparent text-muted hover:text-ink"}`}
               >
                 {t.bgmamma}
               </button>
@@ -404,7 +404,7 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
                 aria-pressed={socratic.on}
                 aria-label={t.socratic}
                 title={`${t.socratic}: ${t.socraticHint}`}
-                className={`min-h-9 rounded-[6px] px-1.5 py-1 font-mono sm:min-h-0 sm:px-2 text-[0.7rem] tracking-[0.06em] uppercase transition ${socratic.on ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
+                className={`min-h-9 rounded-[6px] px-1.5 py-1 font-mono sm:min-h-0 sm:px-2 text-[0.75rem] tracking-[0.06em] uppercase transition ${socratic.on ? "bg-wash-blue text-accent" : "text-muted hover:text-ink"}`}
               >
                 {t.socraticShort}
               </button>

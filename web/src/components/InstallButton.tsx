@@ -71,7 +71,7 @@ function IosSheet({ safari, onClose }: { safari: boolean; onClose: () => void })
         <ol className="flex flex-col gap-2.5">
           {steps.map((s, i) => (
             <li key={i} className="flex items-start gap-3 text-sm text-ink">
-              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-inset font-mono text-[0.7rem]">{i + 1}</span>
+              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-inset font-mono text-[0.75rem]">{i + 1}</span>
               <span className="min-w-0 pt-0.5">
                 <span className="inline-flex items-center gap-1.5">
                   {s.text}
