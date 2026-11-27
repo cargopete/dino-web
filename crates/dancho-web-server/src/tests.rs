@@ -14801,19 +14801,31 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
         head.starts_with("In this chat you are \"Aldric Fynch\""),
         "{head}"
     );
-    assert!(
-        head.contains(&format!(
-            "<agent_instructions>\n{instructions}\n</agent_instructions>"
-        )),
-        "{head}"
-    );
+    assert!(!head.contains("<agent_instructions>"), "{head}");
     assert!(!head.contains("Today's date"), "{head}");
-    assert!(prompt.contains("the rules below win"), "{prompt}");
-    // Last of all, so search rules and results do not set the voice (#410).
+    // The instructions come after every rule of Dino's, so nothing outweighs
+    // their voice, and Dino's own manner is not asked for (#412).
+    let block = format!("<agent_instructions>\n{instructions}\n</agent_instructions>");
+    let at = prompt
+        .find(&block)
+        .expect("the instructions are in the prompt");
+    for rule in [
+        "People read this on a phone",
+        "Use web_search whenever",
+        "<suggestions>",
+    ] {
+        assert!(
+            prompt.find(rule).unwrap() < at,
+            "{rule} comes after the instructions"
+        );
+    }
+    assert!(!prompt.contains("casual and warm"), "{prompt}");
+    assert!(!prompt.contains("Be concise unless"), "{prompt}");
+    assert!(prompt[at..].contains("never into a neutral encyclopedia voice"));
     assert!(
-        prompt.ends_with("because results came in."),
+        prompt.ends_with("say when something would need checking."),
         "{}",
-        &prompt[prompt.len() - 400..]
+        &prompt[prompt.len() - 300..]
     );
     let offered = factory.tools_offered.lock().unwrap().clone();
     assert!(!offered.iter().any(|t| t == "web_search"), "{offered:?}");
@@ -14910,6 +14922,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     assert_eq!(status, StatusCode::OK);
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(!prompt.contains("agent_instructions"), "{prompt}");
+    assert!(prompt.contains("casual and warm") && prompt.contains("Be concise unless"));
 }
 
 #[tokio::test]

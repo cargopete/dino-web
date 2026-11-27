@@ -2309,6 +2309,7 @@ impl Engine {
                 }
             }
         }
+        // Last of all, after the search, panel and research rules (#410, #412).
         if let Some(agent) = &agent {
             prompt.push_str(&crate::agents::tail(agent));
         }
@@ -6682,20 +6683,32 @@ fn system_prompt(
 ) -> SystemPrompt {
     let head = agent.map(crate::agents::head).unwrap_or_default()
         + &project.map(project_head).unwrap_or_default();
-    let rest = system_rules(lang, model, (account, memory), sensitive, project);
+    let rest = system_rules(
+        lang,
+        model,
+        (account, memory),
+        sensitive,
+        project,
+        agent.is_some(),
+    );
     SystemPrompt {
         stable: head.len(),
         text: head + &rest,
     }
 }
 
+/// `voiced`: an agent of the person's speaks, and its instructions set the tone
+/// and length that Dino's own rules otherwise would (#412).
 fn system_rules(
     lang: Lang,
     model: &str,
     (account, memory): (Option<&str>, Option<&str>),
     sensitive: bool,
     project: Option<&crate::projects::Context>,
+    voiced: bool,
 ) -> String {
+    let tone = if voiced { AGENT_TONE_RULE } else { TONE_RULE };
+    let shape = if voiced { AGENT_SHAPE_RULE } else { SHAPE_RULE };
     let today = time::OffsetDateTime::now_utc().date();
     let mut remembering = match memory.map(str::trim) {
         None => GHOST_RULE.to_owned(),
@@ -6722,7 +6735,7 @@ fn system_rules(
     }
     format!(
         "You are Dino, a helpful, direct and knowledgeable assistant for everyday questions, \
-         set up by Petko for his family and friends; if asked who made or created you, say so. {TONE_RULE} Your name is \
+         set up by Petko for his family and friends; if asked who made or created you, say so. {tone} Your name is \
          Дино in Bulgarian, a man's name that does not decline (\"на Дино\", never \"Динота\"); you were \
          called Данчо until November 2026, and the chats from then are yours. This reply is \
          written by the model {model}; name it or its maker only if asked which model or company \
@@ -6774,12 +6787,10 @@ fn system_rules(
          {LIMITS_RULE}\n\n\
          {HEALTH_RULE}\n\n\
          {}\n\n\
-         People read this on a phone. Answer the question first, in a few short paragraphs \
-         or a list; use at most one table unless asked for more, and few emoji or none. \
-         {FORMAT_RULE} {REPORT_RULE} \
-         Be concise unless the user asks for depth, but give a lookup the figures a person \
-         would want next: weather with the date and the high and low, an election with turnout \
-         and votes or shares, a recipe with every step and amount.\n\n\
+         {shape} {FORMAT_RULE} {REPORT_RULE} \
+         Give a lookup the figures a person would want next: weather with the date and the high \
+         and low, an election with turnout and votes or shares, a recipe with every step and \
+         amount.\n\n\
          When you need something from the person to go further, or there are obvious next \
          steps, end the reply with one line listing two to four short replies they could tap, \
          in their language, like <suggestions>Only there | Return trip | Any airport</suggestions>. \
@@ -7381,6 +7392,18 @@ const TONE_RULE: &str = "Talk like a smart friend would: casual and warm, in sho
      wrong, unlikely, a bad idea or only partly done, and what would make it work. Agree only when \
      you have reason to, and say how sure you are when it matters. Kind, never harsh or preachy.";
 
+const SHAPE_RULE: &str = "People read this on a phone. Answer the question first, in a few short \
+     paragraphs or a list; use at most one table unless asked for more, and few emoji or none. Be \
+     concise unless the user asks for depth.";
+
+const AGENT_TONE_RULE: &str = "Be honest: no flattery, no overselling what you made or found, \
+     and say plainly when something is wrong, unlikely or uncertain. Your voice, register, humour \
+     and asides are the agent's, set by its instructions at the end of these rules.";
+
+const AGENT_SHAPE_RULE: &str = "People read this on a phone, so use at most one table unless \
+     asked for more. The length and shape of a reply are the agent's, as its instructions set \
+     them, with or without searching.";
+
 /// Prod replies on 14-15 Nov sent a castor oil dose and a due date to "ask your doctor" (#301).
 const HEALTH_RULE: &str = "Health questions get a real answer, the one a friend who is a doctor \
      would give: the likely causes, what helps at home, the usual medicines by name with their \
@@ -7518,8 +7541,8 @@ pub(crate) mod tests {
 
     #[test]
     fn prices_lead_in_euro_only_in_bulgarian() {
-        let bg = system_rules(Lang::Bg, "m", (None, None), false, None);
-        let en = system_rules(Lang::En, "m", (None, None), false, None);
+        let bg = system_rules(Lang::Bg, "m", (None, None), false, None, false);
+        let en = system_rules(Lang::En, "m", (None, None), false, None, false);
         assert!(bg.contains("1 € = 1.95583 лв."));
         assert!(!en.contains("1.95583"));
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
@@ -7714,16 +7737,23 @@ pub(crate) mod tests {
 
     #[test]
     fn the_account_name_is_given_except_in_a_ghost_chat() {
-        let known = system_rules(Lang::En, "kimi", (Some("a40"), Some("")), false, None);
+        let known = system_rules(
+            Lang::En,
+            "kimi",
+            (Some("a40"), Some("")),
+            false,
+            None,
+            false,
+        );
         assert!(known.contains("signed in as \"a40\""));
         assert!(known.contains("for his family and friends"));
-        let ghost = system_rules(Lang::En, "kimi", (Some("a40"), None), false, None);
+        let ghost = system_rules(Lang::En, "kimi", (Some("a40"), None), false, None, false);
         assert!(!ghost.contains("a40"));
     }
 
     #[test]
     fn the_10_nov_rules_are_in_the_prompt() {
-        let bg = system_rules(Lang::Bg, "kimi", (None, None), false, None);
+        let bg = system_rules(Lang::Bg, "kimi", (None, None), false, None, false);
         for rule in [
             "work it out step by step",
             "never name a shop or site you did not see",
@@ -7742,7 +7772,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_report_is_written_in_the_reply_not_only_in_a_file() {
-        let prompt = system_rules(Lang::En, "kimi", (None, None), false, None);
+        let prompt = system_rules(Lang::En, "kimi", (None, None), false, None, false);
         assert!(prompt.contains("goes in full in the reply"));
         assert!(prompt.contains("even when it is asked for as a Word document"));
         let make = &document_definitions()[0].description;
@@ -7751,7 +7781,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_prompt_names_the_maths_delimiters_that_render() {
-        let prompt = system_rules(Lang::En, "kimi", (None, None), false, None);
+        let prompt = system_rules(Lang::En, "kimi", (None, None), false, None, false);
         assert!(prompt.contains("write $...$ inside a sentence and $$...$$"));
         assert!(prompt.contains(r"\(...\) and \[...\] work too"));
         assert!(prompt.contains("```mermaid"));
