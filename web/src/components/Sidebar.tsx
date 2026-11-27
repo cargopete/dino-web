@@ -111,7 +111,7 @@ export function Sidebar({
         aria-hidden="true"
       />
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-[17rem] flex-col border-r border-line bg-bg transition-transform duration-200 ease-house md:static md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[18.5rem] flex-col border-r border-line bg-bg transition-transform duration-200 ease-house md:static md:translate-x-0 ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
         aria-label={t.chats}
@@ -239,7 +239,7 @@ export function Sidebar({
                       onClick={() => onOpenProject(p.id)}
                       {...dropTarget((chat) => onMove(chat, p.id), hover(p.id))}
                       aria-current={p.id === activeProject ? "page" : undefined}
-                      className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-sm transition-colors duration-150 ${
+                      className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors duration-150 ${
                         over === p.id
                           ? "border-accent bg-inset text-ink"
                           : p.id === activeProject
@@ -293,7 +293,7 @@ export function Sidebar({
                     onClick={() => onStartAgent(a)}
                     title={a.description || t.agentStart(a.name)}
                     aria-current={a.id === activeAgent ? "page" : undefined}
-                    className={`block w-full truncate rounded-[6px] border py-1.5 pr-9 pl-2.5 text-left text-sm transition-colors duration-150 ${
+                    className={`block w-full truncate rounded-[6px] border py-1.5 pr-9 pl-2.5 text-left text-[0.9375rem] transition-colors duration-150 ${
                       a.id === activeAgent ? "border-line bg-elev text-ink" : "border-transparent text-muted hover:bg-elev hover:text-ink"
                     }`}
                   >
@@ -479,7 +479,7 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory, onHelp, release }: 
           >
             <TextSizePicker />
             <div className="flex items-center justify-between gap-2 px-2.5 pb-1.5">
-              <p className="label text-faint">{t.language}</p>
+              <p className="label text-muted">{t.language}</p>
               <LangToggle />
             </div>
             <div className="my-1 border-t border-line" />
@@ -504,11 +504,11 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory, onHelp, release }: 
           </div>
         )}
       </div>
-      <p className={`label ${used >= limit ? "text-rust" : "text-faint"}`}>
+      <p className={`label ${used >= limit ? "text-rust" : "text-muted"}`}>
         {limit < 4_000_000_000 ? t.usage(used, limit) : t.footer}
       </p>
       {images_limit !== undefined && images_limit < 4_000_000_000 && (
-        <p className={`label -mt-1.5 ${(images_used ?? 0) >= images_limit ? "text-rust" : "text-faint"}`}>
+        <p className={`label -mt-1.5 ${(images_used ?? 0) >= images_limit ? "text-rust" : "text-muted"}`}>
           {t.imageUsage(images_used ?? 0, images_limit)}
         </p>
       )}
@@ -524,7 +524,7 @@ function TextSizePicker() {
   const [size, setSize] = useTextSize();
   return (
     <div className="flex flex-col gap-1.5 px-2.5 pt-1 pb-1.5">
-      <p className="label text-faint">{t.textSize}</p>
+      <p className="label text-muted">{t.textSize}</p>
       <div role="radiogroup" aria-label={t.textSize} className="flex rounded-[6px] border border-line-hi p-0.5">
         {TEXT_SIZES.map((s) => {
           const on = s === size;

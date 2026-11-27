@@ -43,7 +43,7 @@ export function filename(title: string, extension: string): string {
     .filter((w) => w && !/^\.+$/.test(w))
     .join(" ");
   stem = Array.from(stem).slice(0, 80).join("").replace(/^[.\-\s]+|[.\-\s]+$/g, "");
-  return `${stem || "dancho"}.${extension}`;
+  return `${stem || "dino-web"}.${extension}`;
 }
 
 /** A link to the person's own project file, which only opens signed in to dancho. */

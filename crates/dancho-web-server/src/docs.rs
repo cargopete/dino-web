@@ -569,7 +569,7 @@ pub fn filename(title: &str, media_type: &str) -> String {
         .join(" ");
     let stem: String = stem.chars().take(80).collect();
     let stem = stem.trim_matches(|c: char| c == '.' || c == '-' || c.is_whitespace());
-    let stem = if stem.is_empty() { "dancho" } else { stem };
+    let stem = if stem.is_empty() { "dino-web" } else { stem };
     format!("{stem}.{}", extension(media_type))
 }
 
@@ -665,6 +665,6 @@ mod tests {
             "PRML Chapters 1–4 - Detailed Study Guide (v2), Part I.docx"
         );
         assert_eq!(filename("../../etc", PPTX), "etc.pptx");
-        assert_eq!(filename("", DOCX), "dancho.docx");
+        assert_eq!(filename("", DOCX), "dino-web.docx");
     }
 }

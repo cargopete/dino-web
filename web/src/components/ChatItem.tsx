@@ -80,13 +80,14 @@ export function ChatItem({ chat, active, onSelect, onRename, onDelete, projects,
       <button
         type="button"
         onClick={onSelect}
+        title={chat.agent_name ? `${chat.agent_name} · ${title}` : title}
         draggable={!!onMove}
         onDragStart={(e) => {
           e.dataTransfer.setData(CHAT_DRAG, chat.id);
           e.dataTransfer.effectAllowed = "move";
         }}
         aria-current={active ? "page" : undefined}
-        className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-sm transition-colors duration-150 ${
+        className={`block w-full truncate rounded-[6px] border px-2.5 py-1.5 text-left text-[0.9375rem] transition-colors duration-150 ${
           menu ? (filing ? "pr-24" : "pr-16") : filing ? HOVER_ROOM.filing : HOVER_ROOM.plain
         } ${active ? "border-line bg-elev text-ink" : "border-transparent text-muted hover:bg-elev hover:text-ink"}`}
       >

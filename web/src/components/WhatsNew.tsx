@@ -5,27 +5,27 @@ import { useI18n } from "@/lib/i18n";
 import { IconClose } from "./Icons";
 
 // Bump when there is something new to announce; each device shows it once.
-const ANNOUNCEMENT = "2026-11-24-dino-web";
+const ANNOUNCEMENT = "2026-11-27-dino-web-online";
 const KEY = "dancho.news-seen";
 
 const copy = {
   en: {
-    title: "Dancho is now Dino Web",
-    lead: "A new name and the look of the dino CLI. The assistant answers to Dino. Nothing else has changed:",
+    title: "Dino Web has moved to dino-web.online",
+    lead: "The old address, dancho.online, now brings you here. Three things to know:",
     items: [
+      ["Your account", "The same name and password. Having signed in here once, you stay signed in as before."],
       ["Your chats", "Every chat, project and file is where you left it."],
-      ["Your account", "Sign in as before, at the same address."],
-      ["What it remembers", "Its note about you and your food diary are kept as they were."],
+      ["On your phone", "Remove the old home-screen icon and add Dino Web again from dino-web.online, then turn notifications back on."],
     ],
     go: "Carry on",
   },
   bg: {
-    title: "Данчо вече е Dino Web",
-    lead: "Ново име и видът на dino CLI. Асистентът вече се казва Дино. Нищо друго не се променя:",
+    title: "Dino Web се премести на dino-web.online",
+    lead: "Старият адрес, dancho.online, вече води тук. Три неща:",
     items: [
+      ["Профилът ти", "Същото име и парола. Щом си влязъл веднъж тук, оставаш вписан както досега."],
       ["Чатовете ти", "Всеки чат, проект и файл е там, където го остави."],
-      ["Профилът ти", "Влизаш както досега, на същия адрес."],
-      ["Какво помни", "Бележката му за теб и хранителният ти дневник са запазени."],
+      ["На телефона", "Махни старата иконка от началния екран, добави Dino Web наново от dino-web.online и пусни пак известията."],
     ],
     go: "Продължи",
   },

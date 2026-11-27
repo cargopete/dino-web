@@ -127,19 +127,11 @@ body {
 
 /* Layered so utilities such as focus-visible:outline-none can override it. */
 @layer base {
-  /* Dino's instrument chrome is monospace; what people read stays in the text face. */
+  /* Chrome is in the text face too: monospace made small text read smaller (#420). */
   button,
   select,
-  [role="menuitem"],
-  h1,
-  h2 {
-    font-family: var(--font-mono);
+  [role="menuitem"] {
     letter-spacing: 0;
-  }
-  .md h1,
-  .md h2 {
-    font-family: var(--font-sans);
-    letter-spacing: -0.01em;
   }
 
   :focus-visible {
@@ -148,20 +140,17 @@ body {
   }
 }
 
-/* The mono instrument label. */
+/* Section headings and small print, in sentence case: tiny capitals were hard to read (#420). */
 .kicker {
-  font-family: var(--font-mono);
-  font-size: 0.8125rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--accent);
 }
 
 .label {
-  font-family: var(--font-mono);
   font-size: 0.8125rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
 }
 
 @keyframes pulse-dot {
@@ -263,7 +252,7 @@ body {
 .md .hljs-comment, .md .hljs-quote, .md .hljs-meta { color: var(--text-muted); font-style: italic; }
 .md .hljs-deletion { color: var(--rust); }
 .md nav.contents { border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem 1rem; font-size: 0.92rem; }
-.md nav.contents summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.8125rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.md nav.contents summary { cursor: pointer; font-size: 0.875rem; font-weight: 600; color: var(--accent); }
 .md nav.contents ol { list-style: none; padding: 0; margin-top: 0.5rem; }
 .md nav.contents li.sub { padding-left: 1.2em; }
 .md nav.contents li::marker { content: none; }
