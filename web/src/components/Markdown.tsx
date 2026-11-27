@@ -13,6 +13,14 @@ import { SourceViewerContext, preload } from "./SourceViewer";
 import { StudyBlock, StudyContext } from "./Study";
 
 const components: Components = {
+  // A wide table scrolls in its own box; display: block on the table itself loses its layout.
+  table({ node: _node, ...props }) {
+    return (
+      <div className="md-table">
+        <table {...props} />
+      </div>
+    );
+  },
   a({ href, title, children }) {
     if (href?.startsWith("#")) return <a href={href}>{children}</a>;
     return (
