@@ -490,38 +490,16 @@ fn host(url: &str) -> String {
         .unwrap_or_else(|| url.to_owned())
 }
 
-/// Columns kept of a wide sheet: its first, which name the rows, and its last,
-/// which in a series are the latest dates. A bnb.bg series runs 86 columns
-/// from 2005, and its households row is row 91, past any cap taken whole.
-const LEADING_COLUMNS: usize = 3;
-const LATEST_COLUMNS: usize = 16;
-
 /// A sheet read by extract.py, each row cut to its first and latest columns.
 fn latest_columns(text: &str) -> String {
-    let keep = LEADING_COLUMNS + LATEST_COLUMNS;
-    let mut widest = 0;
-    let rows: Vec<String> = text
-        .lines()
-        .map(|line| {
-            let cells: Vec<&str> = line.split(" | ").collect();
-            // The row number comes first, so a row's columns start one cell in.
-            if cells.len() <= keep + 1 {
-                return line.to_owned();
-            }
-            widest = widest.max(cells.len() - 1);
-            let mut kept = cells[..=LEADING_COLUMNS].to_vec();
-            kept.push("…");
-            kept.extend_from_slice(&cells[cells.len() - LATEST_COLUMNS..]);
-            kept.join(" | ")
-        })
-        .collect();
+    use crate::docs::{LATEST_COLUMNS, LEADING_COLUMNS};
+    let (rows, widest) = crate::docs::first_and_latest_columns(text);
     if widest == 0 {
         return text.to_owned();
     }
     format!(
         "[A wide sheet: each row shows its first {LEADING_COLUMNS} and latest {LATEST_COLUMNS} \
-         of {widest} columns; the ones between are left out, so earlier dates are not here.]\n{}",
-        rows.join("\n")
+         of {widest} columns; the ones between are left out, so earlier dates are not here.]\n{rows}"
     )
 }
 

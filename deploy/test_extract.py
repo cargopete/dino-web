@@ -461,6 +461,20 @@ def check_bare_names(tmp):
     assert "1234.5" in text and "=B1*2" in text, text
 
 
+def check_empty_columns(tmp):
+    """A column empty all the way down is left out, and the letters still name the rest."""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active["A1"] = "Година"
+    book.active["CZ1"] = "Общо"
+    book.active["A2"] = 2025
+    book.active["CZ2"] = 42
+    book.save(tmp / "sparse.xlsx")
+    text = run_extract(tmp / "sparse.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ocr=False)
+    assert text == "[sheet 1: Sheet]\n  | A | CZ\n1 | Година | Общо\n2 | 2025 | 42", text
+
+
 def run_extract(path, media_type="application/pdf", ocr=True):
     proc = subprocess.run(
         [sys.executable, str(EXTRACT), str(path), media_type, *(["ocr"] if ocr else [])],
@@ -524,6 +538,7 @@ def check():
 
         check_structure(tmp)
         check_bare_names(tmp)
+        check_empty_columns(tmp)
         check_look(tmp)
         check_docx_pictures(tmp)
         check_legacy(tmp)

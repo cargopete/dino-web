@@ -176,6 +176,190 @@ pub struct Built {
     pub pdf: Option<Result<Vec<u8>, String>>,
 }
 
+pub fn is_spreadsheet(media_type: &str) -> bool {
+    [XLSX, XLS, ODS, CSV].contains(&media_type)
+}
+
+/// Columns kept of a wide sheet: its first, which name the rows, and its last,
+/// which in a series are the latest dates. A bnb.bg series runs 86 columns
+/// from 2005, and its households row is row 91, past any cap taken whole.
+pub const LEADING_COLUMNS: usize = 3;
+pub const LATEST_COLUMNS: usize = 16;
+
+/// Each row of a sheet read by extract.py cut to its first and latest columns, and the
+/// widest row's column count, 0 when no row needed cutting.
+pub fn first_and_latest_columns(text: &str) -> (String, usize) {
+    let keep = LEADING_COLUMNS + LATEST_COLUMNS;
+    let mut widest = 0;
+    let rows: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let cells: Vec<&str> = line.split(" | ").collect();
+            // The row number comes first, so a row's columns start one cell in.
+            if cells.len() <= keep + 1 {
+                return line.to_owned();
+            }
+            widest = widest.max(cells.len() - 1);
+            let mut kept = cells[..=LEADING_COLUMNS].to_vec();
+            kept.push("…");
+            kept.extend_from_slice(&cells[cells.len() - LATEST_COLUMNS..]);
+            kept.join(" | ")
+        })
+        .collect();
+    (rows.join("\n"), widest)
+}
+
+fn is_sheet_mark(line: &str) -> bool {
+    (line.starts_with("[sheet ") || line.starts_with("[table ")) && line.ends_with(']')
+}
+
+/// The row number a grid line starts with, which the header line has none of.
+fn row_number(line: &str) -> Option<&str> {
+    let number = line.split(" | ").next()?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(number)
+}
+
+struct Sheet<'a> {
+    mark: &'a str,
+    lines: Vec<&'a str>,
+}
+
+impl Sheet<'_> {
+    fn name(&self) -> &str {
+        match self.mark.trim_start_matches('[').trim_end_matches(']') {
+            "" => "the sheet",
+            name => name,
+        }
+    }
+
+    fn rows(&self) -> impl DoubleEndedIterator<Item = &str> {
+        self.lines.iter().copied().filter_map(row_number)
+    }
+
+    fn size(&self) -> usize {
+        self.mark.chars().count()
+            + self
+                .lines
+                .iter()
+                .map(|l| l.chars().count() + 1)
+                .sum::<usize>()
+    }
+
+    fn summary(&self) -> String {
+        let rows = self.rows().count();
+        let span = match (self.rows().next(), self.rows().next_back()) {
+            (Some(first), Some(last)) => format!(", rows {first}-{last}"),
+            _ => String::new(),
+        };
+        let columns = self
+            .lines
+            .iter()
+            .find(|line| line.starts_with("  | "))
+            .and_then(|header| header.rsplit(" | ").next())
+            .map(|last| format!(", columns A-{last}"))
+            .unwrap_or_default();
+        format!("{} ({rows} rows{span}{columns})", self.name())
+    }
+
+    /// The sheet in at most `budget` characters, cut between rows and saying where.
+    fn fitted(&self, budget: usize) -> String {
+        use std::fmt::Write as _;
+        let whole = std::iter::once(self.mark)
+            .chain(self.lines.iter().copied())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if whole.chars().count() <= budget {
+            return whole;
+        }
+        let (trimmed, widest) = first_and_latest_columns(&self.lines.join("\n"));
+        let columns = if widest > 0 {
+            format!(
+                " Each row shows its first {LEADING_COLUMNS} and latest {LATEST_COLUMNS} of {widest} columns."
+            )
+        } else {
+            String::new()
+        };
+        let total = self.rows().count();
+        let reserve = 160 + self.name().chars().count() + columns.chars().count();
+        let mut out = self.mark.to_owned();
+        let mut used = out.chars().count();
+        let (mut kept, mut last) = (0, None);
+        for line in trimmed.lines().filter(|l| !l.is_empty()) {
+            let size = line.chars().count() + 1;
+            if used + size + reserve > budget {
+                break;
+            }
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(line);
+            used += size;
+            if let Some(number) = row_number(line) {
+                kept += 1;
+                last = Some(number);
+            }
+        }
+        let through = last
+            .map(|n| format!(", through row {n}"))
+            .unwrap_or_default();
+        let _ = write!(
+            out,
+            "\n[{}: {kept} of {total} rows shown{through}; the rest are left out.{columns}]",
+            self.name()
+        );
+        out
+    }
+}
+
+/// A spreadsheet's text over `limit`: every sheet named first, then each cut to its share,
+/// so a wide first sheet cannot fill the budget and hide the others.
+pub fn fit_sheets(text: &str, limit: usize) -> String {
+    let mut sheets: Vec<Sheet> = Vec::new();
+    for line in text.lines() {
+        if is_sheet_mark(line) {
+            sheets.push(Sheet {
+                mark: line,
+                lines: Vec::new(),
+            });
+        } else if let Some(sheet) = sheets.last_mut() {
+            sheet.lines.push(line);
+        } else {
+            sheets.push(Sheet {
+                mark: "",
+                lines: vec![line],
+            });
+        }
+    }
+    let summaries: Vec<String> = sheets.iter().map(Sheet::summary).collect();
+    let index = format!(
+        "[A large spreadsheet, shown in part. It has {} sheet(s): {}. Each is cut below as noted; \
+         ask the person for any rows or columns that are left out.]",
+        sheets.len(),
+        summaries.join("; ")
+    );
+    let separators = 2 * (sheets.len() + 1);
+    let mut left = limit.saturating_sub(index.chars().count() + separators);
+    // Small sheets go whole; what they leave is shared among the bigger ones.
+    let mut order: Vec<usize> = (0..sheets.len()).collect();
+    order.sort_by_key(|&i| sheets[i].size());
+    let mut budgets = vec![0; sheets.len()];
+    for (done, &i) in order.iter().enumerate() {
+        let share = left / (sheets.len() - done);
+        budgets[i] = sheets[i].size().min(share);
+        left -= budgets[i];
+    }
+    let mut out = index;
+    for (sheet, budget) in sheets.iter().zip(budgets) {
+        out.push_str("\n\n");
+        out.push_str(&sheet.fitted(budget));
+    }
+    if out.chars().count() > limit {
+        out = out.chars().take(limit).collect();
+    }
+    out
+}
+
 /// Reads the text out of a document with `deploy/extract.py`.
 pub struct Extractor {
     program: String,
@@ -231,8 +415,13 @@ impl Extractor {
             );
         }
         let text = String::from_utf8_lossy(&output.stdout);
-        let cut = text.chars().count() > limit;
-        Ok((text.chars().take(limit).collect(), cut))
+        if text.chars().count() <= limit {
+            Ok((text.into_owned(), false))
+        } else if is_spreadsheet(media_type) {
+            Ok((fit_sheets(&text, limit), true))
+        } else {
+            Ok((text.chars().take(limit).collect(), true))
+        }
     }
 
     /// The given pages (or slides) as PNGs (a photo as a JPEG), for a vision model. Pages the file
@@ -609,6 +798,134 @@ pub fn extension(media_type: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grid as extract.py prints it: `width` columns of `rN cM` cells.
+    fn grid(rows: usize, width: usize) -> String {
+        let letters: Vec<String> = (1..=width).map(|c| format!("C{c}")).collect();
+        let mut lines = vec![format!("  | {}", letters.join(" | "))];
+        for r in 1..=rows {
+            let cells: Vec<String> = (1..=width).map(|c| format!("r{r}c{c}")).collect();
+            lines.push(format!("{r} | {}", cells.join(" | ")));
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn a_wide_first_sheet_leaves_room_for_the_others() {
+        let text = format!(
+            "[sheet 1: Данни]\n{}\n\n[sheet 2: Обобщение]\n  | A | B\n1 | Общо | DISTINCT-42",
+            grid(400, 238)
+        );
+        assert!(text.chars().count() > 10 * MAX_TEXT_CHARS);
+        let fitted = fit_sheets(&text, MAX_TEXT_CHARS);
+        assert!(fitted.chars().count() <= MAX_TEXT_CHARS);
+        assert!(fitted.starts_with("[A large spreadsheet, shown in part. It has 2 sheet(s): sheet 1: Данни (400 rows, rows 1-400, columns A-C238); sheet 2: Обобщение (1 rows, rows 1-1, columns A-B)."), "{}", &fitted[..300]);
+        assert!(fitted.contains("[sheet 2: Обобщение]\n  | A | B\n1 | Общо | DISTINCT-42"));
+        // Every row of the first sheet is whole: its first and latest columns, nothing cut mid-cell.
+        let rows: Vec<&str> = fitted
+            .lines()
+            .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()) && l.contains("c238"))
+            .collect();
+        assert!(rows.len() > 50, "{}", rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let r = i + 1;
+            assert!(
+                row.starts_with(&format!("{r} | r{r}c1 | r{r}c2 | r{r}c3 | … | r{r}c223 |")),
+                "{row}"
+            );
+            assert!(row.ends_with(&format!("r{r}c238")), "{row}");
+        }
+        let note = format!(
+            "[sheet 1: Данни: {} of 400 rows shown, through row {}; the rest are left out. Each row shows its first 3 and latest 16 of 238 columns.]",
+            rows.len(),
+            rows.len()
+        );
+        assert!(fitted.contains(&note), "{note}");
+    }
+
+    #[test]
+    fn a_sheet_that_fits_is_left_as_it_is() {
+        let text = format!("[sheet 1: A]\n{}", grid(5, 4));
+        assert_eq!(
+            fit_sheets(&text, 10_000)
+                .lines()
+                .skip(2)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            text
+        );
+    }
+
+    fn openpyxl_ready() -> bool {
+        std::process::Command::new("python3")
+            .args(["-c", "import openpyxl"])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[tokio::test]
+    async fn a_wide_workbook_is_read_with_every_sheet_named() {
+        if !openpyxl_ready() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "openpyxl is required in CI"
+            );
+            eprintln!("skipping: openpyxl is not installed");
+            return;
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = std::env::temp_dir().join(format!("dancho-xlsx-{}", crate::db::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (wide, small) = (dir.join("wide"), dir.join("small"));
+        let made = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import sys
+from openpyxl import Workbook
+book = Workbook()
+book.active.title = 'Население'
+for r in range(1, 301):
+    book.active.append([f'обл. {r}', *[r * 1000 + c for c in range(1, 240)]])
+book.create_sheet('Бележки').append(['Източник', 'НСИ-2025-ОТЛИЧЕН'])
+book.save(sys.argv[1])
+small = Workbook()
+small.active.append(['Месец', 'Сума'])
+small.active.append(['2025-12', 1234.5])
+small.save(sys.argv[2])
+",
+            ])
+            .arg(&wide)
+            .arg(&small)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let script = root.join("deploy/extract.py");
+        let extractor = Extractor::parse(&format!("python3 {}", script.display())).unwrap();
+
+        let (text, cut) = extractor.text(&wide, XLSX).await.unwrap();
+        assert!(cut);
+        assert!(text.chars().count() <= MAX_TEXT_CHARS);
+        assert!(
+            text.contains("[sheet 1: Население]") && text.contains("[sheet 2: Бележки]"),
+            "{}",
+            &text[..400]
+        );
+        assert!(text.contains("1 | Източник | НСИ-2025-ОТЛИЧЕН"));
+        assert!(text.contains("of 300 rows shown"));
+        let last = text
+            .lines()
+            .rfind(|l| l.starts_with(|c: char| c.is_ascii_digit()) && l.contains("обл."))
+            .unwrap();
+        assert!(last.ends_with("239"), "{last}");
+
+        let (text, cut) = extractor.text(&small, XLSX).await.unwrap();
+        assert!(!cut);
+        assert_eq!(
+            text,
+            "[sheet 1: Sheet]\n  | A | B\n1 | Месец | Сума\n2 | 2025-12 | 1234.5"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn pages_are_split_as_they_arrive() {
