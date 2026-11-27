@@ -775,25 +775,27 @@ def cell(value):
 
 def grid(rows, numbered=False):
     """Rows numbered and columns lettered as in Excel, so cells can be named.
-    `numbered` rows come as (row number, cells), for sheets that skip empty ones."""
+    `numbered` rows come as (row number, cells), for sheets that skip empty ones.
+    A column empty all the way down is left out; the letters still name the rest."""
     from openpyxl.utils import get_column_letter
 
-    lines, width, size = [], 0, 0
+    kept, used, size = [], set(), 0
     for number, row in rows if numbered else enumerate(rows, start=1):
         cells = [cell(v) for v in row]
         while cells and not cells[-1]:
             cells.pop()
         if not cells:
             continue
-        width = max(width, len(cells))
-        line = f"{number} | " + " | ".join(cells)
-        lines.append(line)
-        size += len(line)
+        used.update(i for i, c in enumerate(cells) if c)
+        kept.append((number, cells))
+        size += sum(len(c) for c in cells if c) + 8
         if size > MAX_CHARS:
             break
-    if not lines:
+    if not kept:
         return ""
-    header = "  | " + " | ".join(get_column_letter(i) for i in range(1, width + 1))
+    columns = sorted(used)
+    header = "  | " + " | ".join(get_column_letter(i + 1) for i in columns)
+    lines = [f"{number} | " + " | ".join(cells[i] for i in columns if i < len(cells)) for number, cells in kept]
     return "\n".join([header, *lines])
 
 

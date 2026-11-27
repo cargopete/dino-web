@@ -5612,10 +5612,12 @@ fn model_input(
         let name = &doc.file.name;
         match &doc.text {
             Ok(text) if !text.trim().is_empty() => {
-                let cut = if doc.cut {
-                    " The file is longer; this is its beginning."
-                } else {
-                    ""
+                let cut = match (doc.cut, crate::docs::is_spreadsheet(&doc.file.media_type)) {
+                    (false, _) => "",
+                    (true, true) => {
+                        " It was read in full; it is too large to show whole, so it is cut as noted."
+                    }
+                    (true, false) => " The file is longer; this is its beginning.",
                 };
                 let _ = write!(
                     content,
