@@ -58,7 +58,9 @@ test("a reply is named by its first heading, kept readable", () => {
   assert.equal(titleOf(REPORT), "Chapters 1–4: a study guide");
   assert.equal(filename(titleOf(REPORT), "docx"), "Chapters 1–4 - a study guide.docx");
   assert.equal(filename("../../etc", "docx"), "etc.docx");
-  assert.equal(filename("", "md"), "dancho.md");
+  assert.equal(filename("", "md"), "dino-web.md");
+  assert.equal(filename(" ...  ", "pdf"), "dino-web.pdf");
+  assert.equal(filename("//??", "docx"), "dino-web.docx");
 });
 
 test("maths becomes Word equations, inline and on its own line", () => {

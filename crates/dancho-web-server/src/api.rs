@@ -1625,8 +1625,10 @@ async fn file(
         } else {
             "attachment"
         };
-        let name =
-            crate::docs::filename(file.prompt.as_deref().unwrap_or("dancho"), &file.media_type);
+        let name = crate::docs::filename(
+            file.prompt.as_deref().unwrap_or("dino-web"),
+            &file.media_type,
+        );
         let ascii: String = name
             .chars()
             .map(|c| {
