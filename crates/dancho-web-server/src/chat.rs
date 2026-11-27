@@ -1773,6 +1773,9 @@ impl Engine {
             prompt.push_str(&crate::help::profile_rule(&self.accounts, &job.user).await?);
         }
         let tools = self.definitions(project.as_ref(), agent.as_ref());
+        if let Some(agent) = &agent {
+            prompt.push_str(&crate::agents::tail(agent));
+        }
         let mut session = match self.sessions.create(&job.model, prompt, tools) {
             Ok(session) => session,
             Err(error) => {
@@ -2305,6 +2308,9 @@ impl Engine {
                     draft.research.cap = Some(plan_cap(self.research_cap, plan.len()));
                 }
             }
+        }
+        if let Some(agent) = &agent {
+            prompt.push_str(&crate::agents::tail(agent));
         }
         let made = if ask.call {
             self.sessions.create_for_call(model, prompt, tools)

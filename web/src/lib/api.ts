@@ -146,6 +146,8 @@ export const api = {
     create: (agent: AgentChange & { name: string }) => call<Agent>("/agents", { method: "POST", body: JSON.stringify(agent) }),
     update: (id: string, patch: AgentChange) => call<Agent>(`/agents/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
     remove: (id: string) => call<void>(`/agents/${id}`, { method: "DELETE" }),
+    writeOpening: (draft: { name: string; instructions: string; model?: string }) =>
+      call<{ opening: string }>("/agents/opening", { method: "POST", body: JSON.stringify(draft) }),
   },
   projects: {
     list: () => call<ProjectSummary[]>("/projects"),

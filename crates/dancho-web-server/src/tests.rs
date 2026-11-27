@@ -14809,6 +14809,12 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     );
     assert!(!head.contains("Today's date"), "{head}");
     assert!(prompt.contains("the rules below win"), "{prompt}");
+    // Last of all, so search rules and results do not set the voice (#410).
+    assert!(
+        prompt.ends_with("because results came in."),
+        "{}",
+        &prompt[prompt.len() - 400..]
+    );
     let offered = factory.tools_offered.lock().unwrap().clone();
     assert!(!offered.iter().any(|t| t == "web_search"), "{offered:?}");
     // The agent's model, and one call: nothing was proofread.
@@ -14904,4 +14910,43 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     assert_eq!(status, StatusCode::OK);
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(!prompt.contains("agent_instructions"), "{prompt}");
+}
+
+#[tokio::test]
+async fn an_opening_is_written_from_the_instructions_and_not_saved() {
+    let factory = scripted(vec![vec![saying(
+        "  Good afternoon. What would you like to learn?  ",
+    )]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/agents/opening",
+        Some(json!({ "name": "Aldric", "instructions": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/agents/opening",
+        Some(json!({ "name": "Aldric Fynch", "instructions": "Now greet the student." })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["opening"],
+        "Good afternoon. What would you like to learn?"
+    );
+    let asked = factory.inputs.lock().unwrap().clone();
+    assert!(
+        format!("{asked:?}").contains("Now greet the student."),
+        "{asked:?}"
+    );
+    let agents: i64 = sqlx::query_scalar("SELECT count(*) FROM agents")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(agents, 0);
 }

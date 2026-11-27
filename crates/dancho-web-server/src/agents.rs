@@ -30,6 +30,7 @@ pub fn routes() -> Router<Engine> {
     Router::new()
         .route("/api/agents", get(list).post(create))
         .route("/api/agents/{id}", get(show).patch(update).delete(remove))
+        .route("/api/agents/opening", axum::routing::post(write_opening))
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -339,4 +340,109 @@ pub fn head(agent: &Agent) -> String {
     }
     head.push_str("\n\n");
     head
+}
+
+/// Tells the model, after every other rule, that searching does not change who is speaking.
+pub fn tail(agent: &Agent) -> String {
+    format!(
+        "\n\nRemember that you are \"{}\". The rules above decide what is true, checked, cited \
+         and safe; the agent's instructions decide how it sounds, its voice, register, asides \
+         and length. That holds just as much in a reply that searched or read pages: put the \
+         citations into the agent's own sentences, and never fall back to a plain encyclopedia \
+         voice because results came in.",
+        agent.name
+    )
+}
+
+const OPENING_PROMPT: &str = "You write the opening message of a chat for an agent someone set \
+     up. You are given its name and instructions. Write only the message itself, as the agent, \
+     the first thing it says before the person has written anything: short, in its voice, and in \
+     the language its instructions are written in. If the instructions say how to greet, do that.";
+
+#[derive(Deserialize)]
+struct Draft {
+    name: String,
+    #[serde(default)]
+    instructions: String,
+    model: Option<String>,
+}
+
+/// An opening message written from the agent's instructions, for the person to
+/// keep or change in the form. Nothing is saved, and it counts as a message.
+async fn write_opening(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Json(body): Json<Draft>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use dancho_protocol::ModelEvent;
+    use dancho_protocol::TurnInput;
+    use futures_util::StreamExt;
+
+    no_ghost(&engine)?;
+    let name = clean_line(&body.name, MAX_NAME_CHARS, "a name")?;
+    let instructions = clean_text(
+        &body.instructions,
+        MAX_INSTRUCTIONS_CHARS,
+        "the instructions",
+    )?;
+    if name.is_empty() || instructions.is_empty() {
+        return Err(ApiError::coded(
+            StatusCode::BAD_REQUEST,
+            "no_instructions",
+            "an opening is written from a name and instructions",
+        ));
+    }
+    if !crate::auth::take_message(&engine.accounts, &user, engine.daily_limit).await? {
+        return Err(ApiError::coded(
+            StatusCode::TOO_MANY_REQUESTS,
+            "daily_limit",
+            format!(
+                "the daily limit of {} messages is reached",
+                engine.daily_limit
+            ),
+        ));
+    }
+    let model = body
+        .model
+        .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer))
+        .unwrap_or_else(|| engine.default_model.clone());
+    let unwritten = || {
+        ApiError::coded(
+            StatusCode::BAD_GATEWAY,
+            "not_written",
+            "the opening could not be written",
+        )
+    };
+    let mut session = engine
+        .sessions
+        .create(&model, OPENING_PROMPT.into(), Vec::new())
+        .map_err(|_| unwritten())?;
+    let mut stream = session
+        .next(TurnInput::User {
+            content: format!(
+                "Name: {name}\n<agent_instructions>\n{instructions}\n</agent_instructions>"
+            ),
+        })
+        .await
+        .map_err(|_| unwritten())?;
+    let mut out = String::new();
+    let mut tokens = crate::trace::Usage::default();
+    while let Some(event) = stream.next().await {
+        match event.map_err(|_| unwritten())? {
+            ModelEvent::TextDelta { text } => out.push_str(&text),
+            ModelEvent::Usage { usage } => {
+                tokens.input_tokens += usage.input_tokens;
+                tokens.cached_input_tokens += usage.cached_input_tokens;
+                tokens.output_tokens += usage.output_tokens;
+            }
+            _ => {}
+        }
+    }
+    let opening: String = out.trim().chars().take(MAX_OPENING_CHARS).collect();
+    if opening.is_empty() {
+        return Err(unwritten());
+    }
+    let cost = crate::prices::cost(&model, &tokens).map_or(0.0, |c| c.usd);
+    tracing::info!(user = %user, model = %model, cost, "agent opening written");
+    Ok(Json(serde_json::json!({ "opening": opening })))
 }
