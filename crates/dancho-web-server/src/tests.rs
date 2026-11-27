@@ -3027,6 +3027,117 @@ async fn documents_read_back_in_their_own_chat() {
     );
 }
 
+/// A cell past the cut of an attached workbook is not in the text the model is given,
+/// and `read_sheet` fetches it from the whole file.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_cell_left_out_of_a_large_workbook_is_read_with_read_sheet() {
+    use std::fmt::Write as _;
+
+    let mut text = String::from("[sheet 1: Alpha]\n  | A | B");
+    for r in 1..=3000 {
+        let _ = write!(text, "\n{r} | Alpha-{r} | {}", r * 1000 + 2);
+    }
+    text.push_str("\n\n[sheet 2: Zeta]\n  | A | B");
+    for r in 1..=3000 {
+        let b = if r == 3000 {
+            "ZETA-SENTINEL-7781".to_owned()
+        } else {
+            (r * 1000 + 2).to_string()
+        };
+        let _ = write!(text, "\n{r} | Zeta-{r} | {b}");
+    }
+    let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sheet.txt"), &text).unwrap();
+    std::fs::write(
+        dir.join("extract.sh"),
+        format!("cat {}\n", dir.join("sheet.txt").display()),
+    )
+    .unwrap();
+    let extractor =
+        crate::docs::Extractor::parse(&format!("sh {}", dir.join("extract.sh").display())).unwrap();
+
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![
+            calling(
+                "s1",
+                "read_sheet",
+                json!({ "file": "data.xlsx", "sheet": "Zeta", "rows": "3000", "columns": "B" }),
+            ),
+            saying("ZETA-SENTINEL-7781"),
+        ]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let files = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(files, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(extractor),
+    );
+    let (_, sheet) = upload_named(&app, "data.xlsx", b"PK\x03\x04....xl/workbook.xml").await;
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какво е B3000 на Zeta?", "files": [sheet["id"]] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        factory
+            .tools_offered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t == "read_sheet")
+    );
+
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let TurnInput::User { content } = &inputs[0] else {
+        panic!("{:?}", inputs[0])
+    };
+    assert!(content.contains("[sheet 2: Zeta]"), "{content}");
+    assert!(
+        content.contains("read a part left out with read_sheet"),
+        "{content}"
+    );
+    assert!(
+        content.contains("never fill it in from a pattern"),
+        "{content}"
+    );
+    assert!(content.contains("rows shown, through row"), "{content}");
+    assert!(!content.contains("ZETA-SENTINEL-7781"));
+    let read = inputs
+        .iter()
+        .find_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => results
+                .iter()
+                .find(|r| r.call_id == "s1")
+                .map(|r| r.output.content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        read,
+        "[data.xlsx, read from the whole file.]\n[sheet 2: Zeta]\n  | B\n3000 | ZETA-SENTINEL-7781\n[End of data.xlsx]"
+    );
+}
+
 /// A stand-in for extract.py: a PDF whose body says "scan" has no text.
 fn fake_extractor() -> crate::docs::Extractor {
     let dir = std::env::temp_dir().join(format!("dancho-extract-{}", db::new_id()));

@@ -312,9 +312,7 @@ impl Sheet<'_> {
     }
 }
 
-/// A spreadsheet's text over `limit`: every sheet named first, then each cut to its share,
-/// so a wide first sheet cannot fill the budget and hide the others.
-pub fn fit_sheets(text: &str, limit: usize) -> String {
+fn sheets(text: &str) -> Vec<Sheet<'_>> {
     let mut sheets: Vec<Sheet> = Vec::new();
     for line in text.lines() {
         if is_sheet_mark(line) {
@@ -331,10 +329,168 @@ pub fn fit_sheets(text: &str, limit: usize) -> String {
             });
         }
     }
+    sheets
+}
+
+/// What one call of `read_sheet` may return.
+pub const MAX_SHEET_READ: usize = 30_000;
+
+/// `AB` as 28, as Excel numbers its columns.
+fn column_number(letters: &str) -> Option<u32> {
+    let letters = letters.trim().to_ascii_uppercase();
+    if letters.is_empty() || letters.len() > 3 || !letters.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    Some(
+        letters
+            .bytes()
+            .fold(0, |n, b| n * 26 + u32::from(b - b'A' + 1)),
+    )
+}
+
+/// `"250-300"` or `"300"` as an inclusive range of whatever `parse` reads.
+fn span<T: Copy + PartialOrd>(part: &str, parse: impl Fn(&str) -> Option<T>) -> Option<(T, T)> {
+    let (from, to) = part.split_once('-').unwrap_or((part, part));
+    let (from, to) = (parse(from.trim())?, parse(to.trim())?);
+    Some(if from <= to { (from, to) } else { (to, from) })
+}
+
+/// The places in a row, after its row number, of the columns `spec` names: all when absent.
+fn wanted_columns(header: &[&str], spec: Option<&str>) -> Result<Vec<usize>, String> {
+    let spans = match spec.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(spec) => Some(
+            spec.split(',')
+                .map(|part| span(part, column_number))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("columns are given like A-C, CZ, not \"{spec}\""))?,
+        ),
+        None => None,
+    };
+    let keep: Vec<usize> = header
+        .iter()
+        .enumerate()
+        .filter(|(_, letters)| {
+            spans.as_ref().is_none_or(|spans| {
+                column_number(letters)
+                    .is_some_and(|n| spans.iter().any(|&(a, b)| (a..=b).contains(&n)))
+            })
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if keep.is_empty() {
+        return Err("none of those columns has anything in it".into());
+    }
+    Ok(keep)
+}
+
+/// The rows and columns asked for of one sheet of a spreadsheet's full text, in at most
+/// `limit` characters. `sheet` is its name or number; `rows` like `"250-300"` and `columns`
+/// like `"A-C, CZ"`, each all of them when absent.
+pub fn read_sheet(
+    text: &str,
+    sheet: &str,
+    rows: Option<&str>,
+    columns: Option<&str>,
+    limit: usize,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+
+    let all = sheets(text);
+    let wanted = sheet.trim().to_lowercase();
+    let found = all.iter().find(|s| {
+        let name = s.name().to_lowercase();
+        let (number, title) = name.split_once(": ").unwrap_or((&name, ""));
+        let number = number
+            .trim_start_matches("sheet ")
+            .trim_start_matches("table ");
+        wanted == name || wanted == title || wanted == number
+    });
+    let found = match found {
+        Some(found) => found,
+        None if all.len() == 1 && (wanted.is_empty() || all[0].mark.is_empty()) => &all[0],
+        None => {
+            let names: Vec<&str> = all.iter().map(Sheet::name).collect();
+            return Err(format!(
+                "there is no sheet \"{sheet}\"; it has {}",
+                names.join("; ")
+            ));
+        }
+    };
+    let rows = match rows.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(spec) => Some(
+            span(spec, |n| n.parse::<u64>().ok())
+                .ok_or_else(|| format!("rows are given like 250-300, not \"{spec}\""))?,
+        ),
+        None => None,
+    };
+    let header: Vec<&str> = found
+        .lines
+        .iter()
+        .find(|line| line.starts_with("  | "))
+        .map(|h| h.split(" | ").skip(1).collect())
+        .unwrap_or_default();
+    let keep = wanted_columns(&header, columns)
+        .map_err(|e| format!("{e}; {} has columns {}", found.name(), header.join(", ")))?;
+    let pick = |cells: &[&str]| -> String {
+        keep.iter()
+            .filter_map(|&i| cells.get(i).copied())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    let mut out = format!("[{}]\n  | {}", found.name(), pick(&header));
+    let mut used = out.chars().count();
+    let (mut shown, mut matched, mut through) = (0_usize, 0_usize, 0_u64);
+    for line in &found.lines {
+        let Some(number) = row_number(line).and_then(|n| n.parse::<u64>().ok()) else {
+            continue;
+        };
+        if rows.is_some_and(|(a, b)| !(a..=b).contains(&number)) {
+            continue;
+        }
+        matched += 1;
+        if shown + 1 < matched {
+            continue;
+        }
+        let cells: Vec<&str> = line.split(" | ").skip(1).collect();
+        let row = format!("{number} | {}", pick(&cells));
+        let size = row.chars().count() + 1;
+        if used + size + 200 > limit {
+            continue;
+        }
+        let _ = write!(out, "\n{row}");
+        used += size;
+        shown += 1;
+        through = number;
+    }
+    if matched == 0 {
+        let has = match (found.rows().next(), found.rows().next_back()) {
+            (Some(a), Some(b)) => format!("rows {a}-{b}"),
+            _ => "no rows".into(),
+        };
+        return Ok(format!(
+            "[{}: no row asked for has anything in it; the sheet has {has}.]",
+            found.name()
+        ));
+    }
+    if shown < matched {
+        let _ = write!(
+            out,
+            "\n[Only {shown} of the {matched} rows asked for fit, through row {through}; ask \
+             again for the rest, or for fewer columns.]"
+        );
+    }
+    Ok(out)
+}
+
+/// A spreadsheet's text over `limit`: every sheet named first, then each cut to its share,
+/// so a wide first sheet cannot fill the budget and hide the others.
+pub fn fit_sheets(text: &str, limit: usize) -> String {
+    let sheets = sheets(text);
     let summaries: Vec<String> = sheets.iter().map(Sheet::summary).collect();
     let index = format!(
         "[A large spreadsheet, shown in part. It has {} sheet(s): {}. Each is cut below as noted; \
-         ask the person for any rows or columns that are left out.]",
+         a row or column left out is not in this text. Read it with read_sheet, or say it was \
+         left out; never fill it in from a pattern in the rows shown.]",
         sheets.len(),
         summaries.join("; ")
     );
@@ -841,6 +997,50 @@ mod tests {
             rows.len()
         );
         assert!(fitted.contains(&note), "{note}");
+    }
+
+    #[test]
+    fn a_range_is_read_from_the_whole_sheet() {
+        let text = format!(
+            "[sheet 1: Alpha]\n{}\n\n[sheet 2: Zeta]\n  | A | B | CZ\n1 | x | 1 | a\n300 | Zeta-300 | SENTINEL | z",
+            grid(3, 3)
+        );
+        assert_eq!(
+            read_sheet(&text, "zeta", Some("300"), Some("B"), MAX_SHEET_READ).unwrap(),
+            "[sheet 2: Zeta]\n  | B\n300 | SENTINEL"
+        );
+        assert_eq!(
+            read_sheet(&text, "2", Some("1-400"), Some("A, CZ"), MAX_SHEET_READ).unwrap(),
+            "[sheet 2: Zeta]\n  | A | CZ\n1 | x | a\n300 | Zeta-300 | z"
+        );
+        assert_eq!(
+            read_sheet(&text, "Alpha", Some("2"), None, MAX_SHEET_READ).unwrap(),
+            "[sheet 1: Alpha]\n  | C1 | C2 | C3\n2 | r2c1 | r2c2 | r2c3"
+        );
+        assert!(
+            read_sheet(&text, "Zeta", Some("150"), None, MAX_SHEET_READ)
+                .unwrap()
+                .contains("no row asked for has anything in it; the sheet has rows 1-300")
+        );
+        let missing = read_sheet(&text, "Beta", None, None, MAX_SHEET_READ).unwrap_err();
+        assert_eq!(
+            missing,
+            "there is no sheet \"Beta\"; it has sheet 1: Alpha; sheet 2: Zeta"
+        );
+        assert!(read_sheet(&text, "Zeta", Some("x"), None, MAX_SHEET_READ).is_err());
+        assert!(read_sheet(&text, "Zeta", None, Some("ZZZZ"), MAX_SHEET_READ).is_err());
+    }
+
+    #[test]
+    fn a_range_too_large_says_how_far_it_got() {
+        let text = format!("[sheet 1: Wide]\n{}", grid(200, 50));
+        let read = read_sheet(&text, "Wide", None, None, 5_000).unwrap();
+        assert!(read.chars().count() <= 5_000);
+        let shown = read
+            .lines()
+            .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+            .count();
+        assert!(read.ends_with(&format!("[Only {shown} of the 200 rows asked for fit, through row {shown}; ask again for the rest, or for fewer columns.]")), "{read}");
     }
 
     #[test]
