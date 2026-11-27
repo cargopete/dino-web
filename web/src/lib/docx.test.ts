@@ -131,3 +131,27 @@ test("a project file's source shows no link and the list keeps together", () => 
   assert.doesNotMatch(strFromU8(files["word/_rels/document.xml.rels"]), /api\.dancho\.online/);
   assert.equal(doc.match(/<w:keepNext\/>/g)?.length, 2);
 });
+
+test("every table written by write_document, alignment rows and all, is a Word table", () => {
+  const md = [
+    "# Курсов проект",
+    "",
+    "| Показател | 2024 | 2025 |",
+    "|---|---:|:---:|",
+    "| Приходи | 120 | 140 |",
+    "| Разходи | 90 | 95 |",
+    "",
+    "Текст между таблиците.",
+    "",
+    "| A | B |",
+    "|:--|--:|",
+    "| x | y |",
+    "",
+  ].join("\n");
+  const doc = partsOf(md)["word/document.xml"];
+  assert.equal(doc.match(/<w:tbl>/g)?.length, 2);
+  assert.equal(doc.match(/<w:tr>/g)?.length, 5);
+  assert.match(doc, /<w:tc>.*Показател.*<\/w:tc>/);
+  assert.match(doc, /<w:tc>.*Приходи.*<\/w:tc>/);
+  assert.doesNotMatch(doc, /\|---|---:/);
+});

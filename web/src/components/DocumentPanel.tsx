@@ -7,6 +7,7 @@ import { DOCX_TYPE, docxFromMarkdown, filename, sourcesHeading } from "@/lib/doc
 import { useI18n } from "@/lib/i18n";
 import { markdownFile, normaliseMath } from "@/lib/markdown";
 import { locate } from "@/lib/pick";
+import { OPENS_IN, type DocMode } from "@/lib/docMode";
 import type { ChatDocument } from "@/lib/types";
 import { HintButton, HintText } from "./Hint";
 import { IconAddSquare, IconClose, IconDownload } from "./Icons";
@@ -37,7 +38,7 @@ export function DocumentPanel({ doc: opened, onClose, project, revision = 0 }: P
   const [doc, setDoc] = useState(opened);
   const [text, setText] = useState(opened.markdown);
   const [title, setTitle] = useState(opened.title);
-  const [mode, setMode] = useState<"edit" | "preview">("edit");
+  const [mode, setMode] = useState<DocMode>(OPENS_IN);
   const [keepHint, setKeepHint] = useState(false);
   const [status, setStatus] = useState<Status>("saved");
   const [note, setNote] = useState<string | null>(null);
@@ -102,6 +103,7 @@ export function DocumentPanel({ doc: opened, onClose, project, revision = 0 }: P
         setText(fresh.markdown);
         setTitle(fresh.title);
         setSelection(null);
+        setMode(OPENS_IN);
       },
       () => {},
     );
