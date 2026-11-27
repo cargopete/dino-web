@@ -9,6 +9,7 @@ import { useChatSearch, type ChatSearch } from "@/lib/useChatSearch";
 import { CHAT_DRAG, ChatItem, pinnedFirst } from "./ChatItem";
 import { IconClose, IconPencil, IconPlus, IconRefresh, IconSearch } from "./Icons";
 import { InstallButton } from "./InstallButton";
+import { DinoMark } from "./DinoMark";
 import { LangToggle } from "./LangToggle";
 import { useEffect, useRef, useState } from "react";
 import { TEXT_SIZES, useTextSize } from "@/lib/textSize";
@@ -120,9 +121,12 @@ export function Sidebar({
           <Link
             href="/"
             onClick={onNew}
-            className="font-mono text-sm font-medium tracking-[0.04em] text-ink transition-colors hover:text-accent"
+            className="flex items-center gap-2 font-mono text-sm font-medium tracking-[0.04em] text-ink transition-colors hover:text-accent"
           >
-            dino web<span className="text-person">.</span>
+            <DinoMark size={28} />
+            <span>
+              dino web<span className="text-person">.</span>
+            </span>
           </Link>
           <div className="flex items-center gap-1">
             {/* An installed app has no reload of its own, and keeps an old release until asked. */}
@@ -457,7 +461,7 @@ function Account({ me, onSignOut, onDeleteAccount, onMemory, onHelp, release }: 
           title={t.settings}
           className="-mx-1.5 flex min-w-0 flex-1 items-center gap-2.5 rounded-[6px] px-1.5 py-1 text-left hover:bg-elev"
         >
-          <span className="grid size-6 shrink-0 place-items-center rounded-full bg-inset font-mono text-[0.7rem] text-ink">
+          <span className="grid size-6 shrink-0 place-items-center rounded-full bg-inset font-mono text-[0.75rem] text-ink">
             {me.name.slice(0, 1).toUpperCase()}
           </span>
           <span className="min-w-0 flex-1 truncate text-sm text-ink">{me.name}</span>

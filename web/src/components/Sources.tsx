@@ -35,11 +35,11 @@ function Grouped({ sources }: { sources: Source[] }) {
   if (!forum.length) return <Cards items={other} />;
   return (
     <>
-      <p className="mt-3 w-fit rounded-[6px] border border-pink-line bg-wash-pink px-2 py-0.5 font-mono text-[0.7rem] tracking-[0.06em] text-pink">{t.bgmammaSources}</p>
+      <p className="mt-3 w-fit rounded-[6px] border border-pink-line bg-wash-pink px-2 py-0.5 font-mono text-[0.75rem] tracking-[0.06em] text-pink">{t.bgmammaSources}</p>
       <Cards items={forum} />
       {other.length > 0 && (
         <>
-          <p className="mt-4 font-mono text-[0.7rem] tracking-[0.06em] text-muted">{t.otherSources}</p>
+          <p className="mt-4 font-mono text-[0.75rem] tracking-[0.06em] text-muted">{t.otherSources}</p>
           <Cards items={other} />
         </>
       )}
@@ -139,8 +139,8 @@ function SourceCard({ source, n }: { source: Source; n: number }) {
       <span className="mt-auto flex min-w-0 items-center gap-1.5 text-xs text-muted">
         {file ? <IconPage width={14} height={14} className="shrink-0 text-faint" /> : <Favicon host={host} />}
         <span className="min-w-0 truncate">{host}</span>
-        {source.read && !file && <span className="shrink-0 text-[0.68rem] text-faint">{t.sourceRead}</span>}
-        <span className="ml-auto font-mono text-[0.68rem] text-accent">{n}</span>
+        {source.read && !file && <span className="shrink-0 text-[0.75rem] text-faint">{t.sourceRead}</span>}
+        <span className="ml-auto font-mono text-[0.75rem] text-accent">{n}</span>
       </span>
     </a>
   );

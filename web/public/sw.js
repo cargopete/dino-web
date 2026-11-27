@@ -7,10 +7,10 @@ self.addEventListener("push", (event) => {
     data = event.data ? event.data.json() : {};
   } catch {}
   event.waitUntil(
-    self.registration.showNotification(data.title || "dancho", {
+    self.registration.showNotification(data.title || "Dino Web", {
       body: data.body || "",
-      icon: "/icon-192.png",
-      badge: "/icon-192.png",
+      icon: "/icon-192-v2.png",
+      badge: "/icon-192-v2.png",
       data: { url: data.url || "/" },
       tag: data.url || "dancho",
     }),

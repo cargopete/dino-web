@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { DinoMark } from "./DinoMark";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { chorusMakers } from "@/lib/chorusMakers";
@@ -175,8 +176,9 @@ export function Chorus() {
   return (
     <main className="mx-auto max-w-[96rem] px-4 pt-8 pb-16 sm:pt-12">
       <div className="mb-6 flex items-center justify-between gap-4">
-        <Link href="/" className="label text-muted hover:text-ink">
-          ← {t.chorusBack}
+        <Link href="/" className="label flex items-center gap-2 text-muted hover:text-ink">
+          <DinoMark size={28} />
+          <span>← {t.chorusBack}</span>
         </Link>
         <LangToggle />
       </div>

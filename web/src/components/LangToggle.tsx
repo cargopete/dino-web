@@ -22,7 +22,7 @@ export function LangToggle() {
             aria-label={o.name}
             title={o.name}
             onClick={() => setLang(o.value)}
-            className={`rounded-[4px] px-2 py-1 font-mono text-[0.7rem] font-medium tracking-[0.06em] transition-colors ${
+            className={`rounded-[4px] px-2 py-1 font-mono text-[0.75rem] font-medium tracking-[0.06em] transition-colors ${
               on ? "bg-inset text-ink" : "text-muted hover:text-ink"
             }`}
           >

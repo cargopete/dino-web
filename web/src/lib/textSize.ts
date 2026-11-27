@@ -3,14 +3,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { TEXT_SIZE_KEY as KEY } from "./textSizeScript";
 
-export type TextSize = "small" | "normal" | "large";
+// No size below normal: body text stays at 16px or more (#414).
+export type TextSize = "normal" | "large";
 
-export const TEXT_SIZES: TextSize[] = ["small", "normal", "large"];
+export const TEXT_SIZES: TextSize[] = ["normal", "large"];
 
 function stored(): TextSize {
   try {
     const v = localStorage.getItem(KEY);
-    if (v === "small" || v === "large") return v;
+    if (v === "large") return v;
   } catch {}
   return "normal";
 }
