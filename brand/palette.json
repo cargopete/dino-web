@@ -1,0 +1,92 @@
+{
+  "artwork": {
+    "cream": "#F9E5C2",
+    "terracotta": "#CC6847",
+    "purple": "#A47EB2",
+    "spot_purple": "#503D6A",
+    "outline": "#110A0D",
+    "stone": "#9D9892",
+    "belly_gold": "#ECC48B"
+  },
+  "proposed": {
+    "light": {
+      "bg": "#FBF1DD",
+      "elev": "#FFFBF3",
+      "code": "#F6E9D2",
+      "inset": "#F3E2C8",
+      "text": "#110A0D",
+      "muted": "#5A534E",
+      "faint": "#5E574F",
+      "accent": "#503D6A",
+      "accent_ink": "#3F2E58",
+      "person": "#8A3E28",
+      "person_ink": "#6F2F1C",
+      "rust": "#A33A28",
+      "ok": "#2F6A3A",
+      "warn": "#7A5410",
+      "pink": "#9B1858",
+      "hide": "#503D6A",
+      "spot": "#FBF1DD",
+      "cream": "#F9E5C2",
+      "terracotta": "#CC6847",
+      "purple": "#A47EB2",
+      "outline": "#110A0D",
+      "stone": "#9D9892",
+      "washes": {
+        "wash_lavender": "#EDE4F2",
+        "wash_person": "#F8E4D8",
+        "wash_rust": "#F8E0D8",
+        "wash_green": "#E5F0E4",
+        "wash_pink": "#F8E3EE"
+      }
+    },
+    "dark": {
+      "bg": "#110A0D",
+      "elev": "#1C1422",
+      "code": "#160E14",
+      "inset": "#2A1B33",
+      "text": "#F9E5C2",
+      "muted": "#C9C3BB",
+      "faint": "#C2B8A8",
+      "accent": "#C9A8D4",
+      "accent_ink": "#E2D0EA",
+      "person": "#E89A78",
+      "person_ink": "#F3C4A8",
+      "rust": "#F08A78",
+      "ok": "#8FCB8A",
+      "warn": "#E0C07A",
+      "pink": "#F3A8D0",
+      "hide": "#A47EB2",
+      "spot": "#110A0D",
+      "cream": "#F9E5C2",
+      "terracotta": "#CC6847",
+      "purple": "#A47EB2",
+      "outline": "#110A0D",
+      "stone": "#9D9892",
+      "washes": {
+        "wash_lavender": [
+          "#A47EB2",
+          0.18
+        ],
+        "wash_person": [
+          "#CC6847",
+          0.16
+        ],
+        "wash_rust": [
+          "#E07060",
+          0.16
+        ],
+        "wash_green": [
+          "#8FCB8A",
+          0.14
+        ],
+        "wash_pink": [
+          "#F3A8D0",
+          0.14
+        ]
+      }
+    }
+  },
+  "tagline": "A chat assistant that can search Google and read the pages it finds.",
+  "title": "Dino Web"
+}

@@ -1,0 +1,89 @@
+== CURRENT (live site) ==
+
+-- dark --
+  text       bg 14.78; elev 13.84; code 14.28; inset 12.64; wash_lavender 12.12; wash_person 12.24; wash_rust 12.55; wash_green 12.14; wash_pink 12.09
+  muted      bg 7.73; elev 7.23; code 7.46; inset 6.61
+  faint      bg 5.87; elev 5.49; code 5.67; inset 5.02
+  accent     bg 7.35; elev 6.88; code 7.11; inset 6.29; wash_lavender 6.03
+  accent_ink bg 11.87; elev 11.11; code 11.47; inset 10.15; wash_lavender 9.74
+  person     bg 7.92; elev 7.41; code 7.65; inset 6.77; wash_person 6.56
+  person_ink bg 11.93; elev 11.17; code 11.53; inset 10.20; wash_person 9.88
+  rust       bg 5.91; elev 5.54; code 5.71; inset 5.06; wash_rust 5.02
+  ok         bg 8.42; elev 7.88; code 8.13; inset 7.20; wash_green 6.91
+  warn       bg 9.36; elev 8.76; code 9.05; inset 8.01
+  pink       bg 10.29; elev 9.63; code 9.94; inset 8.80; wash_pink 8.41
+  bg on accent 7.35
+  bg on person 7.92
+  bg on rust   5.91
+  bg on ok     8.42
+  spot on hide   5.84
+  hide on bg     6.12
+
+-- light --
+  text       bg 14.11; elev 14.83; code 13.30; inset 12.61; wash_lavender 12.71; wash_person 12.77; wash_rust 12.41; wash_green 12.85; wash_pink 12.62
+  muted      bg 6.16; elev 6.48; code 5.81; inset 5.51
+  faint      bg 5.71; elev 6.00; code 5.38; inset 5.10
+  accent     bg 6.67; elev 7.01; code 6.29; inset 5.96; wash_lavender 6.01
+  accent_ink bg 8.99; elev 9.44; code 8.47; inset 8.03; wash_lavender 8.09
+  person     bg 5.39; elev 5.67; code 5.08; inset 4.82; wash_person 4.88
+  person_ink bg 7.56; elev 7.95; code 7.13; inset 6.76; wash_person 6.85
+  rust       bg 5.15; elev 5.41; code 4.85; inset 4.60; wash_rust 4.53
+  ok         bg 5.60; elev 5.88; code 5.27; inset 5.00; wash_green 5.10
+  warn       bg 5.93; elev 6.23; code 5.59; inset 5.30
+  pink       bg 5.75; elev 6.04; code 5.41; inset 5.13; wash_pink 5.14
+  bg on accent 6.67
+  bg on person 5.39
+  bg on rust   5.15
+  bg on ok     5.60
+  spot on hide   5.84
+  hide on bg     2.90 LOW
+
+LOWS: light: hide on bg = 2.90
+
+== PROPOSED (from artwork) ==
+
+-- light --
+  text       bg 17.45; elev 18.96; code 16.31; inset 15.40; wash_lavender 15.82; wash_person 15.92; wash_rust 15.51; wash_green 16.70; wash_pink 16.04
+  muted      bg 6.73; elev 7.31; code 6.29; inset 5.94
+  faint      bg 6.34; elev 6.89; code 5.93; inset 5.60
+  accent     bg 8.45; elev 9.18; code 7.90; inset 7.45; wash_lavender 7.66
+  accent_ink bg 10.74; elev 11.67; code 10.04; inset 9.48; wash_lavender 9.74
+  person     bg 6.69; elev 7.27; code 6.25; inset 5.90; wash_person 6.10
+  person_ink bg 8.92; elev 9.69; code 8.34; inset 7.87; wash_person 8.14
+  rust       bg 5.87; elev 6.37; code 5.48; inset 5.17; wash_rust 5.21
+  ok         bg 5.77; elev 6.27; code 5.40; inset 5.09; wash_green 5.52
+  warn       bg 6.04; elev 6.56; code 5.64; inset 5.32
+  pink       bg 7.03; elev 7.63; code 6.57; inset 6.20; wash_pink 6.46
+  bg on accent 8.45
+  bg on person 6.69
+  bg on rust   5.87
+  bg on ok     5.77
+  spot on hide   8.45
+  hide on bg     8.45
+  raw purple #A47EB2 on bg 3.02  (raw, not used as body text)
+  raw terracotta #CC6847 on bg 3.32  (raw, not used as body text)
+  raw stone #9D9892 on bg 2.55  (raw, not used as body text)
+
+-- dark --
+  text       bg 15.86; elev 14.51; code 15.37; inset 13.06; wash_lavender 12.76; wash_person 13.38; wash_rust 13.07; wash_green 12.56; wash_pink 12.44
+  muted      bg 11.19; elev 10.24; code 10.85; inset 9.21
+  faint      bg 9.99; elev 9.14; code 9.68; inset 8.22
+  accent     bg 9.35; elev 8.56; code 9.07; inset 7.70; wash_lavender 7.52
+  accent_ink bg 13.46; elev 12.32; code 13.05; inset 11.09; wash_lavender 10.83
+  person     bg 8.69; elev 7.95; code 8.42; inset 7.16; wash_person 7.33
+  person_ink bg 12.37; elev 11.32; code 11.99; inset 10.19; wash_person 10.44
+  rust       bg 8.03; elev 7.34; code 7.78; inset 6.61; wash_rust 6.61
+  ok         bg 10.32; elev 9.45; code 10.01; inset 8.50; wash_green 8.18
+  warn       bg 11.17; elev 10.23; code 10.83; inset 9.20
+  pink       bg 10.55; elev 9.66; code 10.23; inset 8.69; wash_pink 8.28
+  bg on accent 9.35
+  bg on person 8.69
+  bg on rust   8.03
+  bg on ok     10.32
+  spot on hide   5.78
+  hide on bg     5.78
+  raw purple #A47EB2 on bg 5.78
+  raw terracotta #CC6847 on bg 5.25
+  raw stone #9D9892 on bg 6.84
+
+LOWS: none
