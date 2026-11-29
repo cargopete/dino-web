@@ -7,7 +7,7 @@ import { TurnView } from "./TurnView";
 
 const SPACE = { none: "", answer: "mt-3", exchange: "mt-10" };
 
-type Props = { turns: Turn[]; names: Record<string, string>; busy: boolean; ghost: boolean; project?: string | null; restore?: (text: string) => string; onSend: (text: string) => void; onContinue?: () => void; onSplit?: (replyId: string) => void; onBranch?: (replyId: string) => void; onOpenDocument?: (turn: Turn) => void; onResearch?: (plan: string[]) => void; onResearchAgain?: (question: string) => void };
+type Props = { turns: Turn[]; names: Record<string, string>; busy: boolean; ghost: boolean; project?: string | null; restore?: (text: string) => string; onSend: (text: string) => void; onContinue?: () => void; onRetry?: () => void; onSplit?: (replyId: string) => void; onBranch?: (replyId: string) => void; onOpenDocument?: (turn: Turn) => void; onResearch?: (plan: string[]) => void; onResearchAgain?: (question: string) => void };
 
 // The report a reply hands over as a file: its own, or for a short "same, as Word" the latest before it.
 function reportFor(turns: Turn[], i: number): Turn | undefined {
@@ -16,7 +16,7 @@ function reportFor(turns: Turn[], i: number): Turn | undefined {
   return turns.slice(0, i).findLast((t) => t.role === "assistant" && isReport(textOf(t)));
 }
 
-export function Thread({ turns, names, busy, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain }: Props) {
+export function Thread({ turns, names, busy, ghost, project, restore, onSend, onContinue, onRetry, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
 
@@ -40,7 +40,7 @@ export function Thread({ turns, names, busy, ghost, project, restore, onSend, on
           const asked = question !== null ? askedFormat(question) : null;
           return (
             <div key={t.key} className={SPACE[spaceBefore(turns, i)]}>
-              <TurnView turn={t} names={names} latest={i === turns.length - 1} ghost={ghost} project={project} restore={restore} onSend={busy ? undefined : onSend} onContinue={busy ? undefined : onContinue} onSplit={busy ? undefined : onSplit} onBranch={busy || ghost ? undefined : onBranch} onOpenDocument={ghost ? undefined : onOpenDocument} onResearch={busy || ghost ? undefined : onResearch} onResearchAgain={busy || ghost || !question || !onResearchAgain ? undefined : () => onResearchAgain(question)} asked={asked} report={asked && t.role === "assistant" && !t.streaming ? reportFor(turns, i) : undefined} />
+              <TurnView turn={t} names={names} latest={i === turns.length - 1} ghost={ghost} project={project} restore={restore} onSend={busy ? undefined : onSend} onContinue={busy ? undefined : onContinue} onRetry={busy ? undefined : onRetry} onSplit={busy ? undefined : onSplit} onBranch={busy || ghost ? undefined : onBranch} onOpenDocument={ghost ? undefined : onOpenDocument} onResearch={busy || ghost ? undefined : onResearch} onResearchAgain={busy || ghost || !question || !onResearchAgain ? undefined : () => onResearchAgain(question)} asked={asked} report={asked && t.role === "assistant" && !t.streaming ? reportFor(turns, i) : undefined} />
             </div>
           );
         })}

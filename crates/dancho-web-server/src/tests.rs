@@ -15074,3 +15074,60 @@ async fn an_opening_is_written_from_the_instructions_and_not_saved() {
         .unwrap();
     assert_eq!(agents, 0);
 }
+
+#[tokio::test]
+async fn asking_again_answers_the_same_question_and_counts_only_a_replaced_reply() {
+    let factory = scripted(vec![
+        vec![saying("First.")],
+        vec![saying("Second.")],
+        vec![saying("Third.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+    let chat = new_chat(&app).await;
+    let retry = format!("/api/chats/{chat}/retry");
+    let (status, _) = send(&app, "POST", &retry, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "nothing asked yet");
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "hi" })),
+    )
+    .await;
+    let said = || async {
+        let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+        let saved: Value = serde_json::from_str(&body).unwrap();
+        saved["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["content"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let used = || async {
+        let (_, body) = send(&app, "GET", "/api/me", None).await;
+        serde_json::from_str::<Value>(&body).unwrap()["usage"]["used"].clone()
+    };
+    assert_eq!(used().await, 1);
+
+    let (_, body) = send(&app, "POST", &retry, Some(json!({}))).await;
+    assert!(body.contains("event: done"), "{body}");
+    assert_eq!(said().await, ["hi", "Second."], "the reply is replaced");
+    assert_eq!(used().await, 2, "a second answer is a message");
+
+    // A reply that never came, as a stop before the first word leaves it.
+    sqlx::query("DELETE FROM messages WHERE chat_id = ? AND role = 'assistant'")
+        .bind(&chat)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, body) = send(&app, "POST", &retry, Some(json!({}))).await;
+    assert!(body.contains("event: done"), "{body}");
+    assert_eq!(
+        said().await,
+        ["hi", "Third."],
+        "the question is not stored twice"
+    );
+    assert_eq!(used().await, 2, "the question was counted when it was sent");
+}

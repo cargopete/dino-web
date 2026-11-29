@@ -1,11 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, continueReply, followReply, sendMessage } from "./api";
+import { ApiError, api, continueReply, followReply, retryReply, sendMessage } from "./api";
 import { useI18n } from "./i18n";
 import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from "./sensitive";
-import { applyEvent, foldIn, fromMessage, settle, withInterruption, type Turn } from "./thread";
-import type { ChatSummary, FileRef, ImageRef, StreamEvent } from "./types";
+import { applyEvent, foldIn, fromMessage, openingTurn, settle, withInterruption, type Turn } from "./thread";
+import type { Agent, ChatSummary, FileRef, ImageRef, StreamEvent } from "./types";
 
 type Thread = { turns: Turn[]; error?: string; socratic?: boolean };
 export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split" | "move" | "pin" | "branch"; detail: string };
@@ -80,6 +80,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   const [modeNext, setModeNext] = useState<Mode>("kept");
   // The project whose page is open, which the next chat started is in.
   const [projectNext, setProjectNext] = useState<string | null>(null);
+  // The agent the next chat is with, made with its first question so none is left empty.
+  const [agentNext, setAgentNext] = useState<Agent | null>(null);
   const active = useRef<string | null>(null);
   // Held only here, so the stand-ins mean nothing once the tab has gone.
   const maskers = useRef(new Map<string, Masker>());
@@ -248,23 +250,17 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       open(id);
       setModeNext("kept");
       setProjectNext(null);
+      setAgentNext(null);
       if (push) setHash(id);
       if (id && !controllers.current.get(id)?.length) void open_(id);
     },
     [open, open_],
   );
 
-  // An agent's chat is made at once, so its opening message is there before anything is typed.
   const startWithAgent = useCallback(
-    async (agent: string) => {
-      try {
-        const chat = await api.createChat(false, undefined, agent);
-        made.current.add(chat.id);
-        setChats((cs) => [chat, ...cs]);
-        select(chat.id);
-      } catch (e) {
-        setListError({ kind: "start", detail: (e as Error).message });
-      }
+    (agent: Agent) => {
+      select(null);
+      setAgentNext(agent);
     },
     [select],
   );
@@ -274,6 +270,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       open(null);
       setModeNext("kept");
       setProjectNext(project);
+      setAgentNext(null);
       if (push) setHash(`${PROJECT}${project}`);
       void refresh().catch(() => {});
     },
@@ -346,10 +343,13 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       if (!id) {
         try {
           const masker = modeNext === "sensitive" ? await newMasker() : null;
-          const chat = await api.createChat(modeNext !== "kept", modeNext === "kept" ? (projectNext ?? undefined) : undefined);
+          const agent = modeNext === "kept" && !projectNext ? agentNext : null;
+          const chat = await api.createChat(modeNext !== "kept", modeNext === "kept" ? (projectNext ?? undefined) : undefined, agent?.id);
           id = chat.id;
           if (masker) maskers.current.set(chat.id, masker);
-          setThreads((all) => ({ ...all, [chat.id]: { turns: [], socratic: !!socratic } }));
+          const opening = agent?.opening.trim();
+          setThreads((all) => ({ ...all, [chat.id]: { turns: opening ? [openingTurn(opening)] : [], socratic: !!socratic } }));
+          setAgentNext(null);
           open(chat.id);
           if (modeNext === "kept") {
             made.current.add(chat.id);
@@ -451,13 +451,14 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
           else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
           // A sensitive chat's stand-ins and a ghost chat belong to this chat alone.
           if (ev.event === "title" && ev.data.changed && !masker && !isGhost(chatId)) {
-            patchTurn(chatId, replyKey, (t) => ({ ...t, newSubject: true }));
+            patchTurn(chatId, replyKey, (t) => ({ ...t, newSubject: ev.data.title }));
           }
           patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
         }
         if (!finished && !started) throw new Error("the connection dropped while the question waited");
         // The stream ended without the reply finishing: follow it where it went on.
         if (!finished) await follow(chatId, replyKey, ctl, listen);
+        if (ctl.signal.aborted) patchTurn(chatId, replyKey, (t) => ({ ...settle(t), stopped: true }));
       } catch (e) {
         const aborted = ctl.signal.aborted;
         // The question reached the server before the connection went, so the
@@ -497,7 +498,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
         release(chatId, ctl);
       }
     },
-    [activeId, modeNext, projectNext, open, patchTurn, touch, lang, t, release, limit, onMemory, follow, onSettled],
+    [activeId, modeNext, projectNext, agentNext, open, patchTurn, touch, lang, t, release, limit, onMemory, follow, onSettled],
   );
 
   // Appends to a reply the model cut off, instead of asking the question again.
@@ -531,14 +532,69 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     }
   }, [activeId, streaming, threads, patchTurn, lang, t, onMemory, touch, release]);
 
+  // Asks the last question again, in place of its reply or of one that never came.
+  const retry = useCallback(
+    async (model?: string) => {
+      if (!activeId || streaming[activeId]) return;
+      const chatId = activeId;
+      const before = threads[chatId]?.turns ?? [];
+      if (before.at(-1)?.role !== "assistant") return;
+      const replyKey = `a-${Date.now().toString(36)}`;
+      const replyTurn: Turn = { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true };
+      setThreads((all) => (all[chatId] ? { ...all, [chatId]: { ...all[chatId], turns: [...before.slice(0, -1), replyTurn] } } : all));
+      const ctl = new AbortController();
+      hold(controllers.current, chatId, ctl);
+      setStreaming((s) => ({ ...s, [chatId]: true }));
+      let finished = false;
+      let started = false;
+      try {
+        for await (const ev of retryReply(chatId, { model, sensitive: maskers.current.has(chatId) }, lang, ctl.signal)) {
+          started = true;
+          if (ev.event === "done" || ev.event === "error") finished = true;
+          if (ev.event === "user") {
+            onSettled?.();
+            continue;
+          }
+          if (ev.event === "memory") onMemory?.(ev.data.memory);
+          if (ev.event === "document") documentWritten.current?.(chatId, ev.data);
+          if (ev.event === "title") touch(chatId, { title: ev.data.title });
+          else if (ev.event === "done") touch(chatId, { updated_at: ev.data.created_at });
+          patchTurn(chatId, replyKey, (t) => applyEvent(t, ev));
+        }
+        if (!finished) await follow(chatId, replyKey, ctl);
+        if (ctl.signal.aborted) patchTurn(chatId, replyKey, (t) => ({ ...settle(t), stopped: true }));
+      } catch (e) {
+        if (ctl.signal.aborted) {
+          patchTurn(chatId, replyKey, (t) => ({ ...settle(t), stopped: true }));
+        } else if (e instanceof ApiError && !started) {
+          // Refused before it began: what was there is still what the server has.
+          const known = e.code === "daily_limit" ? t.dailyLimit(limit) : e.code ? t.sendErrors[e.code] : undefined;
+          setThreads((all) => (all[chatId] ? { ...all, [chatId]: { ...all[chatId], turns: before } } : all));
+          patchTurn(chatId, before.at(-1)!.key, (turn) => ({ ...turn, error: known ?? e.message }));
+        } else {
+          await follow(chatId, replyKey, ctl);
+        }
+      } finally {
+        release(chatId, ctl);
+      }
+    },
+    [activeId, streaming, threads, lang, t, limit, patchTurn, touch, follow, release, onMemory, onSettled],
+  );
+
   // A dropped connection no longer stops a reply, so Stop says so in words.
   const stop = useCallback(() => {
     if (!activeId) return;
+    const chatId = activeId;
     // Only the reply being written; a question waiting its turn is answered next.
-    const ctl = controllers.current.get(activeId)?.[0];
-    // The server answers once the reply has ended, so the chat is free to ask again.
-    void api.stopReply(activeId).catch(() => {}).finally(() => ctl?.abort());
-  }, [activeId]);
+    // Shown as stopped at once; the saved chat says what was kept once the server has ended it.
+    controllers.current.get(chatId)?.[0]?.abort();
+    void api
+      .stopReply(chatId)
+      .catch(() => {})
+      .finally(() => {
+        if (!controllers.current.get(chatId)?.length) void load(chatId);
+      });
+  }, [activeId, load]);
 
   const rename = useCallback(
     async (id: string, title: string) => {
@@ -658,6 +714,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     startWithAgent,
     refreshChats: refresh,
     projectNext: activeId ? null : projectNext,
+    agentNext: activeId ? null : agentNext,
     openProject,
     dropProject,
     listError,
@@ -673,6 +730,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     leftIdle: chats.find((c) => c.id === leftIdle),
     send,
     carryOn,
+    retry,
     stop,
     rename,
     remove,

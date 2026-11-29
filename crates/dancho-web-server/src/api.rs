@@ -49,6 +49,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/chats/{id}/socratic", put(set_socratic))
         .route("/api/chats/{id}/messages", post(send_message))
         .route("/api/chats/{id}/continue", post(continue_reply))
+        .route("/api/chats/{id}/retry", post(retry_reply))
         .route("/api/chats/{id}/live", get(follow_reply))
         .route("/api/chats/{id}/stop", post(stop_reply))
         .route("/api/chats/{id}/split", post(split_chat))
@@ -638,6 +639,7 @@ async fn send_message(
             .as_ref()
             .map(crate::chat::plan_questions)
             .filter(|plan| !plan.is_empty()),
+        asked: None,
     };
     let plain = ask.images.is_empty() && ask.documents.is_empty() && ask.texts.is_empty();
     let (ticket, folded) = engine.queue.push(&ask.chat.id, ask.content.clone(), plain);
@@ -732,6 +734,148 @@ async fn continue_reply(
             .follow(&job.chat.id)
             .expect("the continuation was just started");
         tokio::spawn(engine.resume(job, tx, busy));
+        while let Some(event) = events.recv().await {
+            if out.send(to_sse(&event)).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(Sse::new(UnboundedReceiverStream::new(rx).map(Ok)).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+struct RetryBody {
+    #[serde(default)]
+    lang: Lang,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    sensitive: bool,
+}
+
+/// Answers the chat's last question again without storing it a second time.
+/// A question whose reply never came was counted when it was sent; a finished
+/// reply asked for again is replaced, and counts as a new message.
+#[allow(clippy::too_many_lines)]
+async fn retry_reply(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<RetryBody>,
+) -> ApiResult<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>> {
+    let accounts = engine;
+    let engine = place(&accounts, &id)?;
+    if engine.is_draining() {
+        return Err(restarting());
+    }
+    if !auth::consented(&accounts, &user).await? {
+        return Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "consent_required",
+            "accept the privacy notice first",
+        ));
+    }
+    if auth::must_change_password(&accounts, &user).await? {
+        return Err(ApiError::coded(
+            StatusCode::FORBIDDEN,
+            "password_change_required",
+            "choose a new password first",
+        ));
+    }
+    if engine.is_answering(&id) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "answering",
+            "a reply is still being written",
+        ));
+    }
+    let chat = db::get_chat(&engine.pool, &user, &id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let mut messages = db::messages(&engine.pool, &id, engine.files_base()).await?;
+    let nothing = || {
+        ApiError::coded(
+            StatusCode::CONFLICT,
+            "nothing_to_retry",
+            "the chat has no question to ask again",
+        )
+    };
+    let replaced = match messages.last() {
+        Some(last) if last.role == "assistant" => messages.pop().map(|reply| reply.id),
+        _ => None,
+    };
+    let asked = messages
+        .pop()
+        .filter(|m| m.role == "user")
+        .ok_or_else(nothing)?;
+    let model = body
+        .model
+        .clone()
+        .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer))
+        .unwrap_or_else(|| engine.default_model.clone());
+    let image_ids: Vec<String> = asked.images.iter().map(|i| i.id.clone()).collect();
+    let file_ids: Vec<String> = asked.files.iter().map(|f| f.id.clone()).collect();
+    let images = attachments(&engine, &user, &image_ids).await?;
+    let documents = documents(&engine, &user, &file_ids).await?;
+    if replaced.is_some()
+        && !auth::take_message(&engine.accounts, &user, engine.daily_limit).await?
+    {
+        return Err(ApiError::coded(
+            StatusCode::TOO_MANY_REQUESTS,
+            "daily_limit",
+            format!(
+                "the daily limit of {} messages is reached",
+                engine.daily_limit
+            ),
+        ));
+    }
+    let agent = match &chat.agent_id {
+        Some(agent) => crate::agents::find(&engine.pool, &user, agent).await?,
+        None => None,
+    };
+    let bgmamma = agent.as_ref().is_some_and(|a| a.bgmamma) && !body.sensitive && !engine.ghost;
+    let ask = Ask {
+        user,
+        chat,
+        content: asked.content.clone(),
+        lang: body.lang,
+        model,
+        images,
+        documents,
+        texts: Vec::new(),
+        sensitive: body.sensitive,
+        call: false,
+        research: false,
+        bgmamma,
+        document: None,
+        plan: None,
+        asked: Some(asked),
+    };
+    let (out, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let Some(busy) = engine.claim(&ask.chat.id) else {
+            let _ = out.send(to_sse(&crate::chat::Event::Error {
+                message: "a reply is still being written".into(),
+                code: Some("answering".into()),
+            }));
+            return;
+        };
+        if let Some(reply) = &replaced
+            && let Err(error) = db::drop_reply(&engine.pool, &ask.chat.id, reply).await
+        {
+            tracing::error!(chat = %ask.chat.id, "the reply to replace was not removed: {error:#}");
+            let _ = out.send(to_sse(&crate::chat::Event::Error {
+                message: "the reply could not be replaced".into(),
+                code: None,
+            }));
+            return;
+        }
+        let tx = engine.live.start(&ask.chat.id);
+        let mut events = engine
+            .live
+            .follow(&ask.chat.id)
+            .expect("the reply was just started");
+        tokio::spawn(engine.clone().reply(ask, tx, busy));
         while let Some(event) = events.recv().await {
             if out.send(to_sse(&event)).is_err() {
                 break;

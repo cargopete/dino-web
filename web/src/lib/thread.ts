@@ -32,8 +32,8 @@ export type Turn = {
   messageId?: string;
   feedback?: Feedback | null;
   suggestions?: string[];
-  // This reply began a new subject, which can be moved to a chat of its own.
-  newSubject?: boolean;
+  // This reply began a new subject, which can be moved to a chat of its own; the chat's new title.
+  newSubject?: string;
   // The model stopped at its output limit.
   truncated?: boolean;
   // What the reply cost, and a research reply's cap.
@@ -106,6 +106,11 @@ export function fromMessage(m: Message): Turn {
     truncated: m.truncated === true,
     cost: m.cost,
   };
+}
+
+// An agent's opening message, shown before its chat is made with the first question.
+export function openingTurn(text: string): Turn {
+  return { key: "opening", role: "assistant", parts: [{ kind: "text", text }], sources: [] };
 }
 
 // A question at the end of a chat with no reply and none being written was cut off.

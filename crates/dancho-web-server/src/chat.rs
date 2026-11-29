@@ -537,6 +537,8 @@ pub struct Ask {
     /// A research plan the person approved, perhaps changed; without one a
     /// research reply only drafts the plan.
     pub plan: Option<Vec<String>>,
+    /// A question already stored and answered again, so it is not stored twice.
+    pub asked: Option<Message>,
 }
 
 /// Continuing a reply that was cut off at the output limit.
@@ -1515,9 +1517,13 @@ impl Engine {
             ..
         } = ask;
         let lang = *lang;
-        let asked = self
-            .store_question(&chat.id, content, images, documents)
-            .await?;
+        let asked = match &ask.asked {
+            Some(asked) => asked.clone(),
+            None => {
+                self.store_question(&chat.id, content, images, documents)
+                    .await?
+            }
+        };
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
         if chat.title == DEFAULT_TITLE {

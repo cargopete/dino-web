@@ -297,6 +297,19 @@ export async function* continueReply(id: string, lang: Lang, signal: AbortSignal
   yield* events(res.body);
 }
 
+// Answers the chat's last question again, in place of its reply or of one that never came.
+export async function* retryReply(id: string, body: { model?: string; sensitive?: boolean }, lang: Lang, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  const res = await fetch(`${BASE}/api/chats/${id}/retry`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "text/event-stream" },
+    body: JSON.stringify({ ...body, lang }),
+    credentials: "include",
+    signal,
+  });
+  if (!res.ok || !res.body) throw await toError(res);
+  yield* events(res.body);
+}
+
 export async function* sendMessage(
   id: string,
   { content, model, images, files, sensitive, texts, call, research, bgmamma, socratic, document, plan }: Outgoing,

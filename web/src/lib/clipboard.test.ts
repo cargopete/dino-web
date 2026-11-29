@@ -15,3 +15,7 @@ test("copying without a clipboard says it failed", async () => {
 test("a clipboard that refuses is a failure, not a throw", async () => {
   assert.equal(await copyText("x", { writeText: () => Promise.reject(new Error("denied")) }), false);
 });
+
+test("a clipboard that never answers is a failure", async () => {
+  assert.equal(await copyText("x", { writeText: () => new Promise(() => {}) }, 10), false);
+});
