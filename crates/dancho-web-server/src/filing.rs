@@ -176,20 +176,6 @@ async fn branch_chat(
     Ok((StatusCode::CREATED, Json(branch)))
 }
 
-/// The title with the lowest " (n)" no other chat has, so a branch is told
-/// apart from the chat it came from, and a branch of a branch is not "(2) (2)".
-fn numbered(title: &str, taken: &[String]) -> String {
-    let base = title
-        .strip_suffix(')')
-        .and_then(|t| t.rsplit_once(" ("))
-        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(title, |(base, _)| base);
-    (2..=taken.len() + 2)
-        .map(|n| format!("{base} ({n})"))
-        .find(|t| !taken.contains(t))
-        .expect("one of len + 1 numbers is free")
-}
-
 async fn branch(
     pool: &SqlitePool,
     user: &str,
@@ -226,7 +212,7 @@ async fn branch(
     ))
     .bind(db::new_id())
     .bind(user)
-    .bind(numbered(&title, &taken))
+    .bind(db::numbered(&title, &taken))
     .bind(&project)
     .fetch_one(&mut *tx)
     .await?;
@@ -336,22 +322,4 @@ fn snippet(text: &str) -> String {
     }
     cut.push('…');
     cut
-}
-
-#[cfg(test)]
-mod tests {
-    use super::numbered;
-
-    #[test]
-    fn a_branch_takes_the_next_free_number() {
-        let taken = |t: &[&str]| t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert_eq!(numbered("Рила", &taken(&["Рила"])), "Рила (2)");
-        assert_eq!(numbered("Рила", &taken(&["Рила", "Рила (2)"])), "Рила (3)");
-        assert_eq!(
-            numbered("Рила (2)", &taken(&["Рила", "Рила (2)"])),
-            "Рила (3)",
-            "a branch of a branch"
-        );
-        assert_eq!(numbered("Notes (draft)", &[]), "Notes (draft) (2)");
-    }
 }

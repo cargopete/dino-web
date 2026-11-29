@@ -1526,9 +1526,10 @@ impl Engine {
         };
         let asked_id = asked.id.clone();
         let _ = tx.send(Event::User(asked)).await;
-        if chat.title == DEFAULT_TITLE {
-            let title = title_from(content);
-            db::rename_chat(&self.pool, user, &chat.id, &title).await?;
+        if chat.title == DEFAULT_TITLE
+            && let Some(title) =
+                db::name_chat(&self.pool, user, &chat.id, &title_from(content)).await?
+        {
             let _ = tx
                 .send(Event::Title {
                     title,
@@ -2447,12 +2448,12 @@ impl Engine {
         tx: &mpsc::Sender<Event>,
     ) -> anyhow::Result<()> {
         let changed = chat.title != DEFAULT_TITLE;
-        let title = match topic {
-            Some(topic) if topic != chat.title => topic,
-            _ => return Ok(()),
+        let Some(topic) = topic else {
+            return Ok(());
         };
-        db::rename_chat(&self.pool, user, &chat.id, &title).await?;
-        let _ = tx.send(Event::Title { title, changed }).await;
+        if let Some(title) = db::name_chat(&self.pool, user, &chat.id, &topic).await? {
+            let _ = tx.send(Event::Title { title, changed }).await;
+        }
         Ok(())
     }
 

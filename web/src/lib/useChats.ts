@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, continueReply, followReply, retryReply, sendMessage } from "./api";
 import { useI18n } from "./i18n";
 import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from "./sensitive";
-import { applyEvent, foldIn, fromMessage, openingTurn, settle, withInterruption, type Turn } from "./thread";
+import { applyEvent, copiedUpTo, foldIn, fromMessage, openingTurn, settle, withInterruption, type Turn } from "./thread";
 import type { Agent, ChatSummary, FileRef, ImageRef, StreamEvent } from "./types";
 
 type Thread = { turns: Turn[]; error?: string; socratic?: boolean };
@@ -678,7 +678,12 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     async (chatId: string, replyId: string) => {
       try {
         const copy = await api.branchChat(chatId, replyId);
+        made.current.add(copy.id);
         setChats((cs) => [copy, ...cs]);
+        setThreads((all) => {
+          const turns = copiedUpTo(all[chatId]?.turns ?? [], replyId);
+          return turns.length ? { ...all, [copy.id]: { turns } } : all;
+        });
         select(copy.id);
       } catch (e) {
         setListError({ kind: "branch", detail: (e as Error).message });
