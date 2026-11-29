@@ -26,7 +26,7 @@ export function CopyReply({ text }: { text: string }) {
       type="button"
       onClick={() => void copy(text)}
       title={t.copy}
-      className={`label inline-flex items-center gap-1.5 transition-colors hover:text-ink ${state === "failed" ? "text-rust" : "text-faint"}`}
+      className={`label inline-flex items-center gap-1.5 transition-colors hover:text-ink ${state === "failed" ? "text-rust" : state === "copied" ? "text-accent" : "text-faint"}`}
     >
       {state === "copied" ? <IconCheck width={13} height={13} /> : <IconCopy width={13} height={13} />}
       <span aria-live="polite">{state === "copied" ? t.copied : state === "failed" ? t.copyFailed : t.copy}</span>

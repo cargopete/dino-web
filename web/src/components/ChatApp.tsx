@@ -11,7 +11,7 @@ import { type DocumentWritten, useChats } from "@/lib/useChats";
 import { api } from "@/lib/api";
 import { dropped, picked } from "@/lib/dropped";
 import { notifyWhenDone } from "@/lib/push";
-import type { Turn } from "@/lib/thread";
+import { openingTurn, type Turn } from "@/lib/thread";
 import type { Agent, ChatDocument, FileRef, ImageRef, Me } from "@/lib/types";
 import type { HelpProgress } from "@/lib/help";
 import { AgentEditor } from "./AgentEditor";
@@ -123,7 +123,9 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   // An agent's model likewise, in its chats.
   const agents = useAgents();
   const [editing, setEditing] = useState<Agent | null | undefined>(undefined);
-  const activeAgent = c.activeId ? (found?.agent_id ?? null) : null;
+  const activeAgent = c.activeId ? (found?.agent_id ?? null) : (c.agentNext?.id ?? null);
+  const agentName = found?.agent_name ?? c.agentNext?.name;
+  const agentAvatar = found ? found.agent_avatar : c.agentNext?.avatar;
   const agentOf = agents.agents.find((a) => a.id === activeAgent);
   const ownModel = activeAgent ? agentOf?.default_model : projects.projects.find((p) => p.id === activeProject)?.default_model;
   const pickedKey = activeAgent ?? activeProject;
@@ -174,7 +176,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
       <Icon />
     </button>
   );
-  const turns = c.thread?.turns ?? [];
+  const opening = c.agentNext?.opening.trim();
+  const turns = c.thread?.turns ?? (opening ? [openingTurn(opening)] : []);
   const close = <T extends unknown[]>(fn: (...a: T) => void) => (...a: T) => {
     setDrawer(false);
     fn(...a);
@@ -207,7 +210,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onPin={(id, pinned) => void c.pin(id, pinned)}
         agents={agents.agents}
         activeAgent={activeAgent}
-        onStartAgent={close((a: Agent) => void c.startWithAgent(a.id))}
+        onStartAgent={close((a: Agent) => c.startWithAgent(a))}
         onEditAgent={close((a: Agent | null) => setEditing(a))}
       />
       {editing !== undefined && (
@@ -222,7 +225,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             agents.removed(id);
             void c.refreshChats().catch(() => {});
           }}
-          onStart={(a) => void c.startWithAgent(a.id)}
+          onStart={(a) => c.startWithAgent(a)}
           onClose={() => setEditing(undefined)}
         />
       )}
@@ -266,7 +269,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
                 </span>
               </>
             )}
-            {found?.agent_name && (
+            {agentName && (
               <>
                 <button
                   type="button"
@@ -274,8 +277,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
                   title={t.agentEdit}
                   className="max-w-[40%] shrink-0 truncate text-muted hover:text-accent"
                 >
-                  {found.agent_avatar && <span className="mr-1">{found.agent_avatar}</span>}
-                  {found.agent_name}
+                  {agentAvatar && <span className="mr-1">{agentAvatar}</span>}
+                  {agentName}
                 </button>
                 <span className="text-faint" aria-hidden="true">
                   /
@@ -353,7 +356,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} project={activeProject} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} onOpenDocument={(turn) => void openReply(turn)} onResearch={startResearch} onResearchAgain={(question) => send(question, [], [], [], true)} />
+          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} project={activeProject} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onRetry={() => void c.retry(models.current?.key)} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} onOpenDocument={(turn) => void openReply(turn)} onResearch={startResearch} onResearchAgain={(question) => send(question, [], [], [], true)} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : c.projectNext ? (
@@ -376,6 +379,14 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
               c.dropProject(c.projectNext!, kept);
             }}
           />
+        ) : c.agentNext ? (
+          <div className="mx-auto w-full max-w-3xl flex-1 px-6 py-10">
+            <p className="kicker mb-2">
+              {c.agentNext.avatar && <span className="mr-1">{c.agentNext.avatar}</span>}
+              {c.agentNext.name}
+            </p>
+            {c.agentNext.description && <p className="text-muted">{c.agentNext.description}</p>}
+          </div>
         ) : (
           <EmptyState
             mode={c.mode}
@@ -396,7 +407,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           mode={c.mode}
           socratic={socratic === null ? undefined : { on: socratic, toggle: toggleSocratic }}
           onProjectFiles={offerTo ? (files) => setDropOffer(offerFor(offerTo, picked(files))) : undefined}
-          placeholder={inProject ? t.projectPlaceholder(projectName) : found?.agent_name ? t.agentPlaceholder(found.agent_name) : undefined}
+          placeholder={inProject ? t.projectPlaceholder(projectName) : agentName ? t.agentPlaceholder(agentName) : undefined}
           onCall={callOffered ? () => setCall(unlockAudio()) : undefined}
         />
       </main>

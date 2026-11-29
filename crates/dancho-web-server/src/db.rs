@@ -644,6 +644,23 @@ pub async fn set_instead_of(pool: &SqlitePool, message: &str, asked: &str) -> Re
     Ok(())
 }
 
+/// Removes the chat's reply `reply`, to answer its question afresh. The saved
+/// model history ends with that reply, so it goes too and is rebuilt from the text.
+pub async fn drop_reply(pool: &SqlitePool, chat: &str, reply: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM messages WHERE id = ? AND chat_id = ? AND role = 'assistant'")
+        .bind(reply)
+        .bind(chat)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM chat_state WHERE chat_id = ?")
+        .bind(chat)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn set_truncated(pool: &SqlitePool, message: &str, truncated: bool) -> Result<()> {
     sqlx::query("UPDATE messages SET truncated = ? WHERE id = ?")
         .bind(i64::from(truncated))

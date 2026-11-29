@@ -3,6 +3,7 @@ import { useI18n } from "@/lib/i18n";
 import { copyableText, textOf, type Turn, wholeWords, withoutCites, withoutSuggestions } from "@/lib/thread";
 import { CopyReply } from "./Copy";
 import { Feedback } from "./Feedback";
+import { IconRefresh } from "./Icons";
 import { FileCard, FileChips, GeneratedImage, Photos } from "./Images";
 import { Markdown } from "./Markdown";
 import { ReplyActions } from "./ReplyActions";
@@ -25,6 +26,8 @@ type Props = {
   // Absent while a reply is being written, so nothing can be sent twice.
   onSend?: (text: string) => void;
   onContinue?: () => void;
+  // Asks the last question again, in place of this reply or of one that never came.
+  onRetry?: () => void;
   onSplit?: (replyId: string) => void;
   onBranch?: (replyId: string) => void;
   onOpenDocument?: (turn: Turn) => void;
@@ -38,11 +41,11 @@ type Props = {
   report?: Turn;
 };
 
-export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
+export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onRetry, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
   const file = report === turn ? shown : report && restore ? restored(report, restore) : report;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} onResearchAgain={onResearchAgain} asked={asked} report={file} />;
+  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onRetry={onRetry} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} onResearchAgain={onResearchAgain} asked={asked} report={file} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -77,7 +80,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
+function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onRetry, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const actions = !!turn.messageId && !turn.streaming && turn.parts.some((p) => p.kind === "text" || p.kind === "image");
@@ -149,10 +152,10 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
       {turn.interrupted && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-[10px] border border-line bg-wash-rust px-3.5 py-2.5 text-sm">
           <span className="text-ink">{t.interrupted}</span>
-          {onSend && turn.interrupted.retry && (
+          {onRetry && (
             <button
               type="button"
-              onClick={() => onSend(turn.interrupted!.retry)}
+              onClick={onRetry}
               className="rounded-[6px] border border-line-hi px-3 py-1 text-ink transition hover:border-accent hover:text-accent"
             >
               {t.askAgain}
@@ -172,18 +175,29 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
               <CopyReply text={copyable} />
             </div>
           )}
+          {latest && onRetry && (
+            <div className="mt-3 flex min-h-10 items-center">
+              <button type="button" onClick={onRetry} className="label inline-flex items-center gap-1.5 text-faint transition-colors hover:text-ink">
+                <IconRefresh width={13} height={13} />
+                {t.askAgain}
+              </button>
+            </div>
+          )}
           {!ghost && <Feedback messageId={turn.messageId} initial={turn.feedback ?? null} ask={latest} />}
           {actions && <ReplyActions turn={turn} article={article} ghost={ghost} project={project} offer={offer} onOpenDocument={onOpenDocument} onBranch={onBranch} />}
         </div>
       )}
       {latest && onSplit && !turn.streaming && turn.newSubject && turn.messageId && (
-        <button
-          type="button"
-          onClick={() => onSplit(turn.messageId!)}
-          className="label mt-4 block text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent"
-        >
-          {t.moveToNewChat}
-        </button>
+        <div className="mt-4">
+          <p className="label text-faint">{t.renamedTo(turn.newSubject)}</p>
+          <button
+            type="button"
+            onClick={() => onSplit(turn.messageId!)}
+            className="label mt-1 block text-muted underline decoration-line-hi underline-offset-4 transition hover:text-accent"
+          >
+            {t.moveToNewChat}
+          </button>
+        </div>
       )}
       {latest && onSend && !turn.streaming && !!turn.suggestions?.length && (
         <div role="group" aria-label={t.suggested} className="mt-4 flex flex-wrap gap-2">
