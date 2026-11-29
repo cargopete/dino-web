@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyEvent, copyableText, fromMessage, spaceBefore, type Turn, wholeWords, withoutCites } from "./thread.ts";
+import { applyEvent, copiedUpTo, copyableText, fromMessage, spaceBefore, type Turn, wholeWords, withoutCites } from "./thread.ts";
 import type { Message } from "./types.ts";
 
 test("a stored reply remembers that it was cut off", () => {
@@ -63,4 +63,13 @@ test("while a reply streams, a half-written word waits for the rest of it", () =
   assert.equal(wholeWords("Clean the iPhone и Wi-Fi рутера, после"), "Clean the iPhone и Wi-Fi рутера,");
   assert.equal(wholeWords("**Слива**"), "**Слива**");
   assert.equal(wholeWords("Самоплодните"), "");
+});
+
+test("a branch shows the turns up to its reply, without the original's ids", () => {
+  const turn = (key: string, role: "user" | "assistant", messageId: string): Turn => ({ key, role, parts: [{ kind: "text", text: key }], sources: [], messageId, suggestions: ["more"] });
+  const turns = [turn("q1", "user", "m1"), turn("a1", "assistant", "m2"), turn("q2", "user", "m3"), turn("a2", "assistant", "m4")];
+  const copied = copiedUpTo(turns, "m2");
+  assert.deepEqual(copied.map((t) => t.key), ["q1", "a1"]);
+  assert.ok(copied.every((t) => t.messageId === undefined && !t.suggestions?.length));
+  assert.deepEqual(copiedUpTo(turns, "gone"), []);
 });

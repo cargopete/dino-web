@@ -108,6 +108,14 @@ export function fromMessage(m: Message): Turn {
   };
 }
 
+// A branch's turns as this page already has them, shown until its own are loaded.
+// Their ids are the original chat's, so nothing may rate or branch from them meanwhile.
+export function copiedUpTo(turns: Turn[], reply: string): Turn[] {
+  const at = turns.findIndex((t) => t.messageId === reply);
+  if (at < 0) return [];
+  return turns.slice(0, at + 1).map((t) => ({ ...t, messageId: undefined, suggestions: [], newSubject: undefined }));
+}
+
 // An agent's opening message, shown before its chat is made with the first question.
 export function openingTurn(text: string): Turn {
   return { key: "opening", role: "assistant", parts: [{ kind: "text", text }], sources: [] };

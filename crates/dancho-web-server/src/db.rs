@@ -374,6 +374,58 @@ pub async fn rename_chat(
     .await?)
 }
 
+/// A title without the " (n)" that tells it apart from another chat's.
+fn unnumbered(title: &str) -> &str {
+    title
+        .strip_suffix(')')
+        .and_then(|t| t.rsplit_once(" ("))
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(title, |(base, _)| base)
+}
+
+/// The title with the lowest " (n)" none of `taken` has, so no two chats read
+/// the same and a copy of a copy is not "(2) (2)".
+pub fn numbered(title: &str, taken: &[String]) -> String {
+    let base = unnumbered(title);
+    (2..=taken.len() + 2)
+        .map(|n| format!("{base} ({n})"))
+        .find(|t| !taken.contains(t))
+        .expect("one of len + 1 numbers is free")
+}
+
+/// Names the chat `title`, numbered if another of this person's chats has it.
+/// `None` when the chat already has that title, numbered or not.
+pub async fn name_chat(
+    pool: &SqlitePool,
+    user: &str,
+    chat: &str,
+    title: &str,
+) -> Result<Option<String>> {
+    let titles: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, title FROM chats WHERE user_id = ?")
+            .bind(user)
+            .fetch_all(pool)
+            .await?;
+    let Some(current) = titles.iter().find(|(id, _)| id == chat).map(|(_, t)| t) else {
+        return Ok(None);
+    };
+    if unnumbered(current) == title {
+        return Ok(None);
+    }
+    let taken: Vec<String> = titles
+        .iter()
+        .filter(|(id, _)| id != chat)
+        .map(|(_, t)| t.clone())
+        .collect();
+    let named = if taken.iter().any(|t| t == title) {
+        numbered(title, &taken)
+    } else {
+        title.to_owned()
+    };
+    rename_chat(pool, user, chat, &named).await?;
+    Ok(Some(named))
+}
+
 /// Moves `reply`'s question and everything after it into a new chat under
 /// the current title, for a subject that started there. Both chats lose their
 /// saved model history and rebuild it from their messages. `None` when there
@@ -768,4 +820,50 @@ pub async fn mark_interrupted(pool: &SqlitePool, trace: &str) -> Result<u64> {
     .execute(pool)
     .await?;
     Ok(done.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_takes_the_next_free_number() {
+        let taken = |t: &[&str]| t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(numbered("Рила", &taken(&["Рила"])), "Рила (2)");
+        assert_eq!(numbered("Рила", &taken(&["Рила", "Рила (2)"])), "Рила (3)");
+        assert_eq!(
+            numbered("Рила (2)", &taken(&["Рила", "Рила (2)"])),
+            "Рила (3)",
+            "a copy of a copy"
+        );
+        assert_eq!(numbered("Notes (draft)", &[]), "Notes (draft) (2)");
+    }
+
+    #[tokio::test]
+    async fn a_chat_is_never_named_like_another() {
+        let pool = open_ghosts().await.unwrap();
+        let first = create_ghost_chat(&pool, "u").await.unwrap();
+        let second = create_ghost_chat(&pool, "u").await.unwrap();
+        let named = |chat: String, title: &'static str| {
+            let pool = pool.clone();
+            async move { name_chat(&pool, "u", &chat, title).await.unwrap() }
+        };
+        assert_eq!(
+            named(first.id.clone(), "Рила").await.as_deref(),
+            Some("Рила")
+        );
+        assert_eq!(
+            named(second.id.clone(), "Рила").await.as_deref(),
+            Some("Рила (2)")
+        );
+        assert_eq!(
+            named(second.id.clone(), "Рила").await,
+            None,
+            "already so named"
+        );
+        assert_eq!(
+            named(first.id.clone(), "Пирин").await.as_deref(),
+            Some("Пирин")
+        );
+    }
 }
