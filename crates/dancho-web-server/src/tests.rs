@@ -11630,6 +11630,10 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
     let copy = json(&body);
     assert_eq!(copy["project_id"], project.as_str());
     assert_ne!(copy["id"], chat.as_str());
+    assert!(
+        copy["title"].as_str().unwrap().ends_with(" (2)"),
+        "told apart from the chat it came from: {copy}"
+    );
     let (_, _, body) = call(
         &app,
         "GET",
