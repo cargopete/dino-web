@@ -693,6 +693,22 @@ impl Ending {
     }
 }
 
+/// The most of a cover's task shown on its step, and put in each note-taking prompt.
+const COVER_STEP_CHARS: usize = 800;
+const COVER_TASK_CHARS: usize = 1_000;
+const CUT_MARK: &str = "… [cut short]";
+
+/// `text` in at most `limit` characters, saying so when some were left out.
+fn cut_short(text: &str, limit: usize) -> String {
+    if text.chars().nth(limit).is_none() {
+        return text.to_owned();
+    }
+    let kept = limit.saturating_sub(CUT_MARK.chars().count());
+    let mut out: String = text.chars().take(kept).collect();
+    out.push_str(CUT_MARK);
+    out
+}
+
 struct CoverJob {
     project: String,
     name: String,
@@ -741,7 +757,7 @@ fn cover_job(
     Some(CoverJob {
         project: project_id,
         name: name.clone(),
-        task: question.chars().take(800).collect(),
+        task: question.to_owned(),
     })
 }
 
@@ -4017,7 +4033,7 @@ impl Engine {
             .send(Event::Tool {
                 id: "cover".into(),
                 name: crate::projects::COVER.into(),
-                input: json!({ "name": job.name, "task": job.task }),
+                input: json!({ "name": job.name, "task": cut_short(&job.task, COVER_STEP_CHARS) }),
             })
             .await;
         let ask = CoverAsk {
@@ -4182,7 +4198,8 @@ impl Engine {
         tx: mpsc::Sender<Event>,
         reply_model: String,
     ) -> Result<Coverage, String> {
-        let task: String = ask.task.chars().take(1_000).collect();
+        // Chapters are picked from the whole task; only the prompts get it cut.
+        let task = ask.task;
         let outlined = crate::cover::outline_sections(&text);
         let headed = outlined.iter().filter(|s| s.level > 0).count() >= 2;
         let sections = if headed {
@@ -4225,7 +4242,7 @@ impl Engine {
             .read_groups(
                 &sections,
                 &groups,
-                (&task, &name),
+                (&cut_short(&task, COVER_TASK_CHARS), &name),
                 chosen.len(),
                 &map_model,
                 &tx,
