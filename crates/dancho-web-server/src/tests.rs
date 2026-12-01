@@ -13686,6 +13686,93 @@ async fn the_models_own_cover_call_can_be_limited_to_named_sections() {
     assert!(!result.contains("Glycolysis"), "{result}");
 }
 
+#[tokio::test]
+async fn a_chapter_named_late_in_a_long_question_still_limits_the_reading() {
+    let text = outlined_textbook();
+    let factory = scripted(vec![
+        vec![saying("A guide."), saying(" More."), saying(" Done.")],
+        vec![saying(
+            "@1\nOne.\n@2\nTwo.\n@3\nThree.\n@4\nFour.\n@5\nFive.",
+        )],
+        vec![saying("@1\nSix.")],
+        vec![saying("@1\nSeven.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    let question = format!(
+        "{}Write a study guide for chapter 2",
+        "Това е дълъг увод. ".repeat(80)
+    );
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": question })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let map = inputs
+        .iter()
+        .find_map(|input| match input {
+            TurnInput::User { content } if content.starts_with("Task: ") => Some(content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(map.contains("@1 Chapter 2. Energy"), "{map}");
+    assert!(!map.contains("Chapter 1. Cells"), "{map}");
+    let events = sse_events(&body);
+    let step = events
+        .iter()
+        .find(|(name, data)| name == "tool" && data["name"] == "cover_project_file")
+        .unwrap();
+    let shown = step.1["input"]["task"].as_str().unwrap();
+    assert!(shown.ends_with("… [cut short]"), "{shown}");
+    assert_eq!(shown.chars().count(), 800);
+    let task = map.split("\n\nWrite a note").next().unwrap();
+    assert!(task.ends_with("… [cut short]"), "{task}");
+    assert_eq!(task.chars().count(), "Task: ".len() + 1_000);
+}
+
+#[tokio::test]
+async fn the_persons_words_still_count_after_a_long_task_from_the_model() {
+    let text = outlined_textbook();
+    let factory = scripted(vec![
+        vec![
+            calling(
+                "c1",
+                "cover_project_file",
+                json!({ "name": "Учебник", "task": "notes ".repeat(200), "sections": "2.2" }),
+            ),
+            saying("Notes."),
+            saying(" More."),
+            saying(" Done."),
+        ],
+        vec![saying("@1\nLight.\n@2\nCarbon.")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory.clone()));
+    let chat = textbook_chat(&app, &pool, &text).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Please explain each section there" })),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap().clone();
+    let result = inputs
+        .iter()
+        .find_map(|input| match input {
+            TurnInput::ToolResults { results, .. } => {
+                results.first().map(|r| r.output.content.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(result.contains("a part on every heading above"), "{result}");
+}
+
 fn course_zip() -> Vec<u8> {
     use std::io::Write as _;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
