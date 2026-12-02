@@ -18,6 +18,8 @@ use crate::docs::Look;
 pub const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
 pub const GEMINI_MODEL: &str = "gemini-2.5-flash-lite";
 const ANTHROPIC_BASE: &str = "https://api.anthropic.com";
+/// DeepSeek's Anthropic-format surface, for reading pages and reranking.
+pub const DEEPSEEK_BASE: &str = "https://api.deepseek.com/anthropic";
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// A page of descriptions and formulas; a page of exercises runs to about 1,100 tokens.
 const PAGE_TOKENS: u32 = 4_000;
@@ -26,6 +28,8 @@ const ANSWER_TOKENS: u32 = 2_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provider {
     Anthropic,
+    /// Anthropic's format, without its `json_schema` output.
+    DeepSeek,
     Gemini,
 }
 
@@ -67,11 +71,13 @@ pub struct Seen {
 }
 
 impl Vision {
-    /// `setting` is `DANCHO_WEB_VISION`: `anthropic`, `gemini` or `off`. Unset,
-    /// Anthropic's key is used where there is one, then Gemini's.
+    /// `setting` is `DANCHO_WEB_VISION`: `anthropic`, `deepseek`, `gemini` or
+    /// `off`. Unset, Anthropic's key is used where there is one, then DeepSeek's,
+    /// then Gemini's.
     pub fn choose(
         setting: Option<&str>,
         anthropic_key: Option<String>,
+        deepseek_key: Option<String>,
         gemini_key: Option<String>,
         model: Option<String>,
         limits: Limits,
@@ -82,24 +88,33 @@ impl Vision {
                 Provider::Anthropic,
                 anthropic_key.context("DANCHO_WEB_VISION=anthropic needs ANTHROPIC_API_KEY")?,
             ),
+            Some("deepseek") => (
+                Provider::DeepSeek,
+                deepseek_key.context("DANCHO_WEB_VISION=deepseek needs DEEPSEEK_API_KEY")?,
+            ),
             Some("gemini") => (
                 Provider::Gemini,
                 gemini_key.context("DANCHO_WEB_VISION=gemini needs GEMINI_API_KEY")?,
             ),
-            Some(other) => bail!("DANCHO_WEB_VISION={other} is not anthropic, gemini or off"),
-            None => match (anthropic_key, gemini_key) {
-                (Some(key), _) => (Provider::Anthropic, key),
-                (None, Some(key)) => (Provider::Gemini, key),
-                (None, None) => return Ok(None),
+            Some(other) => {
+                bail!("DANCHO_WEB_VISION={other} is not anthropic, deepseek, gemini or off")
+            }
+            None => match (anthropic_key, deepseek_key, gemini_key) {
+                (Some(key), _, _) => (Provider::Anthropic, key),
+                (None, Some(key), _) => (Provider::DeepSeek, key),
+                (None, None, Some(key)) => (Provider::Gemini, key),
+                (None, None, None) => return Ok(None),
             },
         };
         let base = match provider {
             Provider::Anthropic => ANTHROPIC_BASE,
+            Provider::DeepSeek => DEEPSEEK_BASE,
             Provider::Gemini => GEMINI_BASE,
         };
         let model = model.unwrap_or_else(|| {
             match provider {
                 Provider::Anthropic => ANTHROPIC_MODEL,
+                Provider::DeepSeek => crate::models::DEEPSEEK,
                 Provider::Gemini => GEMINI_MODEL,
             }
             .to_owned()
@@ -177,10 +192,14 @@ impl Vision {
         let media_type = crate::images::sniff(png).unwrap_or("image/png");
         let data = STANDARD.encode(png);
         let (url, body) = match self.provider {
-            Provider::Anthropic => {
+            Provider::Anthropic | Provider::DeepSeek => {
                 let mut output = json!({ "effort": "low" });
+                let mut prompt = prompt.to_owned();
                 if let Some(schema) = schema {
                     output["format"] = json!({ "type": "json_schema", "schema": schema });
+                    if self.provider == Provider::DeepSeek {
+                        prompt = with_schema(&prompt, schema);
+                    }
                 }
                 (
                     format!("{}/v1/messages", self.base),
@@ -216,7 +235,7 @@ impl Vision {
         };
         let request = self.client.post(&url).json(&body);
         let request = match self.provider {
-            Provider::Anthropic => request
+            Provider::Anthropic | Provider::DeepSeek => request
                 .header("x-api-key", &self.key)
                 .header("anthropic-version", "2023-06-01"),
             Provider::Gemini => request.header("x-goog-api-key", &self.key),
@@ -235,7 +254,7 @@ impl Vision {
             bail!("the vision model refused ({status}): {message}");
         }
         let (text, input, output) = match self.provider {
-            Provider::Anthropic => {
+            Provider::Anthropic | Provider::DeepSeek => {
                 if reply["stop_reason"] == "refusal" {
                     bail!("the vision model declined to look at the page");
                 }
@@ -284,6 +303,8 @@ pub(crate) fn price(model: &str) -> (f64, f64) {
     match model {
         "claude-haiku-5-5" => (0.10, 0.50),
         "claude-haiku-4-5" => (1.0, 5.0),
+        // Peak rate; off-peak is half.
+        "deepseek-flash" => (0.30, 1.20),
         "gemini-2.5-flash-lite" => (0.10, 0.40),
         "gemini-2.5-flash" => (0.30, 2.50),
         _ => (3.0, 15.0),
@@ -359,7 +380,15 @@ fn gemini_schema(schema: &Value) -> Value {
     }
 }
 
-fn strip_fence(reply: &str) -> &str {
+/// For a model that takes no `json_schema` output: the schema asked for in words.
+pub(crate) fn with_schema(prompt: &str, schema: &Value) -> String {
+    format!(
+        "{prompt}\n\nAnswer with only a JSON object that matches this JSON Schema, and nothing \
+         else:\n{schema}"
+    )
+}
+
+pub(crate) fn strip_fence(reply: &str) -> &str {
     let reply = reply.trim();
     reply
         .strip_prefix("```json")
@@ -457,6 +486,7 @@ mod tests {
             Vision::choose(
                 setting,
                 a.map(str::to_owned),
+                None,
                 g.map(str::to_owned),
                 None,
                 limits,
@@ -474,5 +504,10 @@ mod tests {
         assert_eq!(pick(Some("off"), Some("a"), None).unwrap(), None);
         assert!(pick(Some("gemini"), Some("a"), None).is_err());
         assert_eq!(pick(None, None, None).unwrap(), None);
+        let deepseek = Vision::choose(None, None, Some("d".into()), Some("g".into()), None, limits)
+            .unwrap()
+            .unwrap();
+        assert_eq!(deepseek.provider, Provider::DeepSeek);
+        assert_eq!(deepseek.model, crate::models::DEEPSEEK);
     }
 }

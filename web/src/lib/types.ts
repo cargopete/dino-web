@@ -256,6 +256,7 @@ export type UserUsage = { name: string; replies: number; usd: number };
 export type PlanUsage = {
   serper: { balance: number } | null;
   moonshot: { balance: number | null } | null;
+  deepseek: { balance: number | null } | null;
   models: { today: ModelUsage[]; month: ModelUsage[] };
   users: { today: UserUsage[]; month: UserUsage[] };
   // Named "Agent (owner)".

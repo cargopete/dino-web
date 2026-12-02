@@ -4086,6 +4086,7 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
             crate::models::Offer {
                 claude: true,
                 qwen: true,
+                ..Default::default()
             },
         ),
     );
@@ -4146,6 +4147,7 @@ async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_
             crate::models::Offer {
                 claude: true,
                 qwen: true,
+                ..Default::default()
             },
         ),
     );
@@ -4901,6 +4903,7 @@ fn qwen_without_its_key_is_a_configuration_error() {
         api_key: None,
         anthropic_key: Some("a".into()),
         moonshot_key: Some("m".into()),
+        deepseek_key: None,
     };
     let error = sessions
         .create(crate::models::DEFAULT, "".into(), Vec::new())
@@ -8853,7 +8856,7 @@ async fn a_call_is_answered_by_sonnet_quickly_and_in_a_spoken_register() {
     let (status, stream) = send(&app, "POST", &uri, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{stream}");
     assert!(stream.contains("слънчево"), "{stream}");
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::CALL]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::BACKUP]);
     assert_eq!(factory.for_calls.load(Ordering::SeqCst), 1);
     assert!(
         factory
@@ -11727,6 +11730,7 @@ async fn project_settings_pick_the_model_and_the_web_starts_on() {
             .with_offer(crate::models::Offer {
                 claude: true,
                 qwen: true,
+                ..Default::default()
             }),
     );
     let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
@@ -14781,6 +14785,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
             .with_offer(crate::models::Offer {
                 claude: true,
                 qwen: true,
+                ..Default::default()
             }),
     );
     let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();

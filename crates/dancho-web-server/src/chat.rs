@@ -131,8 +131,9 @@ const PROOF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 /// Measured against Opus's own ruling on 175 production replies (#356, scripts/bg-eval):
 /// 95% of its marks upheld, 3 of 80 clean replies flagged. Haiku and Sonnet did worse.
 /// Normal (Kimi and its backups) and Ultra; Light stays cheap, as Chief chose on 2026-11-23.
-const PROOFREAD: [&str; 5] = [
+const PROOFREAD: [&str; 6] = [
     crate::models::KIMI,
+    crate::models::KIMI_ULTRA,
     crate::models::KIMI_HIGHSPEED,
     crate::models::DEFAULT,
     crate::models::BACKUP,
@@ -269,7 +270,8 @@ pub struct Engine {
     pub ingest_started: Arc<AtomicBool>,
     draining: Arc<AtomicBool>,
     alerter: Option<Arc<crate::alert::Alerter>>,
-    pub moonshot: Option<Arc<crate::balance::Moonshot>>,
+    pub moonshot: Option<Arc<crate::balance::Prepaid>>,
+    pub deepseek: Option<Arc<crate::balance::Prepaid>>,
     /// The chorus service's base URL, for `/api/chorus`.
     pub chorus: Option<Arc<str>>,
     /// Embeds project passages. Absent, project search is keyword-only.
@@ -991,6 +993,7 @@ impl Engine {
             draining: Arc::default(),
             alerter: None,
             moonshot: None,
+            deepseek: None,
             chorus: None,
             embeddings: None,
             reranker: None,
@@ -1033,7 +1036,7 @@ impl Engine {
 
     /// Whether a call can be held: heard, answered by Claude, and spoken.
     pub fn can_call(&self) -> bool {
-        self.voice.is_some() && self.speaker.is_some() && self.offer.claude
+        self.voice.is_some() && self.speaker.is_some() && (self.offer.claude || self.offer.deepseek)
     }
 
     #[must_use]
@@ -1159,8 +1162,14 @@ impl Engine {
     }
 
     #[must_use]
-    pub fn with_moonshot(mut self, moonshot: Arc<crate::balance::Moonshot>) -> Self {
+    pub fn with_moonshot(mut self, moonshot: Arc<crate::balance::Prepaid>) -> Self {
         self.moonshot = Some(moonshot);
+        self
+    }
+
+    #[must_use]
+    pub fn with_deepseek(mut self, deepseek: Arc<crate::balance::Prepaid>) -> Self {
+        self.deepseek = Some(deepseek);
         self
     }
 

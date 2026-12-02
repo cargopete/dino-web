@@ -1,4 +1,4 @@
-//! Moonshot's prepaid balance, and a warning well before it runs out.
+//! Moonshot's and DeepSeek's prepaid balances, and a warning well before either runs out.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -11,26 +11,57 @@ use crate::alert::Alerter;
 const EVERY: Duration = Duration::from_hours(1);
 const REMIND: Duration = Duration::from_hours(24);
 
-pub struct Moonshot {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    Moonshot,
+    DeepSeek,
+}
+
+pub struct Prepaid {
     client: reqwest::Client,
     key: String,
     base: String,
+    provider: Provider,
 }
 
-impl Moonshot {
-    pub fn new(key: String, base: String) -> Self {
+impl Prepaid {
+    fn new(key: String, base: String, provider: Provider) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
             .expect("a client with only a timeout builds");
-        Self { client, key, base }
+        Self {
+            client,
+            key,
+            base,
+            provider,
+        }
     }
 
-    /// USD left, or why Moonshot did not say.
+    pub fn moonshot(key: String, base: String) -> Self {
+        Self::new(key, base, Provider::Moonshot)
+    }
+
+    pub fn deepseek(key: String, base: String) -> Self {
+        Self::new(key, base, Provider::DeepSeek)
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self.provider {
+            Provider::Moonshot => "Moonshot",
+            Provider::DeepSeek => "DeepSeek",
+        }
+    }
+
+    /// USD left, or why the provider did not say.
     pub async fn balance(&self) -> Result<f64, String> {
+        let path = match self.provider {
+            Provider::Moonshot => "users/me/balance",
+            Provider::DeepSeek => "user/balance",
+        };
         let response = self
             .client
-            .get(format!("{}/users/me/balance", self.base))
+            .get(format!("{}/{path}", self.base))
             .bearer_auth(&self.key)
             .send()
             .await
@@ -41,16 +72,25 @@ impl Moonshot {
             .json()
             .await
             .map_err(|e| e.to_string())?;
-        body["data"]["available_balance"]
-            .as_f64()
-            .ok_or_else(|| "no data.available_balance in the reply".into())
+        match self.provider {
+            Provider::Moonshot => body["data"]["available_balance"]
+                .as_f64()
+                .ok_or_else(|| "no data.available_balance in the reply".into()),
+            Provider::DeepSeek => body["balance_infos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|info| info["currency"] == "USD")
+                .and_then(|info| info["total_balance"].as_str()?.parse().ok())
+                .ok_or_else(|| "no USD total_balance in the reply".into()),
+        }
     }
 }
 
 /// Posts when the balance falls below `threshold`, then at most daily while it
 /// stays there. A top-up above it starts the next fall afresh.
 pub struct LowBalance {
-    moonshot: Arc<Moonshot>,
+    account: Arc<Prepaid>,
     alerter: Alerter,
     threshold: f64,
     last: Mutex<Option<Instant>>,
@@ -58,9 +98,9 @@ pub struct LowBalance {
 
 impl LowBalance {
     /// Its own alerter, so this warning never silences the outage alert.
-    pub fn new(moonshot: Arc<Moonshot>, alerter: Alerter, threshold: f64) -> Self {
+    pub fn new(account: Arc<Prepaid>, alerter: Alerter, threshold: f64) -> Self {
         Self {
-            moonshot,
+            account,
             alerter,
             threshold,
             last: Mutex::new(None),
@@ -68,7 +108,7 @@ impl LowBalance {
     }
 
     pub async fn check(&self) -> Result<f64, String> {
-        let balance = self.moonshot.balance().await?;
+        let balance = self.account.balance().await?;
         let due = {
             let mut last = self.last.lock().expect("low balance time");
             if balance >= self.threshold {
@@ -82,10 +122,11 @@ impl LowBalance {
             }
         };
         if due {
-            tracing::warn!(balance, "the Moonshot balance is low");
+            let name = self.account.name();
+            tracing::warn!(balance, "the {name} balance is low");
             self.alerter.post(&format!(
-                "Moonshot balance is {balance:.2} USD, below {:.2}. Top it up, or Normal \
-                 falls back to Qwen when it runs out.",
+                "{name} balance is {balance:.2} USD, below {:.2}. Top it up before it runs out; \
+                 its models then fail over where they can.",
                 self.threshold
             ));
         }
@@ -97,7 +138,7 @@ impl LowBalance {
         loop {
             every.tick().await;
             if let Err(error) = self.check().await {
-                tracing::warn!(%error, "could not read the Moonshot balance");
+                tracing::warn!(%error, "could not read the {} balance", self.account.name());
             }
         }
     }
@@ -147,7 +188,10 @@ mod tests {
             }),
         ))
         .await;
-        let moonshot = Arc::new(Moonshot::new("sk-test".into(), format!("{moonshot}/v1")));
+        let moonshot = Arc::new(Prepaid::moonshot(
+            "sk-test".into(),
+            format!("{moonshot}/v1"),
+        ));
         let low = LowBalance::new(moonshot, Alerter::new(format!("{webhook}/hook")), 5.0);
 
         let mut seen = Vec::new();
@@ -158,5 +202,25 @@ mod tests {
             seen.push(posts.load(Ordering::SeqCst));
         }
         assert_eq!(seen, [0, 1, 1, 1, 2]);
+    }
+
+    #[tokio::test]
+    async fn reads_deepseeks_usd_balance() {
+        let deepseek = serve(axum::Router::new().route(
+            "/user/balance",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "is_available": true,
+                    "balance_infos": [
+                        { "currency": "CNY", "total_balance": "10.00" },
+                        { "currency": "USD", "total_balance": "97.64" }
+                    ],
+                }))
+            }),
+        ))
+        .await;
+        let account = Prepaid::deepseek("sk-test".into(), deepseek);
+        assert_eq!(account.balance().await, Ok(97.64));
+        assert_eq!(account.name(), "DeepSeek");
     }
 }

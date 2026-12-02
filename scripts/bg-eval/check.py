@@ -2,6 +2,8 @@
 """Scores a proofreading model against Opus's labels (opus.json), the eval set for #356.
 
 ANTHROPIC_API_KEY=... python3 check.py claude-haiku-5-5 [limit]
+Another provider's Anthropic-format endpoint with ANTHROPIC_BASE_URL, such as
+https://api.deepseek.com/anthropic or https://api.moonshot.ai/anthropic.
 Prints precision (its marks Opus also made), recall (Opus's marks it found), how many replies
 Opus called clean that it flagged, and its cost; keeps its marks in runs/<model>.json.
 """
@@ -17,22 +19,24 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PROMPT = (HERE / "prompt.txt").read_text()
 # USD per million tokens, input and output, list prices.
-PRICES = {"claude-haiku-5-5": (1.0, 5.0), "claude-sonnet-5-5": (3.0, 15.0), "claude-opus-5-5": (5.0, 25.0)}
+PRICES = {"claude-haiku-5-5": (1.0, 5.0), "claude-sonnet-5-5": (3.0, 15.0), "claude-opus-5-5": (5.0, 25.0),
+          "deepseek-flash": (0.30, 1.20), "deepseek-v4-pro": (1.32, 3.96), "kimi-k3.1-pro": (2.0, 10.0)}
+BASE = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/")
 
 
 def ask(model, content):
     body = json.dumps({
-        "model": model, "max_tokens": 4000, "system": PROMPT,
+        "model": model, "max_tokens": 16000, "system": PROMPT,
         "messages": [{"role": "user", "content": content}],
     }).encode()
-    request = urllib.request.Request("https://api.anthropic.com/v1/messages", body, {
+    request = urllib.request.Request(f"{BASE}/v1/messages", body, {
         "x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     })
     for attempt in range(4):
         try:
             began = time.monotonic()
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with urllib.request.urlopen(request, timeout=300) as response:
                 return {**json.loads(response.read()), "secs": time.monotonic() - began}
         except Exception as error:  # A 429 or 529 is retried; the last failure is reported.
             if attempt == 3:

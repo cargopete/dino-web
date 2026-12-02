@@ -33,9 +33,11 @@ pub struct Config {
     pub anthropic_api_key: Option<String>,
     /// Absent means Normal is Qwen instead of Kimi.
     pub moonshot_api_key: Option<String>,
+    /// Light, Normal's backup and calls when there is no Anthropic key.
+    pub deepseek_api_key: Option<String>,
     /// A Discord webhook told when every model is out of allowance.
     pub alert_webhook: Option<String>,
-    /// USD below which the webhook hears that Moonshot needs topping up.
+    /// USD below which the webhook hears that Moonshot or DeepSeek needs topping up.
     pub moonshot_low_balance: f64,
     /// When the webhook hears what yesterday cost, in `report_zone`.
     pub report_at: jiff::civil::Time,
@@ -72,7 +74,7 @@ pub struct Config {
     pub transit: Option<String>,
     /// Private Google Drive files; off unless all of its settings are given.
     pub google: Option<crate::google::Google>,
-    /// `DANCHO_WEB_VISION`: `anthropic`, `gemini` or `off`.
+    /// `DANCHO_WEB_VISION`: `anthropic`, `deepseek`, `gemini` or `off`.
     pub vision: Option<String>,
     pub vision_model: Option<String>,
     pub vision_limits: crate::vision::Limits,
@@ -191,6 +193,7 @@ impl Config {
             rerank,
             anthropic_api_key,
             moonshot_api_key,
+            deepseek_api_key: non_empty("DEEPSEEK_API_KEY"),
             alert_webhook: non_empty("DANCHO_WEB_ALERT_WEBHOOK"),
             moonshot_low_balance,
             serper_api_key: non_empty("SERPER_API_KEY"),
@@ -234,6 +237,7 @@ fn rerank_from_env(
     crate::rerank::Choice::choose(
         non_empty("DANCHO_WEB_RERANK").as_deref(),
         anthropic,
+        non_empty("DEEPSEEK_API_KEY").is_some(),
         embed == Some(crate::retrieve::Backend::Qwen),
     )
 }

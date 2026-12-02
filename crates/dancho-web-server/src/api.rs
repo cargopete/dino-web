@@ -420,7 +420,7 @@ struct NewMessage {
     sensitive: bool,
     #[serde(default)]
     texts: Vec<crate::chat::TextIn>,
-    /// Spoken in a call: answered by `models::CALL`, whatever was picked.
+    /// Spoken in a call: answered by `models::call`, whatever was picked.
     #[serde(default)]
     call: bool,
     /// The Research switch, in a kept chat only.
@@ -537,7 +537,7 @@ async fn send_message(
                 "calls are not set up",
             ));
         }
-        crate::models::CALL.to_owned()
+        crate::models::call(engine.offer, &engine.default_model).to_owned()
     } else {
         body.model
             .clone()

@@ -1,6 +1,8 @@
 //! The three levels a person may pick: Light on Claude Haiku, Normal on Kimi
 //! (or the Token Plan without a Moonshot key), and Ultra on Claude Opus. The
 //! Claude ones, and Qwen's backup, need an Anthropic key; Qwen needs its own.
+//! Without an Anthropic key, Light is DeepSeek Flash and Ultra is Kimi thinking
+//! harder, and DeepSeek backs up Normal and answers calls.
 
 use dancho_protocol::ModelProfile;
 use serde::Serialize;
@@ -25,15 +27,21 @@ pub const BACKUP: &str = "claude-sonnet-5.5";
 
 const LIGHT: &str = "claude-haiku-5.5";
 
-/// Answers a call, whichever level is picked.
-pub const CALL: &str = BACKUP;
+/// Paid per token on DeepSeek's API: Light, Normal's backup and calls without Claude.
+pub const DEEPSEEK: &str = "deepseek-flash";
+pub const DEEPSEEK_API_BASE: &str = "https://api.deepseek.com/v1";
 
-const NAMES: [(&str, &str); 5] = [
+/// Ultra without Claude: Kimi at high effort, on the standard model, not highspeed.
+pub const KIMI_ULTRA: &str = "kimi-k3.1-pro-ultra";
+
+const NAMES: [(&str, &str); 7] = [
     (LIGHT, "Claude Haiku 5.5"),
     (KIMI, "Kimi K3.1 Pro"),
     (DEFAULT, "Qwen 3.7 Plus"),
     (CLAUDE, "Claude Opus 5.5"),
     (BACKUP, "Claude Sonnet 5.5"),
+    (DEEPSEEK, "DeepSeek V4.1 Flash"),
+    (KIMI_ULTRA, "Kimi K3.1 Pro, high effort"),
 ];
 
 /// Other Token Plan models Normal may run on, chosen with `DANCHO_WEB_MODEL`,
@@ -58,20 +66,35 @@ fn on_plan(key: &str) -> bool {
 }
 
 pub fn profile(key: &str) -> Option<ModelProfile> {
+    if key == KIMI_ULTRA {
+        let mut profile = dancho_model::builtin_profile(KIMI)?;
+        profile.key = KIMI_ULTRA.into();
+        profile.display_name = name(KIMI_ULTRA).into();
+        return Some(profile);
+    }
     dancho_model::builtin_profile(key)
 }
 
+fn is_kimi(key: &str) -> bool {
+    key == KIMI || key == KIMI_ULTRA
+}
+
 /// Normal is `normal`: [`KIMI`], or a Token Plan model, [`DEFAULT`] unless named.
-fn levels(normal: &str) -> [(&'static str, Level); 3] {
+fn levels(normal: &str, offer: Offer) -> [(&'static str, Level); 3] {
     let normal = [KIMI]
         .into_iter()
         .chain(PLAN.iter().map(|p| p.0))
         .find(|&key| key == normal)
         .unwrap_or(DEFAULT);
+    let (light, ultra) = if offer.claude {
+        (LIGHT, CLAUDE)
+    } else {
+        (DEEPSEEK, KIMI_ULTRA)
+    };
     [
-        (LIGHT, Level::Light),
+        (light, Level::Light),
         (normal, Level::Normal),
-        (CLAUDE, Level::Ultra),
+        (ultra, Level::Ultra),
     ]
 }
 
@@ -103,11 +126,15 @@ pub struct Backup {
 
 /// What this deployment can serve: the keys it holds.
 #[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // One for each provider's key.
 pub struct Offer {
     /// Claude may be picked; it needs its own key.
     pub claude: bool,
     /// Qwen may answer; it needs its own key.
     pub qwen: bool,
+    /// Kimi may be Ultra; Normal on Kimi is settled by the configuration.
+    pub moonshot: bool,
+    pub deepseek: bool,
 }
 
 fn is_claude(key: &str) -> bool {
@@ -115,7 +142,7 @@ fn is_claude(key: &str) -> bool {
 }
 
 pub fn offered(normal: &str, offer: Offer) -> Vec<Choice> {
-    levels(normal)
+    levels(normal, offer)
         .into_iter()
         .filter(|&(key, _)| available(key, offer))
         .map(|(key, level)| Choice {
@@ -133,17 +160,40 @@ pub fn offered(normal: &str, offer: Offer) -> Vec<Choice> {
 }
 
 fn available(key: &str, offer: Offer) -> bool {
-    (offer.claude || !is_claude(key)) && (offer.qwen || !on_plan(key))
+    (offer.claude || !is_claude(key))
+        && (offer.qwen || !on_plan(key))
+        && (offer.deepseek || key != DEEPSEEK)
+        && (offer.moonshot || key != KIMI_ULTRA)
 }
 
 pub fn is_offered(key: &str, normal: &str, offer: Offer) -> bool {
-    available(key, offer) && levels(normal).iter().any(|&(offered, _)| offered == key)
+    available(key, offer)
+        && levels(normal, offer)
+            .iter()
+            .any(|&(offered, _)| offered == key)
 }
 
-/// A small model for reading sections of a long file. Haiku when Claude is
-/// offered, otherwise the flat-rate default.
+/// A small model for reading sections of a long file: Light, or failing that
+/// the flat-rate default.
 pub fn cheap(offer: Offer) -> &'static str {
-    if offer.claude { LIGHT } else { DEFAULT }
+    if offer.claude {
+        LIGHT
+    } else if offer.deepseek {
+        DEEPSEEK
+    } else {
+        DEFAULT
+    }
+}
+
+/// Answers a call, whichever level is picked: quick, and able to use tools.
+pub fn call(offer: Offer, normal: &str) -> &str {
+    if offer.claude {
+        BACKUP
+    } else if offer.deepseek {
+        DEEPSEEK
+    } else {
+        normal
+    }
 }
 
 /// Output tokens to request for a project chat, where a report can run long.
@@ -159,10 +209,13 @@ pub fn long_output_tokens(key: &str) -> Option<u32> {
 }
 
 /// The model that takes over when `key` fails, if any. Sonnet backs up
-/// Normal; Qwen only when there is no Anthropic key.
+/// Normal, else DeepSeek, which Kimi backs up in turn; Qwen only when there
+/// is neither.
 pub fn backup(key: &str, offer: Offer) -> Option<&'static str> {
     match key {
         _ if offer.claude && (key == KIMI || on_plan(key)) => Some(BACKUP),
+        _ if offer.deepseek && (is_kimi(key) || on_plan(key)) => Some(DEEPSEEK),
+        DEEPSEEK if offer.moonshot => Some(KIMI),
         KIMI if offer.qwen => Some(DEFAULT),
         _ => None,
     }
@@ -173,8 +226,20 @@ mod tests {
     use super::*;
 
     fn offer(claude: bool, qwen: bool) -> Offer {
-        Offer { claude, qwen }
+        Offer {
+            claude,
+            qwen,
+            ..Offer::default()
+        }
     }
+
+    /// Production since Claude was dropped on 2026-12-02.
+    const KIMI_AND_DEEPSEEK: Offer = Offer {
+        claude: false,
+        qwen: false,
+        moonshot: true,
+        deepseek: true,
+    };
 
     #[test]
     fn every_model_is_in_the_catalogue_and_can_read_photos() {
@@ -244,6 +309,47 @@ mod tests {
                 .iter()
                 .all(|c| c.key != DEFAULT)
         );
+    }
+
+    #[test]
+    fn without_claude_deepseek_is_light_and_kimi_thinks_harder_for_ultra() {
+        let list = offered(KIMI, KIMI_AND_DEEPSEEK);
+        let keys: Vec<_> = list.iter().map(|c| (c.key, c.level)).collect();
+        assert_eq!(
+            keys,
+            [
+                (DEEPSEEK, Level::Light),
+                (KIMI, Level::Normal),
+                (KIMI_ULTRA, Level::Ultra)
+            ]
+        );
+        assert_eq!(list[0].backup.as_ref().unwrap().key, KIMI);
+        assert_eq!(list[1].backup.as_ref().unwrap().key, DEEPSEEK);
+        assert_eq!(list[2].backup.as_ref().unwrap().key, DEEPSEEK);
+        assert!(list.iter().all(|c| !c.expensive));
+        assert_eq!(cheap(KIMI_AND_DEEPSEEK), DEEPSEEK);
+        assert_eq!(call(KIMI_AND_DEEPSEEK, KIMI), DEEPSEEK);
+        assert!(!is_offered(CLAUDE, KIMI, KIMI_AND_DEEPSEEK));
+        assert!(!is_offered(LIGHT, KIMI, KIMI_AND_DEEPSEEK));
+
+        let ultra = profile(KIMI_ULTRA).unwrap();
+        assert_eq!(
+            (ultra.key.as_str(), ultra.provider_model.as_str()),
+            (KIMI_ULTRA, KIMI)
+        );
+        assert!(profile(DEEPSEEK).unwrap().image_input);
+
+        let claude = Offer {
+            claude: true,
+            ..KIMI_AND_DEEPSEEK
+        };
+        let keys: Vec<_> = offered(KIMI, claude).iter().map(|c| c.key).collect();
+        assert_eq!(
+            keys,
+            [LIGHT, KIMI, CLAUDE],
+            "Claude comes back with its key"
+        );
+        assert_eq!(call(claude, KIMI), BACKUP);
     }
 
     #[test]

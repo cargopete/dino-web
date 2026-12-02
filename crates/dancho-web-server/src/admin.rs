@@ -552,10 +552,14 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
         Some(balance) => json!({ "balance": balance }),
         None => Value::Null,
     };
-    let moonshot = match &engine.moonshot {
-        Some(moonshot) => json!({ "balance": moonshot.balance().await.ok() }),
-        None => Value::Null,
+    let read = |account: Option<std::sync::Arc<crate::balance::Prepaid>>| async move {
+        match account {
+            Some(account) => json!({ "balance": account.balance().await.ok() }),
+            None => Value::Null,
+        }
     };
+    let (moonshot, deepseek) =
+        tokio::join!(read(engine.moonshot.clone()), read(engine.deepseek.clone()));
     let users = |spend: Vec<crate::report::Spend>| crate::report::totals(&spend, |s| &s.user);
     let agents = |spend: Vec<crate::report::Spend>| {
         let spend: Vec<_> = spend.into_iter().filter(|s| s.agent.is_some()).collect();
@@ -564,6 +568,7 @@ async fn usage(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>, Ap
     Ok(Json(json!({
         "serper": serper,
         "moonshot": moonshot,
+        "deepseek": deepseek,
         "models": {
             "today": model_usage(&engine, &today).await?,
             "month": model_usage(&engine, &month).await?,
