@@ -3,7 +3,7 @@
 
 ANTHROPIC_API_KEY=... python3 check.py claude-haiku-5-5 [limit]
 Another provider's Anthropic-format endpoint with ANTHROPIC_BASE_URL, such as
-https://api.deepseek.com/anthropic or https://api.moonshot.ai/anthropic.
+https://api.deepseek.com/anthropic or https://api.moonshot.ai/anthropic; NO_THINKING=1 turns thinking off.
 Prints precision (its marks Opus also made), recall (Opus's marks it found), how many replies
 Opus called clean that it flagged, and its cost; keeps its marks in runs/<model>.json.
 """
@@ -28,6 +28,7 @@ def ask(model, content):
     body = json.dumps({
         "model": model, "max_tokens": 16000, "system": PROMPT,
         "messages": [{"role": "user", "content": content}],
+        **({"thinking": {"type": "disabled"}} if os.environ.get("NO_THINKING") else {}),
     }).encode()
     request = urllib.request.Request(f"{BASE}/v1/messages", body, {
         "x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01",
