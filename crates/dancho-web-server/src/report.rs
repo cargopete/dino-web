@@ -13,7 +13,7 @@ use sqlx::FromRow;
 use sqlx::SqlitePool;
 
 use crate::alert::Alerter;
-use crate::balance::Moonshot;
+use crate::balance::Prepaid;
 use crate::prices::Cost;
 
 /// Late by at most this much after the hour set.
@@ -341,7 +341,7 @@ pub fn compose(
 
 pub struct DailyReport {
     pool: SqlitePool,
-    moonshot: Option<Arc<Moonshot>>,
+    moonshot: Option<Arc<Prepaid>>,
     alerter: Alerter,
     at: Time,
     zone: TimeZone,
@@ -350,7 +350,7 @@ pub struct DailyReport {
 impl DailyReport {
     pub fn new(
         pool: SqlitePool,
-        moonshot: Option<Arc<Moonshot>>,
+        moonshot: Option<Arc<Prepaid>>,
         alerter: Alerter,
         at: Time,
         zone: TimeZone,

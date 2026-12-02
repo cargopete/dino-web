@@ -29,9 +29,12 @@ const fn billed(input: f64, cached_input: f64, output: f64) -> Price {
     }
 }
 
-const PRICES: [(&str, Price); 5] = [
+const PRICES: [(&str, Price); 7] = [
     // Normal runs the highspeed variant, at twice the standard rates.
     ("kimi-k3.1-pro", billed(4.00, 0.20, 20.00)),
+    ("kimi-k3.1-pro-ultra", billed(2.00, 0.20, 10.00)),
+    // api-docs.deepseek.com/quick_start/pricing, 2026-12-02: the peak rate; off-peak is half.
+    ("deepseek-flash", billed(0.30, 0.006, 1.20)),
     ("claude-haiku-5.5", billed(0.10, 0.01, 0.50)),
     ("claude-sonnet-5.5", billed(2.00, 0.20, 10.00)),
     ("claude-opus-5.5", billed(4.00, 0.20, 20.00)),
@@ -98,6 +101,8 @@ mod tests {
             crate::models::CLAUDE,
             crate::models::BACKUP,
             "claude-haiku-5.5",
+            crate::models::DEEPSEEK,
+            crate::models::KIMI_ULTRA,
         ] {
             assert!(cost(model, &Usage::default()).is_some(), "{model}");
         }

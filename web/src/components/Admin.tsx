@@ -342,9 +342,12 @@ function Usage({ usage }: { usage: PlanUsage | string | null }) {
           </p>
         </div>
       )}
-      <div className="grid gap-4 sm:grid-cols-[auto_auto_1fr]">
+      <div className="grid gap-4 sm:grid-cols-[auto_auto_auto_1fr]">
         {usage.moonshot && (
           <Stat label="Moonshot balance" value={usage.moonshot.balance === null ? "unknown" : `$${usage.moonshot.balance.toFixed(2)}`} />
+        )}
+        {usage.deepseek && (
+          <Stat label="DeepSeek balance" value={usage.deepseek.balance === null ? "unknown" : `$${usage.deepseek.balance.toFixed(2)}`} />
         )}
         <Stat label="Serper balance" value={usage.serper ? num(usage.serper.balance) : "unknown"} />
         <div className="flex flex-col justify-end sm:items-end">

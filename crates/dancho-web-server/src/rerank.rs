@@ -1,4 +1,4 @@
-//! Reranks a project search's shortlist with a small Claude model, which reads
+//! Reranks a project search's shortlist with a small model, Claude's or DeepSeek's, which reads
 //! the search and each passage with its file and section and grades the ones
 //! that answer it. Fused order stands when it is slow, fails or answers oddly.
 
@@ -29,16 +29,18 @@ const TOP_GRADE: u64 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Anthropic,
+    DeepSeek,
     Qwen,
 }
 
 impl Choice {
-    /// `setting` is `DANCHO_WEB_RERANK`: `anthropic`, `qwen` or `off`. Unset,
-    /// Qwen's reranker is kept where Qwen embeds, else Claude's where there is
-    /// an Anthropic key.
+    /// `setting` is `DANCHO_WEB_RERANK`: `anthropic`, `deepseek`, `qwen` or `off`.
+    /// Unset, Qwen's reranker is kept where Qwen embeds, else Claude's where
+    /// there is an Anthropic key, else DeepSeek's.
     pub fn choose(
         setting: Option<&str>,
         anthropic: bool,
+        deepseek: bool,
         qwen: bool,
     ) -> anyhow::Result<Option<Self>> {
         match setting.map(|s| s.trim().to_lowercase()).as_deref() {
@@ -46,15 +48,21 @@ impl Choice {
                 Some(Self::Qwen)
             } else if anthropic {
                 Some(Self::Anthropic)
+            } else if deepseek {
+                Some(Self::DeepSeek)
             } else {
                 None
             }),
             Some("off") => Ok(None),
             Some("anthropic") if anthropic => Ok(Some(Self::Anthropic)),
             Some("anthropic") => bail!("DANCHO_WEB_RERANK=anthropic needs ANTHROPIC_API_KEY"),
+            Some("deepseek") if deepseek => Ok(Some(Self::DeepSeek)),
+            Some("deepseek") => bail!("DANCHO_WEB_RERANK=deepseek needs DEEPSEEK_API_KEY"),
             Some("qwen") if qwen => Ok(Some(Self::Qwen)),
             Some("qwen") => bail!("DANCHO_WEB_RERANK=qwen needs Qwen embeddings (QWEN_API_KEY)"),
-            Some(other) => bail!("DANCHO_WEB_RERANK={other} is not anthropic, qwen or off"),
+            Some(other) => {
+                bail!("DANCHO_WEB_RERANK={other} is not anthropic, deepseek, qwen or off")
+            }
         }
     }
 }
@@ -86,6 +94,8 @@ enum Transport {
 
 pub struct Reranker {
     model: String,
+    /// DeepSeek takes Anthropic's format but not its `json_schema` output.
+    schema_in_prompt: bool,
     timeout: Duration,
     transport: Transport,
 }
@@ -133,6 +143,14 @@ impl Reranker {
         Self::http(BASE, key)
     }
 
+    pub fn deepseek(key: String) -> Self {
+        Self {
+            model: crate::models::DEEPSEEK.to_owned(),
+            schema_in_prompt: true,
+            ..Self::http(crate::vision::DEEPSEEK_BASE, key)
+        }
+    }
+
     pub(crate) fn http(base: &str, key: String) -> Self {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT * 3)
@@ -141,6 +159,7 @@ impl Reranker {
             .expect("a client with a timeout and an agent builds");
         Self {
             model: MODEL.to_owned(),
+            schema_in_prompt: false,
             timeout: TIMEOUT,
             transport: Transport::Http {
                 client,
@@ -158,6 +177,7 @@ impl Reranker {
     ) -> Self {
         Self {
             model: "script".into(),
+            schema_in_prompt: false,
             timeout: TIMEOUT,
             transport: Transport::Script {
                 delay,
@@ -246,6 +266,11 @@ impl Reranker {
                 tokio::time::sleep(*delay).await;
                 return reply(prompt).map(|text| (text, 0.0));
             }
+        };
+        let prompt = if self.schema_in_prompt {
+            crate::vision::with_schema(prompt, &schema())
+        } else {
+            prompt.to_owned()
         };
         let body = json!({
             "model": self.model,
@@ -379,8 +404,8 @@ fn compact(text: &str) -> String {
 /// Grades by passage: the grade over the top grade, less a little for each
 /// place down the model's list, so its order breaks ties within a grade.
 fn parse(text: &str, candidates: &[Candidate<'_>]) -> anyhow::Result<Grades> {
-    let found: Value =
-        serde_json::from_str(text.trim()).context("the reranker did not answer in JSON")?;
+    let found: Value = serde_json::from_str(crate::vision::strip_fence(text))
+        .context("the reranker did not answer in JSON")?;
     let ranking = found["ranking"]
         .as_array()
         .context("the reranker gave no ranking")?;
@@ -394,6 +419,7 @@ fn parse(text: &str, candidates: &[Candidate<'_>]) -> anyhow::Result<Grades> {
         // An id it made up costs that row, not the ranking.
         let Some(candidate) = id
             .trim()
+            .trim_matches(['[', ']'])
             .trim_start_matches(['P', 'p'])
             .parse::<usize>()
             .ok()
@@ -446,22 +472,27 @@ mod tests {
     #[test]
     fn the_key_on_hand_picks_the_reranker() {
         assert_eq!(
-            Choice::choose(None, true, false).unwrap(),
+            Choice::choose(None, true, true, false).unwrap(),
             Some(Choice::Anthropic)
         );
         assert_eq!(
-            Choice::choose(None, true, true).unwrap(),
+            Choice::choose(None, true, true, true).unwrap(),
             Some(Choice::Qwen)
         );
-        assert_eq!(Choice::choose(None, false, false).unwrap(), None);
-        assert_eq!(Choice::choose(Some("off"), true, true).unwrap(), None);
         assert_eq!(
-            Choice::choose(Some("anthropic"), true, true).unwrap(),
+            Choice::choose(None, false, true, false).unwrap(),
+            Some(Choice::DeepSeek)
+        );
+        assert_eq!(Choice::choose(None, false, false, false).unwrap(), None);
+        assert_eq!(Choice::choose(Some("off"), true, true, true).unwrap(), None);
+        assert_eq!(
+            Choice::choose(Some("anthropic"), true, false, true).unwrap(),
             Some(Choice::Anthropic)
         );
-        assert!(Choice::choose(Some("anthropic"), false, true).is_err());
-        assert!(Choice::choose(Some("qwen"), true, false).is_err());
-        assert!(Choice::choose(Some("cohere"), true, true).is_err());
+        assert!(Choice::choose(Some("anthropic"), false, true, true).is_err());
+        assert!(Choice::choose(Some("deepseek"), true, false, true).is_err());
+        assert!(Choice::choose(Some("qwen"), true, true, false).is_err());
+        assert!(Choice::choose(Some("cohere"), true, true, true).is_err());
     }
 
     #[test]
@@ -497,6 +528,14 @@ mod tests {
         assert_eq!(grades.keys().collect::<Vec<_>>(), [&10]);
         assert!(parse(r#"{"ranking":[{"id":3,"grade":2}]}"#, &candidates()).is_err());
         assert!(parse("the first one", &candidates()).is_err());
+        let fenced = "```json\n{\"ranking\":[{\"id\":\"[1]\",\"grade\":3}]}\n```";
+        assert_eq!(
+            parse(fenced, &candidates())
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            [&10]
+        );
     }
 
     #[test]

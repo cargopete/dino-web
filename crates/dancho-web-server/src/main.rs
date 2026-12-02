@@ -81,6 +81,7 @@ struct Sessions {
     api_key: Option<String>,
     anthropic_key: Option<String>,
     moonshot_key: Option<String>,
+    deepseek_key: Option<String>,
 }
 
 impl Sessions {
@@ -90,6 +91,7 @@ impl Sessions {
             api_key: config.qwen_api_key.clone(),
             anthropic_key: config.anthropic_api_key.clone(),
             moonshot_key: config.moonshot_api_key.clone(),
+            deepseek_key: config.deepseek_api_key.clone(),
         }
     }
 }
@@ -155,27 +157,42 @@ impl Sessions {
             };
             return Ok(Box::new(AnthropicSession::new(config)?));
         }
-        let mut config = if model == models::KIMI {
-            let key = self
-                .moonshot_key
-                .clone()
-                .ok_or_else(|| ModelError::Configuration("MOONSHOT_API_KEY is not set".into()))?;
-            let mut profile = profile;
-            profile.provider_model = models::KIMI_HIGHSPEED.into();
-            let mut config = QwenConfig::new(models::MOONSHOT_API_BASE, profile);
-            config.api_key = Some(key);
-            // Halves a reply (15 s against 28-34 s measured); chat rarely needs more.
-            config.reasoning_effort = Some(ReasoningEffort::Low);
-            config
-        } else {
-            let key = self
-                .api_key
-                .clone()
-                .ok_or_else(|| ModelError::Configuration("QWEN_API_KEY is not set".into()))?;
-            let mut config = QwenConfig::new(&self.api_base, profile);
-            config.api_key = Some(key);
-            config
-        };
+        let mut config =
+            if model == models::KIMI || model == models::KIMI_ULTRA {
+                let key = self.moonshot_key.clone().ok_or_else(|| {
+                    ModelError::Configuration("MOONSHOT_API_KEY is not set".into())
+                })?;
+                let ultra = model == models::KIMI_ULTRA;
+                let mut profile = profile;
+                if !ultra {
+                    profile.provider_model = models::KIMI_HIGHSPEED.into();
+                }
+                let mut config = QwenConfig::new(models::MOONSHOT_API_BASE, profile);
+                config.api_key = Some(key);
+                // Low halves a reply (15 s against 28-34 s measured); chat rarely needs more.
+                config.reasoning_effort = Some(if ultra && !quick {
+                    ReasoningEffort::High
+                } else {
+                    ReasoningEffort::Low
+                });
+                config
+            } else if model == models::DEEPSEEK {
+                let key = self.deepseek_key.clone().ok_or_else(|| {
+                    ModelError::Configuration("DEEPSEEK_API_KEY is not set".into())
+                })?;
+                let mut config = QwenConfig::new(models::DEEPSEEK_API_BASE, profile);
+                config.api_key = Some(key);
+                config.reasoning_effort = Some(ReasoningEffort::Low);
+                config
+            } else {
+                let key = self
+                    .api_key
+                    .clone()
+                    .ok_or_else(|| ModelError::Configuration("QWEN_API_KEY is not set".into()))?;
+                let mut config = QwenConfig::new(&self.api_base, profile);
+                config.api_key = Some(key);
+                config
+            };
         config.system_prompt = system_prompt.text;
         config.tools = tools;
         Ok(Box::new(QwenSession::new(config)?))
@@ -202,6 +219,8 @@ async fn main() -> anyhow::Result<()> {
     let offer = models::Offer {
         claude: config.anthropic_api_key.is_some(),
         qwen: config.qwen_api_key.is_some(),
+        moonshot: config.moonshot_api_key.is_some(),
+        deepseek: config.deepseek_api_key.is_some(),
     };
     if !models::is_offered(&config.model, &config.model, offer) {
         anyhow::bail!(
@@ -320,6 +339,10 @@ fn assemble(
                 .anthropic_api_key
                 .clone()
                 .map(rerank::Reranker::anthropic),
+            Some(rerank::Choice::DeepSeek) => config
+                .deepseek_api_key
+                .clone()
+                .map(rerank::Reranker::deepseek),
             _ => None,
         });
     let engine = with_alerts(engine, config);
@@ -327,6 +350,7 @@ fn assemble(
     let engine = match vision::Vision::choose(
         config.vision.as_deref(),
         config.anthropic_api_key.clone(),
+        config.deepseek_api_key.clone(),
         config.gemini_api_key.clone(),
         config.vision_model.clone(),
         config.vision_limits,
@@ -407,28 +431,42 @@ fn embed_pending(engine: &Engine) {
     });
 }
 
-/// The outage alert, the Moonshot balance with its low-balance warning, and
-/// the daily cost report.
+/// The outage alert, the Moonshot and DeepSeek balances with their low-balance
+/// warnings, and the daily cost report.
 fn with_alerts(engine: Engine, config: &Config) -> Engine {
     let engine = match config.alert_webhook.clone() {
         Some(webhook) => engine.with_alerter(alert::Alerter::new(webhook)),
         None => engine,
     };
+    let watch = |account: &Arc<balance::Prepaid>| {
+        if let Some(webhook) = config.alert_webhook.clone() {
+            let low = balance::LowBalance::new(
+                account.clone(),
+                alert::Alerter::new(webhook),
+                config.moonshot_low_balance,
+            );
+            tokio::spawn(low.watch());
+        }
+    };
     let engine = match config.moonshot_api_key.clone() {
         Some(key) => {
-            let moonshot = Arc::new(balance::Moonshot::new(
+            let moonshot = Arc::new(balance::Prepaid::moonshot(
                 key,
                 models::MOONSHOT_API_BASE.into(),
             ));
-            if let Some(webhook) = config.alert_webhook.clone() {
-                let low = balance::LowBalance::new(
-                    moonshot.clone(),
-                    alert::Alerter::new(webhook),
-                    config.moonshot_low_balance,
-                );
-                tokio::spawn(low.watch());
-            }
+            watch(&moonshot);
             engine.with_moonshot(moonshot)
+        }
+        None => engine,
+    };
+    let engine = match config.deepseek_api_key.clone() {
+        Some(key) => {
+            let deepseek = Arc::new(balance::Prepaid::deepseek(
+                key,
+                "https://api.deepseek.com".into(),
+            ));
+            watch(&deepseek);
+            engine.with_deepseek(deepseek)
         }
         None => engine,
     };
