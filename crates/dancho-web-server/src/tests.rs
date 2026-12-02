@@ -4133,6 +4133,50 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
 }
 
 #[tokio::test]
+async fn a_key_kept_only_for_proofreading_proofreads_on_the_model_named() {
+    let reply = "Изварата е най-близко по вкус до рикотата и става за пълнеж в баницата, а също и в сладки палачинки.";
+    let factory = scripted(vec![
+        vec![saying(reply)],
+        vec![saying(
+            "[{\"text\": \"най-близко\", \"context\": \"Изварата е най-близко по вкус\", \"fix\": \"най-близка\"}]",
+        )],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_offer(crate::models::Offer {
+                qwen: true,
+                ..Default::default()
+            })
+            .with_proofreader(crate::models::BACKUP),
+    );
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "С какво да заменя рикотата?", "lang": "bg" })),
+    )
+    .await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    assert!(
+        done["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Изварата е най-близка"),
+        "{done}"
+    );
+    assert_eq!(
+        *factory.models.lock().unwrap(),
+        [crate::models::DEFAULT, crate::models::BACKUP]
+    );
+}
+
+#[tokio::test]
 async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_interface() {
     let factory = scripted(vec![
         vec![saying("Грешката е малка, то есть около 1,6%.")],

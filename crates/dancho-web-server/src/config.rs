@@ -79,6 +79,7 @@ pub struct Config {
     pub vision_model: Option<String>,
     pub vision_limits: crate::vision::Limits,
     pub research_cap: f64,
+    pub proofread: Proofread,
 }
 
 impl Config {
@@ -200,14 +201,7 @@ impl Config {
             serpapi_api_key: non_empty("SERPAPI_API_KEY"),
             auth,
             daily_limit,
-            admins: non_empty("DANCHO_WEB_ADMINS")
-                .map(|raw| {
-                    raw.split(',')
-                        .map(|name| name.trim().to_lowercase())
-                        .filter(|name| !name.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            admins: admins_from_env(),
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
             extract: non_empty("DANCHO_WEB_EXTRACT"),
             youtube: non_empty("DANCHO_WEB_YOUTUBE"),
@@ -226,6 +220,7 @@ impl Config {
             vision_model: non_empty("DANCHO_WEB_VISION_MODEL"),
             vision_limits: vision_limits()?,
             research_cap: research_cap()?,
+            proofread: proofread_from_env()?,
         })
     }
 }
@@ -236,7 +231,7 @@ fn rerank_from_env(
 ) -> Result<Option<crate::rerank::Choice>> {
     crate::rerank::Choice::choose(
         non_empty("DANCHO_WEB_RERANK").as_deref(),
-        anthropic,
+        anthropic && !claude_only_proofreads(),
         non_empty("DEEPSEEK_API_KEY").is_some(),
         embed == Some(crate::retrieve::Backend::Qwen),
     )
@@ -271,6 +266,48 @@ fn research_cap() -> Result<f64> {
         .ok()
         .filter(|usd: &f64| usd.is_finite() && *usd > 0.0)
         .with_context(|| format!("DANCHO_WEB_RESEARCH_USD={raw} is not USD"))
+}
+
+/// Which Claude model proofreads Bulgarian replies, and whether that is all
+/// the Anthropic key is used for.
+#[derive(Debug, Clone)]
+pub struct Proofread {
+    /// `DANCHO_WEB_CLAUDE=proofread`: no Claude level, backup, call, vision or rerank.
+    pub only: bool,
+    /// `DANCHO_WEB_PROOFREAD_MODEL`, Opus unless set.
+    pub model: String,
+}
+
+fn admins_from_env() -> Vec<String> {
+    non_empty("DANCHO_WEB_ADMINS")
+        .map(|raw| {
+            raw.split(',')
+                .map(|name| name.trim().to_lowercase())
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn claude_only_proofreads() -> bool {
+    non_empty("DANCHO_WEB_CLAUDE").as_deref() == Some("proofread")
+}
+
+fn proofread_from_env() -> Result<Proofread> {
+    if let Some(other) = non_empty("DANCHO_WEB_CLAUDE").filter(|v| v != "proofread") {
+        bail!("DANCHO_WEB_CLAUDE={other} is not proofread");
+    }
+    let model =
+        non_empty("DANCHO_WEB_PROOFREAD_MODEL").unwrap_or_else(|| crate::models::CLAUDE.into());
+    if !crate::models::profile(&model)
+        .is_some_and(|p| p.provider == dancho_protocol::ProviderKind::Anthropic)
+    {
+        bail!("DANCHO_WEB_PROOFREAD_MODEL={model} is not a Claude model");
+    }
+    Ok(Proofread {
+        only: claude_only_proofreads(),
+        model,
+    })
 }
 
 fn vision_limits() -> Result<crate::vision::Limits> {

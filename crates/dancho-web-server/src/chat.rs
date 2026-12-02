@@ -280,6 +280,8 @@ pub struct Engine {
     pub reranker: Option<Arc<crate::rerank::Reranker>>,
     /// Describes figures and reads drawn maths in project files.
     pub vision: Option<Arc<crate::vision::Vision>>,
+    /// The Claude model that proofreads Bulgarian replies; unset, Opus where Claude is offered.
+    proofreader: Option<Arc<str>>,
     /// Fetches a link added as a project source.
     pub source_fetch: crate::sources::Fetch,
     pub transcripts: Option<Arc<crate::sources::Transcripts>>,
@@ -1014,6 +1016,7 @@ impl Engine {
             embeddings: None,
             reranker: None,
             vision: None,
+            proofreader: None,
             source_fetch: crate::sources::web(),
             transcripts: None,
             splitter: Arc::new(crate::recording::Splitter::system()),
@@ -1208,6 +1211,12 @@ impl Engine {
             reranker: self.reranker.as_deref(),
             reply: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_proofreader(mut self, model: &str) -> Self {
+        self.proofreader = Some(model.into());
+        self
     }
 
     #[must_use]
@@ -2604,14 +2613,23 @@ impl Engine {
         repaired
     }
 
-    /// Opus marks the language errors in a finished Bulgarian reply and only
+    /// Claude marks the language errors in a finished Bulgarian reply and only
     /// those words are replaced; anything it cannot place safely stays as written.
     /// A `flagged` reply still holds a word in another script, so is read however short.
     async fn proofread(&self, text: String, flagged: bool, recorder: &mut Recorder) -> String {
-        let opus = crate::models::CLAUDE;
-        if (!flagged && text.split_whitespace().count() < 15)
-            || !crate::models::is_offered(opus, &self.default_model, self.offer)
-        {
+        let opus = match &self.proofreader {
+            Some(model) => model.as_ref(),
+            None if crate::models::is_offered(
+                crate::models::CLAUDE,
+                &self.default_model,
+                self.offer,
+            ) =>
+            {
+                crate::models::CLAUDE
+            }
+            None => return text,
+        };
+        if !flagged && text.split_whitespace().count() < 15 {
             return text;
         }
         let read = async {
