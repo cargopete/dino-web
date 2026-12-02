@@ -130,15 +130,6 @@ const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const PROOF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 /// Measured against Opus's own ruling on 175 production replies (#356, scripts/bg-eval):
 /// 95% of its marks upheld, 3 of 80 clean replies flagged. Haiku and Sonnet did worse.
-/// Normal (Kimi and its backups) and Ultra; Light stays cheap, as Chief chose on 2026-11-23.
-const PROOFREAD: [&str; 6] = [
-    crate::models::KIMI,
-    crate::models::KIMI_ULTRA,
-    crate::models::KIMI_HIGHSPEED,
-    crate::models::DEFAULT,
-    crate::models::BACKUP,
-    crate::models::CLAUDE,
-];
 const PROOF_PROMPT: &str = include_str!("../../../scripts/bg-eval/prompt.txt");
 /// A table that says its prices include VAT gets a line on any that plainly do not.
 fn vat_line(text: String, lang: Lang, recorder: &mut Recorder) -> String {
@@ -1653,7 +1644,7 @@ impl Engine {
                 &text,
                 &sources,
                 lang,
-                model,
+                (model, &ask.model),
                 (finished, ask.call),
                 &mut recorder,
             )
@@ -1860,7 +1851,10 @@ impl Engine {
                 &added,
                 &draft.sources,
                 job.lang,
-                &job.model,
+                (
+                    &job.model,
+                    job.message.instead_of.as_ref().unwrap_or(&job.model),
+                ),
                 (finished, false),
                 &mut draft.recorder,
             )
@@ -2498,7 +2492,7 @@ impl Engine {
         text: &str,
         sources: &[Source],
         lang: Lang,
-        model: &str,
+        (model, asked): (&str, &str),
         (finished, call): (bool, bool),
         recorder: &mut Recorder,
     ) -> (String, Vec<String>, Option<String>) {
@@ -2509,7 +2503,8 @@ impl Engine {
             let text = self.repair_script(model, text, lang, recorder).await;
             if lang == Lang::Bg {
                 let flagged = !reply_text::foreign_words(&text, lang).is_empty();
-                let text = if call || !(flagged || PROOFREAD.contains(&model)) {
+                // By the level asked for, not the writer; Light stays cheap, as Chief chose on 2026-11-23.
+                let text = if call || (!flagged && crate::models::is_light(asked)) {
                     text
                 } else {
                     self.proofread(text, flagged, recorder).await

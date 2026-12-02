@@ -4226,6 +4226,134 @@ async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_
     assert!(!trace.contains("still in another script"), "{trace}");
 }
 
+/// Production's keys since 1.0.57: Kimi and `DeepSeek`, Claude only proofreading.
+/// Asks `model` a question, with a photo or not, `model` silent when `silent`.
+/// Gives the sessions made, in order, and the reply's trace.
+async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, String) {
+    let reply = "На снимката се виждат две чаши с чай, поставени една до друга върху дървена маса, а зад тях има саксия с босилек и една стара синя кана.";
+    let lineup = Arc::new(Lineup {
+        scripted: scripted(vec![vec![saying(reply)], vec![saying("[]")]]),
+        late: Mutex::new(silent.then_some(None).into_iter().collect()),
+        dropped: Arc::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), lineup.clone())
+            .with_model(crate::models::KIMI.into())
+            .with_offer(crate::models::Offer {
+                moonshot: true,
+                deepseek: true,
+                ..Default::default()
+            })
+            .with_proofreader(crate::models::BACKUP)
+            .with_hedge_after(std::time::Duration::from_millis(30))
+            .with_files(store),
+    );
+    let images = if photo {
+        let (_, uploaded) = upload_bytes(&app, None, b"\x89PNG\r\n\x1a\nphoto-bytes").await;
+        vec![uploaded["id"].clone()]
+    } else {
+        Vec::new()
+    };
+    let id = new_chat(&app).await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(
+            json!({ "content": "Какво има тук?", "lang": "bg", "model": model, "images": images }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let models = lineup.scripted.models.lock().unwrap().clone();
+    (models, trace)
+}
+
+#[tokio::test]
+async fn a_normal_reply_is_proofread_whichever_model_won_the_race() {
+    use crate::models::{BACKUP, DEEPSEEK, KIMI};
+    let mut got = Vec::new();
+    for (photo, silent_kimi) in [(false, true), (true, true), (false, false)] {
+        let (models, trace) = proofread_run(KIMI, photo, silent_kimi).await;
+        got.push((models, trace.contains("proofread by claude-sonnet-5.5")));
+    }
+    let want =
+        [DEEPSEEK, DEEPSEEK, KIMI].map(|writer| (vec![writer.to_owned(), BACKUP.to_owned()], true));
+    assert_eq!(got, want, "text and photo won by DeepSeek, then Kimi");
+}
+
+#[tokio::test]
+async fn a_continued_reply_is_proofread_by_the_level_that_was_asked() {
+    use crate::models::{BACKUP, DEEPSEEK, KIMI};
+    let rest = "После наляха чай от мащерка в двете сини чаши, сложиха малка купичка мед на масата и отвориха широко прозореца към двора.";
+    let lineup = Arc::new(Lineup {
+        scripted: scripted(vec![
+            vec![
+                cut_off("Първо. "),
+                cut_off("Второ. "),
+                cut_off("Трето. "),
+                cut_off("Четвърто. "),
+            ],
+            vec![saying(rest)],
+            vec![saying("[]")],
+        ]),
+        late: Mutex::new(VecDeque::from([None])),
+        dropped: Arc::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), lineup.clone())
+            .with_model(KIMI.into())
+            .with_offer(crate::models::Offer {
+                moonshot: true,
+                deepseek: true,
+                ..Default::default()
+            })
+            .with_proofreader(BACKUP)
+            .with_hedge_after(std::time::Duration::from_millis(30)),
+    );
+    let chat = new_chat(&app).await;
+    send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Разкажи", "lang": "bg" })),
+    )
+    .await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/continue"),
+        Some(json!({ "lang": "bg" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let models = lineup.scripted.models.lock().unwrap().clone();
+    assert_eq!(models, [DEEPSEEK, DEEPSEEK, BACKUP]);
+}
+
+#[tokio::test]
+async fn a_light_reply_is_not_proofread() {
+    use crate::models::{DEEPSEEK, KIMI};
+    // The last: Flash silent, so Light's backup writes it.
+    for (photo, silent, writer) in [
+        (false, false, DEEPSEEK),
+        (true, false, DEEPSEEK),
+        (false, true, KIMI),
+    ] {
+        let (models, trace) = proofread_run(DEEPSEEK, photo, silent).await;
+        assert_eq!(models, [writer], "photo: {photo}");
+        assert!(!trace.contains("proofread"), "{trace}");
+    }
+}
+
 #[tokio::test]
 async fn a_tariff_row_before_vat_under_a_with_vat_heading_is_pointed_out() {
     let reply = "Цените на тока от 1 юли 2026 г.:\n\n\

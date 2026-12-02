@@ -185,6 +185,11 @@ pub fn cheap(offer: Offer) -> &'static str {
     }
 }
 
+/// Whether `key` is what Light asks for, with Claude or without.
+pub fn is_light(key: &str) -> bool {
+    key == LIGHT || key == DEEPSEEK
+}
+
 /// Answers a call, whichever level is picked: quick, and able to use tools.
 pub fn call(offer: Offer, normal: &str) -> &str {
     if offer.claude {
