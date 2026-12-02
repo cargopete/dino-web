@@ -217,7 +217,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let tools = tools_from(&config);
     let offer = models::Offer {
-        claude: config.anthropic_api_key.is_some(),
+        claude: config.anthropic_api_key.is_some() && !config.proofread.only,
         qwen: config.qwen_api_key.is_some(),
         moonshot: config.moonshot_api_key.is_some(),
         deepseek: config.deepseek_api_key.is_some(),
@@ -346,10 +346,18 @@ fn assemble(
             _ => None,
         });
     let engine = with_alerts(engine, config);
+    let engine = if config.anthropic_api_key.is_some() {
+        engine.with_proofreader(&config.proofread.model)
+    } else {
+        engine
+    };
     let engine = with_painter(engine, config);
     let engine = match vision::Vision::choose(
         config.vision.as_deref(),
-        config.anthropic_api_key.clone(),
+        config
+            .anthropic_api_key
+            .clone()
+            .filter(|_| !config.proofread.only),
         config.deepseek_api_key.clone(),
         config.gemini_api_key.clone(),
         config.vision_model.clone(),
