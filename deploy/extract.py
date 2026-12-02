@@ -488,15 +488,18 @@ EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}em
 
 
 def docx_text(path, pictures=False):
-    """Paragraphs and tables in the order they stand, text boxes and the alt
-    text of pictures where they are anchored, the page header first and the
+    """Paragraphs and tables in the order they stand, equations as LaTeX where
+    they are written, text boxes and the alt text of pictures where they are anchored, the page header first and the
     footer and footnotes at the end. With `pictures`, each picture worth
     describing is marked `[picture N]` after the block that holds it."""
     from docx import Document
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    import omml
+
     doc = Document(path)
+    omml.write_out(doc.element)
     numbers = {rid: n for n, rid in enumerate(docx_picture_ids(doc), start=1)} if pictures else {}
     header, footer = docx_running(doc)
     lines = [f"Header: {line}" for line in header]
@@ -521,12 +524,15 @@ def docx_text(path, pictures=False):
 def docx_running(doc):
     """The distinct lines of every section's headers and footers, which Word
     repeats on each page; once is enough."""
+    import omml
+
     found = {"header": [], "footer": []}
     for section in doc.sections:
         for kind in found:
             for part in (getattr(section, kind), getattr(section, f"first_page_{kind}"), getattr(section, f"even_page_{kind}")):
                 if part.is_linked_to_previous and part is not getattr(section, kind):
                     continue
+                omml.write_out(part._element)
                 for line in [para.text for para in part.paragraphs] + [cell.text for table in part.tables for row in table.rows for cell in row.cells]:
                     line = " ".join(line.split())
                     if line and line not in found[kind]:
@@ -575,11 +581,14 @@ def docx_rows(table):
 
 
 def docx_footnotes(doc):
-    from xml.etree import ElementTree
+    from docx.oxml import parse_xml
+
+    import omml
 
     for rel in doc.part.rels.values():
         if rel.reltype.endswith("/footnotes"):
-            root = ElementTree.fromstring(rel.target_part.blob)
+            root = parse_xml(rel.target_part.blob)
+            omml.write_out(root)
             notes = []
             for note in root.iter(f"{W}footnote"):
                 if note.get(f"{W}type") in ("separator", "continuationSeparator"):

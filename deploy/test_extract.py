@@ -475,6 +475,67 @@ def check_empty_columns(tmp):
     assert text == "[sheet 1: Sheet]\n  | A | CZ\n1 | Година | Общо\n2 | 2025 | 42", text
 
 
+def check_docx_maths(tmp):
+    """Equations come back as LaTeX where they stand. The fixture is our own
+    Word export of invented formulas (web/scripts/maths-fixture.mjs)."""
+    from docx import Document
+    from docx.opc.constants import RELATIONSHIP_TYPE
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+    from docx.oxml import parse_xml
+
+    docx_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    lines = run_extract(ROOT / "fixtures" / "maths.docx", docx_type, ocr=False).splitlines()
+    for line in (
+        r"$$x=\frac{-b\pm \sqrt{b^{2}-4ac}}{2a}$$",
+        r"$$\sum_{k=1}^{n}k^{2}=\frac{n(n+1)(2n+1)}{6}$$",
+        r"Inline, the radius $r_{max}=\sqrt[3]{\frac{3V}{4\pi}}$ stands between words, and $\sin\theta \le 1$.",
+        r"$$\int_{0}^{1}t^{2}\,dt=\lim_{h\to 0}\prod_{i=1}^{m}a_{i}^{(h)}$$",
+        r"$$(\begin{matrix} p & q \\ r & s \end{matrix})(\genfrac{}{}{0pt}{}{n}{2})\hat{y}+\vec{v}+\overline{AB}+\underbrace{u+w}_{two}\in \mathbb{R}$$",
+        r"| Distance | $d=\mid x_{2}-x_{1}\mid$ |",
+        r"| Mean | $\bar{z}=\frac{1}{N}\sum_{j}z_{j}$ |",
+    ):
+        assert line in lines, f"missing {line}\nin {lines}"
+
+    # What Word writes and our export does not, and an element with no rule.
+    def m(body):
+        ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        return parse_xml(f"<w:p {ns}>{body}</w:p>")[0]
+
+    def r(t):
+        return f"<m:r><m:t>{t}</m:t></m:r>"
+
+    def e(t, name="e"):
+        return f"<m:{name}>{r(t)}</m:{name}>"
+
+    cases = {
+        r"$\sum_{i}^{n} a$": f'<m:oMath><m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr>{e("i", "sub")}{e("n", "sup")}{e("a")}</m:nary></m:oMath>',
+        r"$\left[ x\vert y \right]$": f'<m:oMath><m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr>{e("x")}{e("y")}</m:d></m:oMath>',
+        r"$\cos{z}$": f'<m:oMath><m:func><m:fName><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>cos</m:t></m:r></m:fName>{e("z")}</m:func></m:oMath>',
+        r"$\begin{aligned} a&=1 \\ b&=2 \end{aligned}$": f'<m:oMath><m:eqArr>{e("a&amp;=1")}{e("b&amp;=2")}</m:eqArr></m:oMath>',
+        "$kept$": f"<m:oMath><m:somethingNew>{e('kept')}</m:somethingNew></m:oMath>",
+        "$new$": f'<w:ins w:id="1" w:author="a"><m:oMath>{r("new")}</m:oMath></w:ins>',
+    }
+    doc = Document()
+    for xml in cases.values():
+        doc.add_paragraph("before ")._p.append(m(xml))
+    doc.add_paragraph("struck ")._p.append(m(f'<w:del w:id="2" w:author="a"><m:oMath>{r("old")}</m:oMath></w:del>'))
+    doc.element.body.insert(0, m(f"<m:oMathPara><m:oMath>{r('alone')}</m:oMath></m:oMathPara>"))
+    doc.sections[0].header.paragraphs[0]._p.append(m(f"<m:oMath>{r('top')}</m:oMath>"))
+    note = (
+        '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        f'<w:footnote w:id="1"><w:p><m:oMath>{r("foot")}</m:oMath></w:p></w:footnote></w:footnotes>'
+    )
+    part = Part(PackURI("/word/footnotes.xml"), "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml", note.encode(), doc.part.package)
+    doc.part.relate_to(part, RELATIONSHIP_TYPE.FOOTNOTES)
+    path = tmp / "word-maths.docx"
+    doc.save(path)
+    lines = run_extract(path, docx_type, ocr=False).splitlines()
+    want = ["Header: $top$", "$$alone$$", *(f"before {case}" for case in cases), "struck", "Footnotes:", "[^1] $foot$"]
+    assert lines == want, f"got {lines}\nwant {want}"
+
+
 def run_extract(path, media_type="application/pdf", ocr=True):
     proc = subprocess.run(
         [sys.executable, str(EXTRACT), str(path), media_type, *(["ocr"] if ocr else [])],
@@ -504,6 +565,7 @@ def pages_of(text):
 def check():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
+        check_docx_maths(tmp)
         mixed_path = tmp / "mixed.pdf"
         book_path = tmp / "book.pdf"
         mixed(mixed_path)
@@ -544,7 +606,7 @@ def check():
         check_legacy(tmp)
         check_formats(tmp)
         check_photo(tmp)
-    print("extract.py: mixed PDF, OCR accuracy, 40-page textbook, printed page numbers and structure ok")
+    print("extract.py: mixed PDF, OCR accuracy, 40-page textbook, printed page numbers, structure and Word equations ok")
 
 
 def write_fixtures(directory):
