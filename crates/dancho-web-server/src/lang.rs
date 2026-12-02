@@ -229,6 +229,20 @@ impl Lang {
         }
     }
 
+    /// Added to a reply that says a file is there when none was made.
+    pub fn no_file(self) -> &'static str {
+        match self {
+            Self::En => {
+                "\n\n**Correction:** despite what is said above, no file was actually made, so \
+                 there is nothing attached for it. Ask again to have it made."
+            }
+            Self::Bg => {
+                "\n\n**Поправка:** въпреки написаното по-горе, всъщност не е създаден файл и \
+                 няма прикачено за сваляне. Поискайте го отново, за да бъде направен."
+            }
+        }
+    }
+
     /// Added to a project reply whose figures are in nothing it read and in none
     /// of the project's files.
     pub fn unchecked_answer(self, figures: &[String]) -> String {

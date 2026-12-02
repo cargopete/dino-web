@@ -554,6 +554,19 @@ pub async fn link_images(
     Ok(())
 }
 
+/// Replaces what a message is linked to, for a reply that was carried on.
+pub async fn relink_images(
+    pool: &SqlitePool,
+    message: &str,
+    images: &[crate::images::ImageRef],
+) -> Result<()> {
+    sqlx::query("DELETE FROM message_images WHERE message_id = ?")
+        .bind(message)
+        .execute(pool)
+        .await?;
+    link_images(pool, message, images).await
+}
+
 pub async fn add_message(
     pool: &SqlitePool,
     chat: &str,
