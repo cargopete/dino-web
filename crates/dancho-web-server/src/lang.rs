@@ -229,6 +229,33 @@ impl Lang {
         }
     }
 
+    /// How the line on unread pages begins.
+    pub fn unread_lead(self) -> &'static str {
+        match self {
+            Self::En => "\n\n**Unchecked figures:** ",
+            Self::Bg => "\n\n**Непроверени числа:** ",
+        }
+    }
+
+    /// Added to a reply that gives figures from pages it never read.
+    pub fn unread_pages(self, pages: &str) -> String {
+        let lead = self.unread_lead();
+        match self {
+            Self::En => format!(
+                "{lead}I did not read these pages and had at most a search result's line about \
+                 them: {pages}. Figures attributed to them are unchecked, whatever the text above \
+                 says about having checked or confirmed them. Open them before relying on those \
+                 figures."
+            ),
+            Self::Bg => format!(
+                "{lead}не прочетох тези страници и имах най-много ред от резултатите при \
+                 търсене за тях: {pages}. Числата, приписани на тях, са непроверени, каквото и да \
+                 пише по-горе за проверка или потвърждение. Отвори ги, преди да разчиташ на тези \
+                 числа."
+            ),
+        }
+    }
+
     /// Added to a reply that says a file is there when none was made.
     pub fn no_file(self) -> &'static str {
         match self {
