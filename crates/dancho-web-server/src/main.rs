@@ -7,6 +7,7 @@ mod balance;
 mod canvas;
 mod chat;
 mod chorus;
+mod claims;
 mod config;
 mod cover;
 mod db;

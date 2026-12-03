@@ -25,6 +25,7 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
+use crate::claims;
 use crate::config::Auth;
 use crate::db;
 use crate::db::Message;
@@ -364,6 +365,8 @@ struct Draft {
     /// Documents beside the chat written or changed in this reply.
     documents: Vec<String>,
     research: Research,
+    /// The model's history is not what the person sees, so it is not to be saved.
+    history_astray: bool,
     /// Project searches' grades in this reply, and what grading cost.
     reranks: crate::rerank::Reply,
     /// Sources found before the model was asked, sent once it begins.
@@ -398,6 +401,11 @@ impl Draft {
             crate::prices::cost(&self.model, self.recorder.usage_so_far()).map_or(0.0, |c| c.usd);
         main + self.research.side_usd
     }
+    /// Something this reply made is on screen to be downloaded.
+    fn handed(&self) -> bool {
+        !self.files.is_empty() || !self.images.is_empty() || !self.documents.is_empty()
+    }
+
     /// Nothing but thinking has reached the browser yet.
     fn untouched(&self) -> bool {
         self.text.is_empty() && !self.recorder.has_tools()
@@ -782,6 +790,23 @@ fn cut_off(draft: &mut Draft, continuations: usize) -> Ending {
         if continuations == 1 { "" } else { "s" }
     ));
     Ending::Truncated
+}
+
+const SHORT_CLAIM_CHARS: usize = 600;
+
+const MAKE_IT: &str = "[Automatic check, not from the person] Your reply says a file or a \
+download button is there, but you made no file, so they see none. Call make_document (or \
+make_slides or make_spreadsheet) now with the whole content, then say so in one short line, in \
+the language of the chat. Do not apologise and do not mention this check. If you cannot make \
+it, say plainly that there is no file.";
+
+/// How the trace note on a corrected claim begins.
+pub const NO_FILE: &str = "told the person no file was made";
+
+fn correct_claim(text: &mut String, lang: Lang, recorder: &mut Recorder) {
+    recorder.note(NO_FILE);
+    text.truncate(text.trim_end().len());
+    text.push_str(lang.no_file());
 }
 
 fn continue_prompt(so_far: &str) -> String {
@@ -1619,6 +1644,7 @@ impl Engine {
             asked: said,
             documents,
             research,
+            history_astray,
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
@@ -1653,7 +1679,14 @@ impl Engine {
             self.quote_sources(project, &mut text, &mut sources, lang)
                 .await;
         }
-        let (text, sources) = reply_text::renumber(&text, &sources);
+        let (mut text, sources) = reply_text::renumber(&text, &sources);
+        let handed = !made.is_empty() || !drawn.is_empty() || !documents.is_empty();
+        if !truncated
+            && !research.drafted()
+            && self.unbacked_claim(&text, (&chat.id, &said), handed).await
+        {
+            correct_claim(&mut text, lang, &mut recorder);
+        }
         let trace = match &ending {
             Ending::Finished => recorder.finish(TraceEnding::Finished, None),
             Ending::Cancelled => recorder.finish(TraceEnding::Stopped, None),
@@ -1682,9 +1715,11 @@ impl Engine {
                 reply.instead_of = Some(ask.model.clone());
             }
             // A drafted plan is not history: the research it starts reads it as text.
-            if let (Ending::Finished, Some(session), false) =
-                (&ending, session.as_mut(), research.drafted())
-            {
+            if let (Ending::Finished, Some(session), false) = (
+                &ending,
+                session.as_mut(),
+                research.drafted() || history_astray,
+            ) {
                 self.save_history(session.as_mut(), &chat.id, &reply.id)
                     .await?;
             }
@@ -1764,6 +1799,7 @@ impl Engine {
             unchecked: Vec::new(),
             model: job.model.clone(),
             resume: true,
+            history_astray: false,
             covered: false,
             must_cover: Vec::new(),
             limits: Limits::REPLY,
@@ -1838,6 +1874,14 @@ impl Engine {
                 &mut draft,
             )
             .await;
+        let ending = self
+            .make_claim_good(
+                session.as_mut(),
+                (job.lang, ending, prior.len()),
+                tx,
+                &mut draft,
+            )
+            .await;
         let finished = matches!(ending, Ending::Finished);
         let mark = prior.len().min(draft.text.len());
         let mut added = draft.text[mark..].to_owned();
@@ -1864,8 +1908,15 @@ impl Engine {
             self.quote_sources(&project, &mut text, &mut draft.sources, job.lang)
                 .await;
         }
-        let (text, sources) = reply_text::renumber(&text, &draft.sources);
+        let (mut text, sources) = reply_text::renumber(&text, &draft.sources);
         draft.sources = sources;
+        if !matches!(ending, Ending::Truncated)
+            && self
+                .unbacked_claim(&text, (&job.chat.id, &draft.asked), draft.handed())
+                .await
+        {
+            correct_claim(&mut text, job.lang, &mut draft.recorder);
+        }
         let (trace_ending, error) = match &ending {
             Ending::Finished => (TraceEnding::Finished, None),
             Ending::Cancelled => (TraceEnding::Stopped, None),
@@ -1886,8 +1937,18 @@ impl Engine {
             still_cut,
         )
         .await?;
+        let linked: Vec<ImageRef> = draft
+            .images
+            .iter()
+            .cloned()
+            .chain(draft.files.iter().map(|f| ImageRef {
+                id: f.id.clone(),
+                url: f.url.clone(),
+            }))
+            .collect();
+        db::relink_images(&self.pool, &job.message.id, &linked).await?;
         self.merge_trace(&job.message.id, &trace).await?;
-        if finished {
+        if finished && !draft.history_astray {
             self.save_history(session.as_mut(), &job.chat.id, &job.message.id)
                 .await?;
         }
@@ -1902,6 +1963,8 @@ impl Engine {
             db::set_cost(&self.pool, &reply.id, cost).await?;
         }
         reply.content = text;
+        reply.images = draft.images;
+        reply.files = draft.files;
         reply.truncated = still_cut;
         reply.sources = draft.sources;
         reply.suggestions = suggestions;
@@ -2251,6 +2314,7 @@ impl Engine {
             unchecked: Vec::new(),
             model: model.to_owned(),
             resume: false,
+            history_astray: false,
             covered: false,
             must_cover: Vec::new(),
             // Until a plan is approved, a research reply is a plan or a quick answer.
@@ -2424,6 +2488,9 @@ impl Engine {
                 tx,
                 &mut draft,
             )
+            .await;
+        let ending = self
+            .make_claim_good(session.as_mut(), (ask.lang, ending, 0), tx, &mut draft)
             .await;
         Ok(Attempt {
             model: model.to_owned(),
@@ -2822,6 +2889,83 @@ impl Engine {
             Err(error) => tracing::warn!(chat = %chat, "history not saved: {error}"),
         }
         Ok(())
+    }
+
+    /// Whether `text` says a file is there when the page will show none.
+    async fn unbacked_claim(&self, text: &str, (chat, asked): (&str, &str), handed: bool) -> bool {
+        let Some(claim) = claims::claim(text) else {
+            return false;
+        };
+        if handed || claims::is_report(text) {
+            return false;
+        }
+        let earlier: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT content, EXISTS (SELECT 1 FROM message_images i WHERE i.message_id = m.id) \
+             FROM messages m WHERE chat_id = ? AND role = 'assistant'",
+        )
+        .bind(chat)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let report = earlier.iter().any(|(text, _)| claims::is_report(text));
+        // The page's own card: a short "same, as Word" hands over the latest report.
+        let card = report
+            && text.chars().count() <= 400
+            && claims::asked_format(asked)
+                .is_some_and(|format| !(self.ghost && format == claims::Format::Pdf));
+        let before = report || earlier.iter().any(|(_, linked)| *linked);
+        !(card || claim == claims::Claim::Earlier && before)
+    }
+
+    /// A reply that claims a file it never made is asked, once, to make it. If no
+    /// file comes of that, the first answer stands, to be corrected before it is stored.
+    async fn make_claim_good(
+        &self,
+        session: &mut dyn ModelSession,
+        (lang, ending, mark): (Lang, Ending, usize),
+        tx: &mpsc::Sender<Event>,
+        draft: &mut Draft,
+    ) -> Ending {
+        if !matches!(ending, Ending::Finished)
+            || draft.research.drafted()
+            || self.docgen.is_none()
+            || self.files.is_none()
+        {
+            return ending;
+        }
+        let said = reply_text::split_suggestions(&draft.text).0;
+        if !self
+            .unbacked_claim(&said, (&draft.chat, &draft.asked), draft.handed())
+            .await
+        {
+            return ending;
+        }
+        draft
+            .recorder
+            .note("claimed a file that was not made; asked to make it");
+        let first = draft.text.clone();
+        let added = &draft.text[mark.min(draft.text.len())..];
+        // A short claim is replaced; a long one carries content that must stay, and so
+        // does a continuation's, however short: it is the end of the answer.
+        if mark == 0 && added.chars().count() <= SHORT_CLAIM_CHARS {
+            draft.text.truncate(mark);
+        }
+        let resume = std::mem::replace(&mut draft.resume, false);
+        let again = TurnInput::User {
+            content: MAKE_IT.into(),
+        };
+        // Boxed: a second run inline makes the reply's future too large.
+        let retried = Box::pin(self.run_turns(session, again, (lang, None, None), tx, draft)).await;
+        draft.resume = resume;
+        // Unsaved, `restore` gives the next question the stored reply as text instead.
+        draft.history_astray = !draft.handed() || !matches!(retried, Ending::Finished);
+        if !draft.handed() || draft.text.get(mark..).is_none_or(|t| t.trim().is_empty()) {
+            draft.text = first;
+        }
+        match retried {
+            Ending::Cancelled => Ending::Cancelled,
+            _ => Ending::Finished,
+        }
     }
 
     #[allow(clippy::too_many_lines)]

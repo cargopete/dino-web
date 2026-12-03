@@ -15399,3 +15399,290 @@ async fn asking_again_answers_the_same_question_and_counts_only_a_replaced_reply
     );
     assert_eq!(used().await, 2, "the question was counted when it was sent");
 }
+
+const CLAIM_BG: &str = "Ето рецептата като Word, с бутон за изтегляне отдолу.";
+
+fn recipe_call(id: &str) -> Vec<ModelEvent> {
+    calling(
+        id,
+        "make_document",
+        json!({ "title": "Лимонада", "blocks": [{ "type": "paragraph", "text": "Лимони и вода." }] }),
+    )
+}
+
+async fn files_app(factory: Arc<Factory>) -> Router {
+    let (docgen, _) = fake_docgen();
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    api::router(
+        Engine::new(pool, Tools::new(None), factory)
+            .with_files(store)
+            .with_docgen(docgen),
+    )
+}
+
+/// The reply as `done` hands it to the browser, printed for `--nocapture` runs.
+async fn received(app: &Router, uri: &str, body: Option<Value>) -> Value {
+    let (_, _, body) = call(app, "POST", uri, None, body).await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(name, _)| name == "done")
+        .unwrap_or_else(|| panic!("no done event: {body}"))
+        .1;
+    let files: Vec<&str> = done["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file["name"].as_str())
+        .collect();
+    println!(
+        "RECEIVED text: {}\nRECEIVED files: {files:?}\n",
+        done["content"]
+    );
+    done
+}
+
+async fn asked(app: &Router, chat: &str, content: &str) -> Value {
+    let uri = format!("/api/chats/{chat}/messages");
+    received(app, &uri, Some(json!({ "content": content }))).await
+}
+
+fn file_count(done: &Value) -> usize {
+    done["files"].as_array().map_or(0, Vec::len)
+}
+
+#[tokio::test]
+async fn a_claimed_file_that_was_never_made_is_made() {
+    let factory = scripted(vec![vec![
+        saying(CLAIM_BG),
+        recipe_call("d1"),
+        saying("Готово, файлът е прикачен тук."),
+    ]]);
+    let app = files_app(factory.clone()).await;
+    let chat = new_chat(&app).await;
+    let done = asked(&app, &chat, "Направи ми файл с рецепта за лимонада").await;
+    assert_eq!(file_count(&done), 1, "{done}");
+    assert_eq!(done["content"], "Готово, файлът е прикачен тук.");
+    assert_eq!(factory.inputs.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_claim_the_model_will_not_make_good_is_corrected() {
+    let claim = "Here is your Word file. The download button is below this reply.";
+    let factory = scripted(vec![vec![saying(claim), saying(claim)]]);
+    let app = files_app(factory.clone()).await;
+    let chat = new_chat(&app).await;
+    let done = asked(&app, &chat, "Make me a file with a lemonade recipe").await;
+    assert_eq!(file_count(&done), 0);
+    let text = done["content"].as_str().unwrap();
+    assert!(text.starts_with(claim), "{text}");
+    assert_eq!(text.matches(claim).count(), 1, "{text}");
+    assert!(text.contains("no file was actually made"), "{text}");
+    assert_eq!(factory.inputs.lock().unwrap().len(), 2, "asked again once");
+}
+
+#[tokio::test]
+async fn without_a_way_to_make_files_the_claim_is_corrected_at_once() {
+    let factory = scripted(vec![vec![saying(CLAIM_BG)]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory));
+    let chat = new_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    let question = json!({ "content": "Направи ми файл с рецепта за лимонада", "lang": "bg" });
+    let done = received(&app, &uri, Some(question)).await;
+    let text = done["content"].as_str().unwrap();
+    assert!(text.contains("всъщност не е създаден файл"), "{text}");
+}
+
+#[tokio::test]
+async fn the_backup_models_claimed_file_is_made() {
+    let factory = scripted(vec![vec![
+        saying(CLAIM_BG),
+        recipe_call("d1"),
+        saying("Готово."),
+    ]]);
+    let (docgen, _) = fake_docgen();
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let deaf = Arc::new(Deaf(factory, AtomicUsize::new(0)));
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), deaf)
+            .with_model(crate::models::KIMI.into())
+            .with_claude(true)
+            .with_answer_wait(std::time::Duration::from_millis(50))
+            .with_files(store)
+            .with_docgen(docgen),
+    );
+    let chat = new_chat(&app).await;
+    let done = asked(&app, &chat, "Направи ми файл с рецепта за лимонада").await;
+    assert_eq!(done["model"], "claude-sonnet-5.5");
+    assert_eq!(file_count(&done), 1, "{done}");
+}
+
+#[tokio::test]
+async fn a_continued_replys_claimed_file_is_made() {
+    let cut = |text: &str| {
+        vec![
+            ModelEvent::TextDelta { text: text.into() },
+            ModelEvent::Finished {
+                reason: StopReason::MaxTokens,
+            },
+        ]
+    };
+    let factory = scripted(vec![
+        vec![
+            cut("Лимонадата"),
+            cut(" се прави"),
+            cut(" от лимони"),
+            cut(" и вода."),
+        ],
+        vec![
+            saying(" Сервира се студена. Прикачих и Word файл с рецептата."),
+            recipe_call("d1"),
+            saying("Готово."),
+        ],
+    ]);
+    let app = files_app(factory).await;
+    let chat = new_chat(&app).await;
+    let first = asked(&app, &chat, "Рецепта за лимонада, и като файл").await;
+    assert_eq!(first["truncated"], true, "{first}");
+    let uri = format!("/api/chats/{chat}/continue");
+    let message = first["id"].clone();
+    let done = received(&app, &uri, Some(json!({ "message_id": message }))).await;
+    assert_eq!(file_count(&done), 1, "{done}");
+    let text = done["content"].as_str().unwrap();
+    assert!(text.starts_with("Лимонадата се прави"), "{text}");
+    assert!(text.contains("и вода. Сервира се студена."), "{text}");
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    assert!(
+        body.contains("Лимонада.docx"),
+        "kept after a reload: {body}"
+    );
+}
+
+/// Each script has no spare turn: asking again would run it out and fail.
+#[tokio::test]
+async fn truthful_talk_of_files_is_left_alone() {
+    let earlier = "Бутонът за изтегляне е под предишния отговор.";
+    let how = "To save it as Word, open the menu under the reply and choose Save as Word.";
+    let report = "# Лимонада\n\nЛимони и вода.";
+    let card = "Ето плана като Word, с бутон за изтегляне отдолу.";
+    let factory = scripted(vec![
+        vec![
+            recipe_call("d1"),
+            saying("Файлът е готов за сваляне под този отговор."),
+        ],
+        vec![saying(earlier)],
+        vec![saying(how)],
+        vec![saying(report)],
+        vec![saying(card)],
+    ]);
+    let app = files_app(factory).await;
+    let chat = new_chat(&app).await;
+    let made = asked(&app, &chat, "Направи ми файл с рецепта за лимонада").await;
+    assert_eq!(file_count(&made), 1);
+    for (question, reply) in [
+        ("Къде е бутонът?", earlier),
+        ("How do I save a reply?", how),
+        ("Напиши го като доклад", report),
+        ("Дай ми същото като Word", card),
+    ] {
+        let done = asked(&app, &chat, question).await;
+        assert_eq!(done["content"], reply);
+    }
+}
+
+/// The history a chat's next question is answered from, after `first`.
+async fn history_after(app: &Router, factory: &Factory, chat: &str) -> String {
+    asked(app, chat, "Thank you").await;
+    let restored = factory.restored.lock().unwrap();
+    restored.as_ref().unwrap().payload.to_string()
+}
+
+/// The next session must start from what is on screen, not from the second asking.
+async fn assert_history_is_what_was_shown(retry: Vec<Vec<ModelEvent>>) {
+    let claim = "Here is your Word file. The download button is below this reply.";
+    let mut turns = vec![saying(claim)];
+    turns.extend(retry);
+    let factory = scripted(vec![turns, vec![saying("You are welcome.")]]);
+    let app = files_app(factory.clone()).await;
+    let chat = new_chat(&app).await;
+    let done = asked(&app, &chat, "Make me a file with a lemonade recipe").await;
+    let history = history_after(&app, &factory, &chat).await;
+    let shown = serde_json::to_string(&done["content"]).unwrap();
+    assert!(history.contains(&shown), "shown {shown}, history {history}");
+    assert!(!history.contains(r#""content":"turn""#), "{history}");
+}
+
+fn out_of_room() -> Vec<ModelEvent> {
+    vec![ModelEvent::Finished {
+        reason: StopReason::MaxTokens,
+    }]
+}
+
+#[tokio::test]
+async fn a_failed_second_asking_leaves_no_half_history() {
+    let retry = vec![calling("x1", "no_such_tool", json!({})), out_of_room()];
+    assert_history_is_what_was_shown(retry).await;
+}
+
+#[tokio::test]
+async fn a_second_asking_that_fails_after_the_file_leaves_no_half_history() {
+    assert_history_is_what_was_shown(vec![recipe_call("d1"), out_of_room()]).await;
+}
+
+#[tokio::test]
+async fn history_holds_the_correction_when_no_file_comes() {
+    assert_history_is_what_was_shown(vec![saying("Sorry, I cannot make files.")]).await;
+}
+
+#[tokio::test]
+async fn a_made_file_keeps_the_models_own_history() {
+    let factory = scripted(vec![
+        vec![saying(CLAIM_BG), recipe_call("d1"), saying("Готово.")],
+        vec![saying("Моля.")],
+    ]);
+    let app = files_app(factory.clone()).await;
+    let chat = new_chat(&app).await;
+    asked(&app, &chat, "Направи ми файл с рецепта за лимонада").await;
+    let history = history_after(&app, &factory, &chat).await;
+    assert_eq!(
+        history.matches(r#""content":"turn""#).count(),
+        3,
+        "{history}"
+    );
+}
+
+#[tokio::test]
+async fn a_continued_replys_failed_second_asking_leaves_no_half_history() {
+    let cut = |text: &str| {
+        vec![
+            ModelEvent::TextDelta { text: text.into() },
+            ModelEvent::Finished {
+                reason: StopReason::MaxTokens,
+            },
+        ]
+    };
+    let factory = scripted(vec![
+        vec![cut("One"), cut(" two"), cut(" three"), cut(" four.")],
+        vec![
+            saying(" I have attached a Word file."),
+            calling("x1", "no_such_tool", json!({})),
+            vec![ModelEvent::Finished {
+                reason: StopReason::Refusal,
+            }],
+        ],
+        vec![saying("You are welcome.")],
+    ]);
+    let app = files_app(factory.clone()).await;
+    let chat = new_chat(&app).await;
+    let first = asked(&app, &chat, "Count, and as a file").await;
+    let uri = format!("/api/chats/{chat}/continue");
+    let done = received(&app, &uri, Some(json!({ "message_id": first["id"] }))).await;
+    let history = history_after(&app, &factory, &chat).await;
+    let shown = serde_json::to_string(&done["content"]).unwrap();
+    assert!(history.contains(&shown), "shown {shown}, history {history}");
+    assert!(!history.contains(r#""content":"turn""#), "{history}");
+}
