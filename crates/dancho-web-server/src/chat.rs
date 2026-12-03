@@ -365,6 +365,8 @@ struct Draft {
     /// Documents beside the chat written or changed in this reply.
     documents: Vec<String>,
     research: Research,
+    /// The model's history is not what the person sees, so it is not to be saved.
+    history_astray: bool,
     /// Project searches' grades in this reply, and what grading cost.
     reranks: crate::rerank::Reply,
     /// Sources found before the model was asked, sent once it begins.
@@ -1642,6 +1644,7 @@ impl Engine {
             asked: said,
             documents,
             research,
+            history_astray,
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
@@ -1712,9 +1715,11 @@ impl Engine {
                 reply.instead_of = Some(ask.model.clone());
             }
             // A drafted plan is not history: the research it starts reads it as text.
-            if let (Ending::Finished, Some(session), false) =
-                (&ending, session.as_mut(), research.drafted())
-            {
+            if let (Ending::Finished, Some(session), false) = (
+                &ending,
+                session.as_mut(),
+                research.drafted() || history_astray,
+            ) {
                 self.save_history(session.as_mut(), &chat.id, &reply.id)
                     .await?;
             }
@@ -1794,6 +1799,7 @@ impl Engine {
             unchecked: Vec::new(),
             model: job.model.clone(),
             resume: true,
+            history_astray: false,
             covered: false,
             must_cover: Vec::new(),
             limits: Limits::REPLY,
@@ -1942,7 +1948,7 @@ impl Engine {
             .collect();
         db::relink_images(&self.pool, &job.message.id, &linked).await?;
         self.merge_trace(&job.message.id, &trace).await?;
-        if finished {
+        if finished && !draft.history_astray {
             self.save_history(session.as_mut(), &job.chat.id, &job.message.id)
                 .await?;
         }
@@ -2308,6 +2314,7 @@ impl Engine {
             unchecked: Vec::new(),
             model: model.to_owned(),
             resume: false,
+            history_astray: false,
             covered: false,
             must_cover: Vec::new(),
             // Until a plan is approved, a research reply is a plan or a quick answer.
@@ -2949,6 +2956,8 @@ impl Engine {
         // Boxed: a second run inline makes the reply's future too large.
         let retried = Box::pin(self.run_turns(session, again, (lang, None, None), tx, draft)).await;
         draft.resume = resume;
+        // Unsaved, `restore` gives the next question the stored reply as text instead.
+        draft.history_astray = !draft.handed() || !matches!(retried, Ending::Finished);
         if !draft.handed() || draft.text.get(mark..).is_none_or(|t| t.trim().is_empty()) {
             draft.text = first;
         }

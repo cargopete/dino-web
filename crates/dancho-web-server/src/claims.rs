@@ -85,6 +85,28 @@ const DOCUMENT: &[&str] = &[
     "презентаци*",
 ];
 
+/// What may follow "Word" or "Excel" when it names the format of the thing made.
+const AS_FILE: &[&str] = &[
+    "file*",
+    "document*",
+    "doc",
+    "spreadsheet",
+    "workbook",
+    "sheet",
+    "table",
+    "template",
+    "version",
+    "copy",
+    "with",
+    "файл*",
+    "документ*",
+    "таблиц*",
+    "шаблон",
+    "версия",
+    "с",
+    "със",
+];
+
 fn is(word: &str, any: &[&str]) -> bool {
     any.iter().any(|w| match w.strip_suffix('*') {
         Some(stem) => word.starts_with(stem),
@@ -144,6 +166,27 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         .flat_map(|line| line.split_inclusive(['.', '!', '?', '…']))
         .scan((), |(), part| Some(part.trim()))
         .filter(|s| !s.is_empty())
+}
+
+/// "word" and "excel" are everyday words too ("five word problems", "an Excel formula"):
+/// whether `w[i]`, a slice of `sentence`, names a file's format instead.
+fn names_format(sentence: &str, w: &[&str], i: usize) -> bool {
+    let next = w.get(i + 1).copied().unwrap_or_default();
+    if is(next, AS_FILE) {
+        return true;
+    }
+    // "I made up a new word."
+    if w[..i].windows(2).any(|pair| pair == ["made", "up"]) {
+        return false;
+    }
+    let end = w[i].as_ptr() as usize - sentence.as_ptr() as usize + w[i].len();
+    let ends = !sentence[end..]
+        .trim_start()
+        .starts_with(char::is_alphanumeric);
+    let after_as = i > 0 && matches!(w[i - 1], "as" | "като");
+    ends || is(next, HERE)
+        || next == "for" && w.get(i + 2) == Some(&"you")
+        || after_as && is(next, PREPOSITION)
 }
 
 /// "Here is your Word file", "ето го като Word".
@@ -247,6 +290,12 @@ fn sentence_claim(sentence: &str, drafting: bool, linked: bool) -> Option<Claim>
     if has(&w, &["прикачвам", "прилагам"]) && thing {
         return place(Claim::Here);
     }
+    let formats: Vec<&str> = (0..w.len())
+        .map(|i| match w[i] {
+            "word" | "excel" if !names_format(sentence, &w, i) => "",
+            word => word,
+        })
+        .collect();
     let attached = made(
         &w,
         &[
@@ -258,7 +307,7 @@ fn sentence_claim(sentence: &str, drafting: bool, linked: bool) -> Option<Claim>
         ],
         &[FILE, FORMAT, DOCUMENT],
     ) || made(
-        &w,
+        &formats,
         &[
             "създадох",
             "направих",
@@ -369,6 +418,18 @@ mod tests {
             "Документът е прикачен.",
             "I've attached the document.",
             "I created a PDF with the timetable.",
+            "I've prepared a Word file with the recipe.",
+            "I created an Excel spreadsheet with the costs.",
+            "I made you a Word document.",
+            "I've created an Excel.",
+            "I created it as Word, with the whole plan.",
+            "I prepared it as Word for printing.",
+            "I made a Word with the timetable.",
+            "Подготвих Excel таблица с разходите.",
+            "Направих ти Word документ.",
+            "Подготвих го като Word за печат.",
+            "Създадох Excel.",
+            "Изготвих Word с програмата.",
             "Your file is ready.",
             "Бутонът за изтегляне е под предишния отговор.",
             "The download button is under the previous reply.",
@@ -403,6 +464,17 @@ mod tests {
             "Направих преглед на файла.",
             "I made some changes to the file in my head.",
             "Файлът, който е прикачен, съдържа три таблици.",
+            "I've prepared five word problems for you.",
+            "I made up three word puzzles.",
+            "I created a short Excel formula",
+            "Подготвих Excel формула",
+            "I prepared a few word games for the lesson.",
+            "I've made a word search below.",
+            "I created two Excel formulas, one per column.",
+            "I made up a new word.",
+            "Направих три word задачи за теб.",
+            "Създадох кратка Excel функция за сбора.",
+            "Изготвих Excel макрос, който подрежда редовете.",
         ] {
             assert_eq!(claim(text), None, "{text}");
         }

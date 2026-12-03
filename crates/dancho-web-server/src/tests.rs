@@ -15592,3 +15592,96 @@ async fn truthful_talk_of_files_is_left_alone() {
         assert_eq!(done["content"], reply);
     }
 }
+
+/// The history a chat's next question is answered from, after `first`.
+async fn history_after(app: &Router, factory: &Factory, chat: &str) -> String {
+    asked(app, chat, "Thank you").await;
+    let restored = factory.restored.lock().unwrap();
+    restored.as_ref().unwrap().payload.to_string()
+}
+
+/// The next session must start from what is on screen, not from the second asking.
+async fn assert_history_is_what_was_shown(retry: Vec<Vec<ModelEvent>>) {
+    let claim = "Here is your Word file. The download button is below this reply.";
+    let mut turns = vec![saying(claim)];
+    turns.extend(retry);
+    let factory = scripted(vec![turns, vec![saying("You are welcome.")]]);
+    let app = files_app(factory.clone()).await;
+    let chat = new_chat(&app).await;
+    let done = asked(&app, &chat, "Make me a file with a lemonade recipe").await;
+    let history = history_after(&app, &factory, &chat).await;
+    let shown = serde_json::to_string(&done["content"]).unwrap();
+    assert!(history.contains(&shown), "shown {shown}, history {history}");
+    assert!(!history.contains(r#""content":"turn""#), "{history}");
+}
+
+fn out_of_room() -> Vec<ModelEvent> {
+    vec![ModelEvent::Finished {
+        reason: StopReason::MaxTokens,
+    }]
+}
+
+#[tokio::test]
+async fn a_failed_second_asking_leaves_no_half_history() {
+    let retry = vec![calling("x1", "no_such_tool", json!({})), out_of_room()];
+    assert_history_is_what_was_shown(retry).await;
+}
+
+#[tokio::test]
+async fn a_second_asking_that_fails_after_the_file_leaves_no_half_history() {
+    assert_history_is_what_was_shown(vec![recipe_call("d1"), out_of_room()]).await;
+}
+
+#[tokio::test]
+async fn history_holds_the_correction_when_no_file_comes() {
+    assert_history_is_what_was_shown(vec![saying("Sorry, I cannot make files.")]).await;
+}
+
+#[tokio::test]
+async fn a_made_file_keeps_the_models_own_history() {
+    let factory = scripted(vec![
+        vec![saying(CLAIM_BG), recipe_call("d1"), saying("Готово.")],
+        vec![saying("Моля.")],
+    ]);
+    let app = files_app(factory.clone()).await;
+    let chat = new_chat(&app).await;
+    asked(&app, &chat, "Направи ми файл с рецепта за лимонада").await;
+    let history = history_after(&app, &factory, &chat).await;
+    assert_eq!(
+        history.matches(r#""content":"turn""#).count(),
+        3,
+        "{history}"
+    );
+}
+
+#[tokio::test]
+async fn a_continued_replys_failed_second_asking_leaves_no_half_history() {
+    let cut = |text: &str| {
+        vec![
+            ModelEvent::TextDelta { text: text.into() },
+            ModelEvent::Finished {
+                reason: StopReason::MaxTokens,
+            },
+        ]
+    };
+    let factory = scripted(vec![
+        vec![cut("One"), cut(" two"), cut(" three"), cut(" four.")],
+        vec![
+            saying(" I have attached a Word file."),
+            calling("x1", "no_such_tool", json!({})),
+            vec![ModelEvent::Finished {
+                reason: StopReason::Refusal,
+            }],
+        ],
+        vec![saying("You are welcome.")],
+    ]);
+    let app = files_app(factory.clone()).await;
+    let chat = new_chat(&app).await;
+    let first = asked(&app, &chat, "Count, and as a file").await;
+    let uri = format!("/api/chats/{chat}/continue");
+    let done = received(&app, &uri, Some(json!({ "message_id": first["id"] }))).await;
+    let history = history_after(&app, &factory, &chat).await;
+    let shown = serde_json::to_string(&done["content"]).unwrap();
+    assert!(history.contains(&shown), "shown {shown}, history {history}");
+    assert!(!history.contains(r#""content":"turn""#), "{history}");
+}
