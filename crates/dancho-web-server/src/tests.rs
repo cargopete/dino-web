@@ -4138,9 +4138,10 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
 
 #[tokio::test]
 async fn ungrammatical_verse_is_corrected_without_excusing_it_as_poetry() {
-    let poem = "Вечерта по брега тъмни вълни към скалите върви,\n\
-        и всеки нов став се разбива във пяна и сол,\n\
-        а детската длан ги слуша в утре.";
+    // The dash is the fifteenth word: a shorter reply is not proofread.
+    let poem = "тъмни вълни към скалите върви –\n\
+        всеки нов став,\n\
+        детската длан ги слуша в утре.";
     let factory = scripted(vec![
         vec![saying(poem)],
         vec![saying(
@@ -4162,7 +4163,7 @@ async fn ungrammatical_verse_is_corrected_without_excusing_it_as_poetry() {
         &app,
         "POST",
         &format!("/api/chats/{id}/messages"),
-        Some(json!({ "content": "Напиши стихотворение за морето", "lang": "bg" })),
+        Some(json!({ "content": "Стихотворение", "lang": "bg" })),
     )
     .await;
     let done = sse_events(&body)
@@ -4177,9 +4178,9 @@ async fn ungrammatical_verse_is_corrected_without_excusing_it_as_poetry() {
     );
     assert_eq!(
         done["content"],
-        "Вечерта по брега тъмни вълни към скалите вървят,\n\
-         и всеки нов прилив се разбива във пяна и сол,\n\
-         а детската длан ги чака до утре."
+        "тъмни вълни към скалите вървят –\n\
+         всеки нов прилив,\n\
+         детската длан ги чака до утре."
     );
 }
 
