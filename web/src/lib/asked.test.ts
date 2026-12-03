@@ -1,30 +1,35 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { askedFormat, isReport } from "./asked.ts";
 
-test("a report asked for as a file offers that file", () => {
-  assert.equal(askedFormat("Write a report on eigenvalues, SVD and PCA as a PDF"), "pdf");
-  assert.equal(askedFormat("write it up in pdf format"), "pdf");
-  assert.equal(askedFormat("Напиши доклад за x, y и z като PDF"), "pdf");
-  assert.equal(askedFormat("искам го в pdf"), "pdf");
-  assert.equal(askedFormat("направи го на PDF, моля"), "pdf");
-  assert.equal(askedFormat("Make me a study guide in Word"), "docx");
-  assert.equal(askedFormat("as a Word document please"), "docx");
-  assert.equal(askedFormat("Напиши есе като Word документ"), "docx");
-  assert.equal(askedFormat("искам го във Word"), "docx");
-  assert.equal(askedFormat("save it as .docx"), "docx");
+// The server's claims::asked_format reads the same file, so a case added here holds both to it.
+const cases: Record<string, string[]> = JSON.parse(readFileSync(new URL("./asked.cases.json", import.meta.url), "utf8"));
+
+test("the shared cases are read as the server reads them", () => {
+  const wrong = Object.entries(cases).flatMap(([format, texts]) =>
+    texts.filter((t) => (askedFormat(t) ?? "none") !== format).map((t) => `${t} => ${askedFormat(t)}`),
+  );
+  assert.deepEqual(wrong, []);
 });
 
-test("a file already sent is not a format asked for", () => {
-  assert.equal(askedFormat("Summarise this PDF"), null);
-  assert.equal(askedFormat("What does the PDF say about week 3?"), null);
-  assert.equal(askedFormat("Обобщи PDF-а от лекцията"), null);
-  assert.equal(askedFormat("Help me with these word problems"), null);
-  assert.equal(askedFormat("What does the PDF file say about it?"), null);
-  assert.equal(askedFormat("какво пише в PDF-а за матриците"), null);
-  assert.equal(askedFormat("Fix the formatting in this Word document"), null);
-  assert.equal(askedFormat("What is the longest word in English?"), null);
-  assert.equal(askedFormat("a report on x, y and z"), null);
+test("long runs of blank space or repeated words are read quickly", () => {
+  const slow = Object.entries({
+    newlines: "\n".repeat(20_000),
+    spaces: " ".repeat(20_000),
+    mixed: " \n\t\r\n  \n".repeat(3_000),
+    and: "and ".repeat(10_000),
+    please: "please\n".repeat(5_000),
+    make: "make ".repeat(8_000),
+    dashes: `${"-".repeat(40_000)}x`,
+  }).flatMap(([name, run]) => {
+    const start = performance.now();
+    askedFormat(`Hello ${run} there`);
+    assert.equal(askedFormat(`${run}\nMake me a PDF`), "pdf");
+    const ms = Math.round(performance.now() - start);
+    return ms < 250 ? [] : [`${name}: ${ms} ms`];
+  });
+  assert.deepEqual(slow, []);
 });
 
 test("a reply is a report when it opens with a # title", () => {

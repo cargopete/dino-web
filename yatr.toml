@@ -28,7 +28,7 @@ sources = ["crates/dancho-web-server/**", "Cargo.toml", "Cargo.lock", "clippy.to
 [tasks.test]
 desc = "Server tests (CI: server)"
 run = ["cargo test --locked"]
-sources = ["crates/dancho-web-server/**", "Cargo.toml", "Cargo.lock", "VERSION"]
+sources = ["crates/dancho-web-server/**", "web/src/lib/asked.cases.json", "Cargo.toml", "Cargo.lock", "VERSION"]
 watch = ["crates/dancho-web-server/**/*.rs"]
 
 [tasks.py-compile]
