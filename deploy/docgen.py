@@ -89,7 +89,30 @@ def docx(spec, out):
             if block.get("caption"):
                 cap = paragraph(block["caption"])
                 cap.runs[0].font.color.rgb = RGBColor(*MUTED) if cap.runs else None
+    number_pages(doc)
     doc.save(out)
+
+
+def number_pages(doc):
+    """A centred PAGE field in the footer, unless the base document already has one."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    footer = doc.sections[-1].footer
+    if not footer.is_linked_to_previous:
+        return
+    footer.is_linked_to_previous = False
+    p = footer.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    # No cached result: reading the file back would take it for a footer saying "1".
+    for tag, kind in (("w:fldChar", "begin"), ("w:instrText", " PAGE "), ("w:fldChar", "separate"), ("w:fldChar", "end")):
+        part = OxmlElement(tag)
+        if tag == "w:instrText":
+            part.text = kind
+        else:
+            part.set(qn("w:fldCharType"), kind)
+        p.add_run()._r.append(part)
 
 
 # Arial Bold's advance widths in ems, rounded up, so a title is wrapped no

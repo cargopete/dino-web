@@ -15897,3 +15897,48 @@ async fn a_page_read_on_continue_is_no_longer_named_as_unread() {
         assert_eq!(left, named, "{text}");
     }
 }
+
+/// QA on 1.0.61: «…и автоматични номера на страниците» of files that had none (#443).
+#[tokio::test]
+async fn the_model_is_told_what_a_word_file_numbers_and_honest_replies_stand() {
+    const HONEST: &str = "Файлът е без съдържание с номера на страниците. \
+                          There are no page numbers in the slides.";
+    let (docgen, _) = fake_docgen();
+    let factory = scripted(vec![vec![
+        calling(
+            "m1",
+            "make_document",
+            json!({ "title": "Рецепта", "blocks": [{ "type": "paragraph", "text": "Лимони." }] }),
+        ),
+        saying(HONEST),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_docgen(docgen),
+    );
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Направи Word файл с рецепта и номера на страниците" })),
+    )
+    .await;
+    let told = format!("{:?}", factory.inputs.lock().unwrap());
+    assert!(
+        told.contains("Its pages are numbered at the foot."),
+        "{told}"
+    );
+    let events = sse_events(&body);
+    let (_, done) = events.iter().find(|(n, _)| n == "done").unwrap();
+    assert_eq!(done["content"], HONEST);
+}

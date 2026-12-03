@@ -155,3 +155,14 @@ test("every table written by write_document, alignment rows and all, is a Word t
   assert.match(doc, /<w:tc>.*Приходи.*<\/w:tc>/);
   assert.doesNotMatch(doc, /\|---|---:/);
 });
+
+// Replies on 1.0.61 said «…и автоматични номера на страниците» of files without any (#443).
+test("every page is numbered by a PAGE field in the footer, but not a title page", () => {
+  const parts = partsOf("# Рецепта\n\nЛимони.");
+  assert.match(parts["word/footer1.xml"] ?? "", /<w:instrText[^>]*> PAGE <\/w:instrText>/);
+  assert.match(parts["word/_rels/document.xml.rels"], /Id="rFooter"[^>]*Target="footer1.xml"/);
+  assert.match(parts["[Content_Types].xml"], /PartName="\/word\/footer1.xml"/);
+  assert.match(parts["word/document.xml"], /<w:sectPr><w:footerReference w:type="default" r:id="rFooter"\/>/);
+  assert.doesNotMatch(parts["word/document.xml"], /<w:titlePg\/>/);
+  assert.match(partsOf("# Доклад\n\nИме\n\n---\n\nТекст.")["word/document.xml"], /<w:titlePg\/><\/w:sectPr>/);
+});

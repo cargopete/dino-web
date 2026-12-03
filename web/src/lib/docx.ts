@@ -13,7 +13,7 @@ import type { Source } from "./types.ts";
 
 export const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-type Doc = { links: string[]; lists: { ordered: boolean }[] };
+type Doc = { links: string[]; lists: { ordered: boolean }[]; titlePage: boolean };
 
 export function parseMarkdown(markdown: string): Root {
   return unified().use(remarkParse).use(remarkGfm).use(remarkMath, { singleDollarTextMath: false }).parse(normaliseMath(markdown));
@@ -58,7 +58,7 @@ export function sourcesHeading(markdown: string): string {
 }
 
 export function docxFromMarkdown(markdown: string, sources: Source[]): Uint8Array {
-  const doc: Doc = { links: [], lists: [] };
+  const doc: Doc = { links: [], lists: [], titlePage: false };
   let body = report(parseMarkdown(markdown).children, doc);
   if (sources.length) {
     // Kept together, so a short list does not leave its last line alone on a page.
@@ -70,7 +70,7 @@ export function docxFromMarkdown(markdown: string, sources: Source[]): Uint8Arra
     });
   }
   const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="${W}" xmlns:r="${R}" xmlns:m="${M}"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+<w:document xmlns:w="${W}" xmlns:r="${R}" xmlns:m="${M}"><w:body>${body}<w:sectPr><w:footerReference w:type="default" r:id="rFooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>${doc.titlePage ? "<w:titlePg/>" : ""}</w:sectPr></w:body></w:document>`;
   const rels = doc.links
     .map((url, i) => `<Relationship Id="rLink${i + 1}" Type="${R}/hyperlink" Target="${esc(url)}" TargetMode="External"/>`)
     .join("");
@@ -81,8 +81,9 @@ export function docxFromMarkdown(markdown: string, sources: Source[]): Uint8Arra
     "word/styles.xml": strToU8(STYLES),
     "word/numbering.xml": strToU8(numbering(doc)),
     "word/settings.xml": strToU8(SETTINGS),
+    "word/footer1.xml": strToU8(FOOTER),
     "word/_rels/document.xml.rels": strToU8(
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${PKG}"><Relationship Id="rStyles" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rNumbering" Type="${R}/numbering" Target="numbering.xml"/><Relationship Id="rSettings" Type="${R}/settings" Target="settings.xml"/>${rels}</Relationships>`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${PKG}"><Relationship Id="rStyles" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rNumbering" Type="${R}/numbering" Target="numbering.xml"/><Relationship Id="rSettings" Type="${R}/settings" Target="settings.xml"/><Relationship Id="rFooter" Type="${R}/footer" Target="footer1.xml"/>${rels}</Relationships>`,
     ),
   });
 }
@@ -112,6 +113,7 @@ function report(nodes: RootContent[], doc: Doc): string {
     if (end > 0 && (marked || contents >= 0)) {
       out += para(inlines(first.children, doc), "Title") + blocks(nodes.slice(1, end), doc, 0) + PAGE_BREAK;
       rest = nodes.slice(marked ? end + 1 : end);
+      doc.titlePage = true;
     }
   }
   const at = rest.findIndex((n) => n.type === "heading" && CONTENTS.test(plain(n).trim()));
@@ -319,7 +321,10 @@ const M = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 const PKG = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>`;
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>`;
+
+const FOOTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="${W}"><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>`;
 
 // Word fills in a TOC field's page numbers on opening only when told to.
 const SETTINGS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
