@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from docx import Document
 from pptx import Presentation
 
 ROOT = Path(__file__).resolve().parent
@@ -69,13 +70,12 @@ def main():
     size, _ = docgen.fit_title(TWO_LINES * 2, (44, 40, 36, 32), 11.733)
     assert size < 44, size
     check_heading_font()
+    check_page_numbers()
     print("ok")
 
 
 def check_heading_font():
     """A theme font outranks a named one, so every style must name Arial and no theme."""
-    from docx import Document
-
     with tempfile.TemporaryDirectory() as work:
         out = Path(work) / "doc.docx"
         spec = {"kind": "docx", "title": "Резитба", "blocks": [{"type": "heading", "text": "Кога"}]}
@@ -85,6 +85,25 @@ def check_heading_font():
             fonts = styles[name].element.rPr.rFonts
             assert fonts.get(f"{{{fonts.nsmap['w']}}}ascii") == "Arial", name
             assert not any(key.endswith("Theme") or key.endswith("theme") for key in fonts.attrib), (name, fonts.attrib)
+
+
+def check_page_numbers():
+    """Replies on 1.0.61 said «…и автоматични номера на страниците» of files with no footer
+    and no PAGE field (#443), so every Word file numbers its pages, appended to or not."""
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with tempfile.TemporaryDirectory() as work:
+        first, longer, older = (Path(work) / name for name in ("first.docx", "longer.docx", "older.docx"))
+        recipe = {"kind": "docx", "title": "Рецепта", "blocks": [{"type": "paragraph", "text": "Лимони."}]}
+        added = {"kind": "docx", "blocks": [{"type": "heading", "text": "Съвети"}]}
+        Document().save(str(older))  # as made before files were numbered
+        for spec, out in ((recipe, first), ({**added, "base": str(first)}, longer), ({**added, "base": str(older)}, older)):
+            subprocess.run([sys.executable, str(ROOT / "docgen.py"), str(out)], input=json.dumps(spec), text=True, check=True)
+            footer = Document(str(out)).sections[-1].footer
+            assert not footer.is_linked_to_previous, f"{out.name}: no footer part"
+            fields = [t.text.strip() for t in footer._element.iter(f"{{{w}}}instrText")]
+            assert fields == ["PAGE"], (out.name, fields)
+            # A cached number would be read back as a footer that says "1".
+            assert not any(p.text.strip() for p in footer.paragraphs), out.name
 
 
 if __name__ == "__main__":

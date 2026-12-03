@@ -6172,7 +6172,7 @@ fn manifest(media_type: &str, spec: &Value) -> Option<String> {
                 .filter(|block| block["type"] == "heading")
                 .map(|block| format!("\"{}\"", text(&block["text"])))
                 .collect();
-            Some(if headings.is_empty() {
+            let held = if headings.is_empty() {
                 format!("The document has {} blocks and no headings.", blocks.len())
             } else {
                 format!(
@@ -6180,7 +6180,8 @@ fn manifest(media_type: &str, spec: &Value) -> Option<String> {
                     blocks.len(),
                     headings.join("; ")
                 )
-            })
+            };
+            Some(format!("{held} Its pages are numbered at the foot."))
         }
     }
 }
@@ -6838,7 +6839,10 @@ fn document_definitions() -> [ToolDefinition; 2] {
                           about eight pages: for a longer piece, make the document with its \
                           opening part and add the rest with add_to_document, a chapter or two \
                           a call. To add to one made earlier use add_to_document; to change \
-                          what is in it, read it with read_document and make it again in full."
+                          what is in it, read it with read_document and make it again in full. The \
+                          file's pages are numbered at the foot by itself. It gets no charts and no \
+                          automatic table of contents: a contents list in the blocks is plain text \
+                          without page numbers."
                 .to_owned()
                 + REMAKE,
             input_schema: json!({
@@ -7748,8 +7752,9 @@ const REPORT_RULE: &str = "A report, essay or study guide written in the reply i
      page, put its lines (such as the subject, the name and the date) under the title and end \
      the title page with a line of ---. For a table of contents, write a ## Contents heading in \
      their language (## Съдържание) with a list of the sections: it becomes a real table of \
-     contents with page numbers. A length in pages counts the body, not the title page or the \
-     contents, at about 500 words a page; stay within a tenth of it. Asked for a report already \
+     contents with page numbers. The pages of a reply downloaded as Word or PDF are numbered \
+     at the foot. A length in pages counts the body, not the title page or the contents, at \
+     about 500 words a page; stay within a tenth of it. Asked for a report already \
      in this chat as Word or a PDF, do not write it again: the file is attached to your reply, \
      so say only that here it is, in one short line (\"Ето го като Word.\").";
 
