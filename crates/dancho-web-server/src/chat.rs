@@ -805,8 +805,11 @@ pub const NO_FILE: &str = "told the person no file was made";
 
 fn correct_claim(text: &mut String, lang: Lang, recorder: &mut Recorder) {
     recorder.note(NO_FILE);
+    // The line on unread pages stays last, which is where Continue looks for it.
+    let line = text.split_off(reply_text::take_unchecked(text).0.len());
     text.truncate(text.trim_end().len());
     text.push_str(lang.no_file());
+    text.push_str(&line);
 }
 
 fn continue_prompt(so_far: &str) -> String {
@@ -2554,7 +2557,7 @@ impl Engine {
 
     /// The stored text: suggestions and any new topic taken off, stray scripts
     /// fixed, citations linked.
-    async fn finish_text(
+    pub(crate) async fn finish_text(
         &self,
         text: &str,
         (sources, noted): (&[Source], &[&str]),
@@ -2618,6 +2621,10 @@ impl Engine {
         }
         // The trace is the operator's; the person is told in the reply itself (#452).
         let mut unchecked: Vec<&str> = noted.to_vec();
+        unchecked.retain(|url| {
+            !loaded.iter().any(|l| l == url) && !sources.iter().any(|s| s.read && s.url == *url)
+        });
+        let carried = !unchecked.is_empty();
         for url in sources.iter().map(|s| s.url.as_str()) {
             if !unchecked.contains(&url)
                 && (unread.contains(&url) || uncited.iter().any(|u| u == url))
@@ -2636,7 +2643,7 @@ impl Engine {
                 unchecked.push(url);
             }
         }
-        if !unchecked.is_empty() && (!noted.is_empty() || reply_text::needs_reading(&text)) {
+        if !unchecked.is_empty() && (carried || reply_text::needs_reading(&text)) {
             let lang = reply_text::written_in(&text, lang);
             reply_text::say_unchecked(&mut text, &unchecked, lang);
         }

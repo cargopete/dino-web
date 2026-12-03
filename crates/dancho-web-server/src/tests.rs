@@ -15806,3 +15806,94 @@ async fn a_claim_of_confirming_on_a_page_that_failed_is_withdrawn_without_a_cita
         "{reply}"
     );
 }
+
+/// The correction on a claimed file must not bury the line on unread pages, or
+/// the next Continue no longer finds it.
+#[tokio::test]
+async fn a_corrected_continuation_still_ends_with_one_unchecked_line() {
+    let cut = vec![
+        ModelEvent::TextDelta {
+            text: "It is 18C [1] and".into(),
+        },
+        ModelEvent::Finished {
+            reason: StopReason::MaxTokens,
+        },
+    ];
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let pool = db::open(&temp_db()).await.unwrap();
+    let factory = scripted(vec![
+        vec![searching("s1"), cut.clone(), cut.clone(), cut.clone(), cut],
+        vec![refusing(" I have attached a Word file.")],
+        vec![saying(" It stays sunny.")],
+    ]);
+    let app = api::router(Engine::new(pool, tools, factory));
+    let id = new_chat(&app).await;
+    let first = asked(&app, &id, "How warm is Sofia?").await;
+    let uri = format!("/api/chats/{id}/continue");
+    let ask = json!({ "message_id": first["id"] });
+    for turn in ["refused", "finished"] {
+        let done = received(&app, &uri, Some(ask.clone())).await;
+        let reply = done["content"].as_str().unwrap();
+        assert!(reply.contains("**Correction:**"), "{turn}: {reply}");
+        assert_eq!(
+            reply.matches("**Unchecked figures:**").count(),
+            1,
+            "{turn}: {reply}"
+        );
+        let last = reply.rsplit("\n\n").next().unwrap();
+        assert!(
+            last.starts_with("**Unchecked figures:**"),
+            "{turn}: {reply}"
+        );
+    }
+}
+
+/// A Continue that read a page named earlier must not repeat that it did not.
+/// No page loads offline, so the successful read is recorded by hand.
+#[tokio::test]
+async fn a_page_read_on_continue_is_no_longer_named_as_unread() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), scripted(Vec::new()));
+    let fetched = "https://fetched.example/a";
+    let read = "https://read.example/b";
+    let unread = "https://unread.example/c";
+    let source = |url: &str, read| db::Source {
+        url: url.into(),
+        read,
+        ..db::Source::default()
+    };
+    let sources = [
+        source(fetched, false),
+        source(read, true),
+        source(unread, false),
+    ];
+    for (noted, named) in [
+        (vec![fetched, read, unread], vec![unread]),
+        (vec![fetched, read], Vec::new()),
+    ] {
+        let mut recorder = crate::trace::Recorder::start("test");
+        recorder.tool(crate::trace::ToolTrace {
+            name: "web_fetch".into(),
+            input: json!({ "url": fetched }),
+            id: "f1".into(),
+            ok: true,
+            summary: String::new(),
+            output: String::new(),
+            duration_ms: 0,
+        });
+        let (text, ..) = engine
+            .finish_text(
+                " It stays sunny.",
+                (&sources, &noted),
+                crate::lang::Lang::En,
+                ("test", "test"),
+                (false, false),
+                &mut recorder,
+            )
+            .await;
+        let (said, left) = crate::reply_text::take_unchecked(&text);
+        assert_eq!(said, " It stays sunny.", "{text}");
+        assert_eq!(left, named, "{text}");
+    }
+}
