@@ -405,23 +405,81 @@ pub enum Format {
 pub fn asked_format(question: &str) -> Option<Format> {
     let lower = question.to_lowercase();
     let w = words(&lower);
-    w.iter().enumerate().find_map(|(i, word)| {
-        let format = match *word {
+    w.iter()
+        .enumerate()
+        .find_map(|(i, word)| {
+            let format = match *word {
+                "pdf" => Format::Pdf,
+                "word" | "docx" => Format::Docx,
+                _ => return None,
+            };
+            let before = |n: usize| i.checked_sub(n).map_or("", |j| w[j]);
+            let preposed = match before(1) {
+                "a" | "an" | "ms" => matches!(before(2), "as" | "in" | "into" | "to" | "a" | "an"),
+                "as" | "in" | "into" | "to" | "като" | "във" | "в" | "на" | "формат" => {
+                    true
+                }
+                _ => false,
+            };
+            let please =
+                format == Format::Pdf && matches!(w.get(i + 1), Some(&("please" | "моля")));
+            let problem = w.get(i + 1).is_some_and(|next| next.starts_with("problem"));
+            ((preposed || please) && !problem).then_some(format)
+        })
+        .or_else(|| {
+            lower
+                .replace(" .", " ")
+                .split([',', ';', ':', '(', ')', '\n', '.', '!', '?', '…'])
+                .find_map(|clause| asked_to_make(&words(clause)))
+        })
+}
+
+/// "make a PDF" as a request: the verb opens its clause, after polite words or an "and".
+fn asked_to_make(w: &[&str]) -> Option<Format> {
+    let in_list = |list: &str, word: &str| list.split(' ').any(|item| item == word);
+    let bulgarian = "направи направиш направите направете създай създайте създадеш генерирай \
+                     генерирайте изготви изготвиш изготвите";
+    let polite = "please now then so ok okay also just and can could will would you сега моля те \
+                  хайде може можеш можете би ли да ми искам а и още";
+    let file = "file document version copy файл документ";
+    let tail = "of from with for about on in out containing listing and please now too на от с \
+                със за по и моля";
+    w.iter().enumerate().find_map(|(i, verb)| {
+        let cyrillic = in_list(bulgarian, verb);
+        if !cyrillic && !in_list("make create generate produce prepare", verb) {
+            return None;
+        }
+        let lead = &w[..i];
+        let run = lead.iter().rev().take_while(|x| in_list(polite, x)).count();
+        let joined = lead[i - run..].iter().any(|x| in_list("and и", x))
+            && !in_list("how why if i как защо ако", lead[0])
+            && !lead.iter().any(|x| in_list("not don don't не", x));
+        if run < i && !joined {
+            return None;
+        }
+        let mut j = i + 1;
+        for skipped in [
+            "me us it this that them ми ни го я ги това",
+            "into a an one new ms един една нов",
+        ] {
+            j += w[j..]
+                .iter()
+                .take(2)
+                .take_while(|x| in_list(skipped, x))
+                .count();
+        }
+        let noun = *w.get(j)?;
+        let named = w
+            .get(j + 1)
+            .is_some_and(|x| in_list(file, x) || (noun == "word" && *x == "doc"));
+        let format = match noun {
             "pdf" => Format::Pdf,
-            "word" | "docx" => Format::Docx,
+            "docx" => Format::Docx,
+            "word" if named || cyrillic => Format::Docx,
             _ => return None,
         };
-        let before = |n: usize| i.checked_sub(n).map_or("", |j| w[j]);
-        let preposed = match before(1) {
-            "a" | "an" | "ms" => matches!(before(2), "as" | "in" | "into" | "to" | "a" | "an"),
-            "as" | "in" | "into" | "to" | "като" | "във" | "в" | "на" | "формат" => {
-                true
-            }
-            _ => false,
-        };
-        let please = format == Format::Pdf && matches!(w.get(i + 1), Some(&("please" | "моля")));
-        let problem = w.get(i + 1).is_some_and(|next| next.starts_with("problem"));
-        ((preposed || please) && !problem).then_some(format)
+        j += 1 + usize::from(named);
+        w.get(j).is_none_or(|x| in_list(tail, x)).then_some(format)
     })
 }
 
@@ -567,6 +625,68 @@ mod tests {
         .filter(|text| claim(text).is_some())
         .collect();
         assert!(heard.is_empty(), "taken as file claims: {heard:#?}");
+    }
+
+    #[test]
+    fn a_request_to_make_a_file_is_read_as_the_page_reads_it() {
+        for (format, texts) in [
+            (
+                Some(Format::Pdf),
+                &[
+                    "Сега направи PDF на български: чадър, вода, шапка",
+                    "направи PDF",
+                    "Make me a PDF",
+                    "make a PDF of this list",
+                    "Can you create a PDF file with the recipe?",
+                    "OK, now generate me a PDF.",
+                    "Please make it a PDF",
+                    "Може ли да направиш PDF?",
+                    "Направи ми го PDF, моля",
+                    "направете ми един PDF файл",
+                    "Преведи го и направи PDF",
+                    "Translate this and make a PDF",
+                ][..],
+            ),
+            (
+                Some(Format::Docx),
+                &[
+                    "Сега направи Word на български: чадър, вода",
+                    "направи ми Word файл",
+                    "Make me a Word document",
+                    "can you create a docx?",
+                    "Може ли да направиш един Word документ с рецептата?",
+                ][..],
+            ),
+            (
+                None,
+                &[
+                    "прочети този PDF",
+                    "why can't I open this PDF?",
+                    "don't make a PDF",
+                    "Do not make me a Word document",
+                    "не прави PDF",
+                    "не искам да правиш PDF",
+                    "How do I make a PDF?",
+                    "How do I scan this and make a PDF?",
+                    "Как да направя PDF?",
+                    "Защо не можеш да направиш PDF?",
+                    "Why can't you make a PDF?",
+                    "Did you make a PDF?",
+                    "Той направи PDF и го изпрати",
+                    "I make a PDF every week",
+                    "make the PDF smaller",
+                    "направи PDF-а по-малък",
+                    "make a PDF reader in Python",
+                    "make a word cloud",
+                    "make a word for happiness",
+                    "Make PDF files smaller",
+                ][..],
+            ),
+        ] {
+            for text in texts {
+                assert_eq!(asked_format(text), format, "{text}");
+            }
+        }
     }
 
     #[test]
