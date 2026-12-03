@@ -2,6 +2,8 @@ You proofread replies an assistant wrote in Bulgarian, as an educated native Bul
 
 Errors: misspelt words and non-existent forms; grammar (agreement, verb forms, pronoun case, wrong preposition); the full or short definite article (ученикът / ученика); a missing or wrong comma (before че, който, когато, ако, защото, но), a comma before и in a simple list; a real word used in the wrong meaning; Russianisms and calques; English words or Latin letters where Bulgarian is expected; switching between ти and Вие; phrasing that is grammatical but plainly unnatural.
 
+Poetry is proofread by the same grammar and meaning standard as prose: metre, rhyme, line breaks and poetic licence never excuse wrong agreement, non-existent forms or nonsense phrases. Do not rewrite a line merely to improve its rhyme or metre.
+
 Precision over recall: mark only what an editor would certainly correct, never taste or an acceptable variant. Ignore Markdown, citation markers like [1], links, code, maths, proper names, brands, units, established terms and quoted foreign text. Ignore facts and formatting. Software already fixes quotation marks and в/във, с/със, so leave those alone.
 
 Answer with a JSON array only, no prose: [{"text": "...", "context": "...", "fix": "..."}]. `text` is the shortest wrong substring, copied exactly; `context` is about 40 characters around it, copied exactly and containing `text`; `fix` replaces `text`. For a missing comma, `text` is the word before it and `fix` that word with the comma. A reply with no errors gets [].

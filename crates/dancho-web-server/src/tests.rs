@@ -4137,6 +4137,54 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
 }
 
 #[tokio::test]
+async fn ungrammatical_verse_is_corrected_without_excusing_it_as_poetry() {
+    // The dash is the fifteenth word: a shorter reply is not proofread.
+    let poem = "тъмни вълни към скалите върви –\n\
+        всеки нов став,\n\
+        детската длан ги слуша в утре.";
+    let factory = scripted(vec![
+        vec![saying(poem)],
+        vec![saying(
+            "[{\"text\": \"върви\", \"context\": \"тъмни вълни към скалите върви\", \"fix\": \"вървят\"}, \
+             {\"text\": \"нов став\", \"context\": \"всеки нов став\", \"fix\": \"нов прилив\"}, \
+             {\"text\": \"слуша в утре\", \"context\": \"детската длан ги слуша в утре\", \"fix\": \"чака до утре\"}]",
+        )],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone()).with_offer(crate::models::Offer {
+            claude: true,
+            qwen: true,
+            ..Default::default()
+        }),
+    );
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": "Стихотворение", "lang": "bg" })),
+    )
+    .await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("metre, rhyme, line breaks and poetic licence never excuse"),
+        "{prompt}"
+    );
+    assert_eq!(
+        done["content"],
+        "тъмни вълни към скалите вървят –\n\
+         всеки нов прилив,\n\
+         детската длан ги чака до утре."
+    );
+}
+
+#[tokio::test]
 async fn a_key_kept_only_for_proofreading_proofreads_on_the_model_named() {
     let reply = "Изварата е най-близко по вкус до рикотата и става за пълнеж в баницата, а също и в сладки палачинки.";
     let factory = scripted(vec![
