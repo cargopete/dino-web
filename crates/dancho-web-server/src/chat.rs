@@ -1668,7 +1668,7 @@ impl Engine {
         let (mut text, suggestions, topic) = self
             .finish_text(
                 &text,
-                &sources,
+                (&sources, &[]),
                 lang,
                 (model, &ask.model),
                 (finished, ask.call),
@@ -1765,7 +1765,7 @@ impl Engine {
 
     #[allow(clippy::too_many_lines)]
     async fn resume_inner(&self, job: &Resume, tx: &mpsc::Sender<Event>) -> anyhow::Result<()> {
-        let prior = job.message.content.clone();
+        let (prior, noted) = reply_text::take_unchecked(&job.message.content);
         let asked = {
             let chat_id = job.chat.id.clone();
             db::last_user_text(&self.pool, &chat_id).await?
@@ -1893,7 +1893,7 @@ impl Engine {
         let (added, suggestions, _) = self
             .finish_text(
                 &added,
-                &draft.sources,
+                (&draft.sources, &noted),
                 job.lang,
                 (
                     &job.model,
@@ -2557,7 +2557,7 @@ impl Engine {
     async fn finish_text(
         &self,
         text: &str,
-        sources: &[Source],
+        (sources, noted): (&[Source], &[&str]),
         lang: Lang,
         (model, asked): (&str, &str),
         (finished, call): (bool, bool),
@@ -2593,26 +2593,52 @@ impl Engine {
             text
         };
         let text = reply_text::link_citations(&text, sources);
-        let failed: Vec<String> = recorder
-            .tools()
-            .iter()
-            .filter(|tool| tool.name == "web_fetch")
-            .filter_map(|tool| Some((tool.input["url"].as_str()?.to_owned(), tool.ok)))
-            .fold(Vec::new(), |mut failed: Vec<String>, (url, ok)| {
-                if ok {
-                    failed.retain(|f| *f != url);
-                } else if !failed.contains(&url) {
-                    failed.push(url);
-                }
-                failed
-            });
-        let (text, uncited) = reply_text::uncite_failed(&text, sources, &failed);
+        let mut failed: Vec<String> = Vec::new();
+        // A redirected read is filed under where it ended, not the address asked for.
+        let mut loaded: Vec<String> = Vec::new();
+        for tool in recorder.tools().iter().filter(|t| t.name == "web_fetch") {
+            let Some(url) = tool.input["url"].as_str() else {
+                continue;
+            };
+            failed.retain(|f| f != url);
+            if tool.ok {
+                loaded.push(url.to_owned());
+            } else if !loaded.iter().any(|l| l == url) {
+                failed.push(url.to_owned());
+            }
+        }
+        let (mut text, uncited) = reply_text::uncite_failed(&text, sources, &failed);
         if !uncited.is_empty() {
             recorder.note(format!("{UNCITED_FAILED}: {}", uncited.join(" ")));
         }
-        let unread = reply_text::cited_unread(&text, sources);
+        let mut unread = reply_text::cited_unread(&text, sources);
+        unread.retain(|url| !loaded.iter().any(|l| l == url));
         if !unread.is_empty() {
             recorder.note(format!("{CITED_UNREAD}: {}", unread.join(" ")));
+        }
+        // The trace is the operator's; the person is told in the reply itself (#452).
+        let mut unchecked: Vec<&str> = noted.to_vec();
+        for url in sources.iter().map(|s| s.url.as_str()) {
+            if !unchecked.contains(&url)
+                && (unread.contains(&url) || uncited.iter().any(|u| u == url))
+            {
+                unchecked.push(url);
+            }
+        }
+        // A failed read the reply links outside its sources, or may claim to have made.
+        let claimed = reply_text::says_checked(&text);
+        for url in &failed {
+            let read = sources.iter().any(|s| s.read && s.url == *url);
+            if !read
+                && !unchecked.contains(&url.as_str())
+                && (claimed || reply_text::links(&text, url))
+            {
+                unchecked.push(url);
+            }
+        }
+        if !unchecked.is_empty() && (!noted.is_empty() || reply_text::needs_reading(&text)) {
+            let lang = reply_text::written_in(&text, lang);
+            reply_text::say_unchecked(&mut text, &unchecked, lang);
         }
         (text, suggestions, topic)
     }

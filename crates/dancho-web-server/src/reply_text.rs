@@ -282,9 +282,101 @@ fn same_title(a: &str, b: &str) -> bool {
 pub fn cited_unread<'a>(text: &str, sources: &'a [Source]) -> Vec<&'a str> {
     sources
         .iter()
-        .filter(|source| !source.read && text.contains(&format!("]({})", source.url)))
+        .filter(|source| !source.read && links(text, &source.url))
         .map(|source| source.url.as_str())
         .collect()
+}
+
+/// Whether `text` gives `url`, as a link's target or bare; a longer address
+/// that begins the same is another page.
+pub fn links(text: &str, url: &str) -> bool {
+    text.match_indices(url).any(|(at, _)| {
+        let mut after = text[at + url.len()..].chars();
+        match after.next() {
+            Some('.' | '?' | ':') => !after.next().is_some_and(char::is_alphanumeric),
+            Some(c) => !(c.is_alphanumeric() || "/-_%=&#~+".contains(c)),
+            None => true,
+        }
+    })
+}
+
+/// Whether a reply says something an unread page would have to bear out: a
+/// number in its own words, or that it was checked or confirmed.
+pub fn needs_reading(text: &str) -> bool {
+    says_checked(text)
+        || text.lines().any(|line| {
+            let line = line.trim_start();
+            let unlisted = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            let line = unlisted.strip_prefix(". ").unwrap_or(line);
+            // A link's address and a citation's number are not figures.
+            line.split("](").enumerate().any(|(i, part)| {
+                let part = match (i, part.split_once(')')) {
+                    (0, _) | (_, None) => part,
+                    (_, Some((_, rest))) => rest,
+                };
+                let part = part
+                    .rsplit_once('[')
+                    .filter(|(_, label)| label.bytes().all(|b| b.is_ascii_digit()))
+                    .map_or(part, |(before, _)| before);
+                part.split_whitespace()
+                    .filter(|word| !word.contains("://"))
+                    .any(|word| word.contains(|c: char| c.is_ascii_digit()))
+            })
+        })
+}
+
+/// Whether a reply may be saying it checked or confirmed something.
+pub fn says_checked(text: &str) -> bool {
+    const SAYS_CHECKED: &[&str] = &[
+        "confirm",
+        "verif",
+        "checked",
+        "official",
+        "потвърд",
+        "провер",
+        "официалн",
+    ];
+    let lower = text.to_lowercase();
+    SAYS_CHECKED.iter().any(|word| lower.contains(word))
+}
+
+/// Adds the line naming the pages whose figures are unchecked.
+pub fn say_unchecked(text: &mut String, urls: &[&str], lang: Lang) {
+    let pages: Vec<String> = urls
+        .iter()
+        .map(|url| {
+            let host = reqwest::Url::parse(url).ok().and_then(|u| {
+                u.host_str()
+                    .map(|h| h.trim_start_matches("www.").to_owned())
+            });
+            format!("[{}]({url})", host.as_deref().unwrap_or(url))
+        })
+        .collect();
+    text.truncate(text.trim_end().len());
+    text.push_str(&lang.unread_pages(&pages.join(", ")));
+}
+
+/// A stored reply without that line, and the pages it named, so that a
+/// continued reply says it once, at its end.
+pub fn take_unchecked(text: &str) -> (String, Vec<&str>) {
+    let found = [Lang::En, Lang::Bg]
+        .iter()
+        .filter_map(|lang| text.rfind(lang.unread_lead()))
+        .max()
+        .filter(|&at| !text[at..].trim_start().contains("\n\n"));
+    let Some(at) = found else {
+        return (text.to_owned(), Vec::new());
+    };
+    // An address may hold brackets, so one ends only where the list goes on or stops.
+    let named = text[at..]
+        .split("](")
+        .skip(1)
+        .filter_map(|rest| {
+            let end = rest.find("), [").or_else(|| rest.find("). "))?;
+            Some(&rest[..end])
+        })
+        .collect();
+    (text[..at].to_owned(), named)
 }
 
 /// Drops a numbered citation whose URL the same line already links by name,
@@ -1078,6 +1170,51 @@ mod tests {
         ];
         let text = "One [1](https://a.example/read), two [2](https://b.example/snippet).";
         assert_eq!(cited_unread(text, &sources), ["https://b.example/snippet"]);
+    }
+
+    #[test]
+    fn a_page_given_as_a_bare_address_counts_as_cited() {
+        let sources = [source("https://b.example/a")];
+        for text in ["See https://b.example/a.", "<https://b.example/a>"] {
+            assert_eq!(
+                cited_unread(text, &sources),
+                ["https://b.example/a"],
+                "{text}"
+            );
+        }
+        for text in ["https://b.example/a.html", "https://b.example/a/more"] {
+            assert!(cited_unread(text, &sources).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_unchecked_line_comes_off_with_the_pages_it_named() {
+        let pages = ["https://a.example/X_(y)", "https://b.example/z"];
+        for lang in [Lang::En, Lang::Bg] {
+            let mut text = "It is 5.".to_owned();
+            say_unchecked(&mut text, &pages, lang);
+            assert_eq!(
+                take_unchecked(&text),
+                ("It is 5.".to_owned(), pages.to_vec())
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_number_or_a_claim_of_checking_needs_the_page() {
+        for text in [
+            "Wages were 1 438 € [1](https://a.example/2026).",
+            "- inflation: 6,0%",
+            "Потвърдено на сайта [1](https://a.example/x).",
+        ] {
+            assert!(needs_reading(text), "{text}");
+        }
+        for text in [
+            "The shop sells sofas [1](https://a.example/p/2026).",
+            "1. See [the site](https://a.example/9)\n2. https://a.example/10",
+        ] {
+            assert!(!needs_reading(text), "{text}");
+        }
     }
 
     #[test]

@@ -286,10 +286,14 @@ async fn a_reply_searches_streams_cites_and_is_saved() {
     );
     let done = &events[7].1;
     assert_eq!(done["role"], "assistant");
-    assert_eq!(
-        done["content"],
-        "Sunny and 18C [1](https://weather.example/sofia)."
+    // The page was never read, so the reply says so (#452).
+    let mut said = "Sunny and 18C [1](https://weather.example/sofia).".to_owned();
+    crate::reply_text::say_unchecked(
+        &mut said,
+        &["https://weather.example/sofia"],
+        crate::lang::Lang::En,
     );
+    assert_eq!(done["content"], said);
     assert_eq!(done["sources"].as_array().unwrap().len(), 1);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert!(
@@ -15685,4 +15689,120 @@ async fn a_continued_replys_failed_second_asking_leaves_no_half_history() {
     let shown = serde_json::to_string(&done["content"]).unwrap();
     assert!(history.contains(&shown), "shown {shown}, history {history}");
     assert!(!history.contains(r#""content":"turn""#), "{history}");
+}
+
+/// One chat answered from the fake search, by Kimi: the stored reply's text.
+async fn answered_from_search(rounds: Vec<Script>, question: &str) -> String {
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, tools, scripted(rounds)).with_model(crate::models::KIMI.into());
+    let app = api::router(engine);
+    let id = new_chat(&app).await;
+    let done = asked(&app, &id, question).await;
+    done["content"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_figure_cited_from_a_search_line_is_said_to_be_unchecked_in_bulgarian() {
+    let reply = answered_from_search(
+        vec![vec![
+            searching("s1"),
+            saying("Потвърдено на официалната страница: днес в София са 18 градуса [1]."),
+        ]],
+        "Колко градуса са в София?",
+    )
+    .await;
+    let (said, note) = reply
+        .split_once("\n\n**Непроверени числа:** ")
+        .expect(&reply);
+    assert!(said.contains("18 градуса"), "{reply}");
+    assert!(
+        note.contains("[weather.example](https://weather.example/sofia)"),
+        "{reply}"
+    );
+    assert!(note.contains("каквото и да пише по-горе"), "{reply}");
+}
+
+#[tokio::test]
+async fn a_figure_whose_page_failed_to_load_is_said_to_be_unchecked() {
+    // `.example` never resolves, which stands in for a page that fails or times out.
+    let reply = answered_from_search(
+        vec![vec![
+            searching("s1"),
+            calling(
+                "f1",
+                "web_fetch",
+                json!({ "url": "https://weather.example/sofia" }),
+            ),
+            saying("I confirmed on the official page that it is 18C in Sofia [1]."),
+        ]],
+        "How warm is Sofia?",
+    )
+    .await;
+    assert!(!reply.contains("[1]("), "{reply}");
+    let (_, note) = reply
+        .split_once("\n\n**Unchecked figures:** ")
+        .expect(&reply);
+    assert!(
+        note.contains("[weather.example](https://weather.example/sofia)"),
+        "{reply}"
+    );
+    assert!(note.contains("whatever the text above says"), "{reply}");
+}
+
+#[tokio::test]
+async fn a_continued_reply_says_its_figures_are_unchecked_once_at_the_end() {
+    let cut = vec![
+        ModelEvent::TextDelta {
+            text: "It is 18C [1] and".into(),
+        },
+        ModelEvent::Finished {
+            reason: StopReason::MaxTokens,
+        },
+    ];
+    let endpoint = fake_serper(Arc::default(), Arc::default()).await;
+    let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
+    let pool = db::open(&temp_db()).await.unwrap();
+    let factory = scripted(vec![
+        vec![searching("s1"), cut.clone(), cut.clone(), cut.clone(), cut],
+        vec![saying(" it stays sunny.")],
+    ]);
+    let app = api::router(Engine::new(pool, tools, factory));
+    let id = new_chat(&app).await;
+    let first = asked(&app, &id, "How warm is Sofia?").await;
+    assert_eq!(first["truncated"], true, "{first}");
+    let uri = format!("/api/chats/{id}/continue");
+    let done = received(&app, &uri, Some(json!({ "message_id": first["id"] }))).await;
+    let reply = done["content"].as_str().unwrap();
+    assert_eq!(
+        reply.matches("**Unchecked figures:**").count(),
+        1,
+        "{reply}"
+    );
+    let (said, _) = reply.split_once("\n\n**Unchecked figures:** ").unwrap();
+    assert!(said.ends_with("it stays sunny."), "{reply}");
+}
+
+#[tokio::test]
+async fn a_claim_of_confirming_on_a_page_that_failed_is_withdrawn_without_a_citation() {
+    let reply = answered_from_search(
+        vec![vec![
+            calling(
+                "f1",
+                "web_fetch",
+                json!({ "url": "https://stats.example/wages" }),
+            ),
+            saying("I confirmed on the official page that the average wage is 1438 euro."),
+        ]],
+        "What is the average wage?",
+    )
+    .await;
+    let (_, note) = reply
+        .split_once("\n\n**Unchecked figures:** ")
+        .expect(&reply);
+    assert!(
+        note.contains("[stats.example](https://stats.example/wages)"),
+        "{reply}"
+    );
 }
