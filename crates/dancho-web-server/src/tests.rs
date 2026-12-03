@@ -15539,7 +15539,7 @@ async fn a_continued_replys_claimed_file_is_made() {
             cut(" и вода."),
         ],
         vec![
-            saying(" Прикачих и Word файл с рецептата."),
+            saying(" Сервира се студена. Прикачих и Word файл с рецептата."),
             recipe_call("d1"),
             saying("Готово."),
         ],
@@ -15554,6 +15554,7 @@ async fn a_continued_replys_claimed_file_is_made() {
     assert_eq!(file_count(&done), 1, "{done}");
     let text = done["content"].as_str().unwrap();
     assert!(text.starts_with("Лимонадата се прави"), "{text}");
+    assert!(text.contains("и вода. Сервира се студена."), "{text}");
     let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
     assert!(
         body.contains("Лимонада.docx"),

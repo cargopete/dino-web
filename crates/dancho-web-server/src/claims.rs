@@ -1,5 +1,6 @@
 //! Whether a reply says it hands over a file, and whether anything on screen bears it out.
-//! Deliberately narrow: a wrong hit costs another model turn and a false correction.
+//! Deliberately narrow: a wrong hit costs another model turn and a false correction,
+//! so a missed claim is the better mistake.
 
 /// Where a claimed file is said to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,7 +11,7 @@ pub enum Claim {
     Earlier,
 }
 
-const BUTTON: &[&str] = &["button", "link", "бутон*", "линк*"];
+const BUTTON: &[&str] = &["button", "бутон*"];
 const DOWNLOAD: &[&str] = &["download*", "свал*", "изтегл*"];
 const HERE: &[&str] = &[
     "below",
@@ -33,6 +34,18 @@ const BACK: &[&str] = &[
     "горе",
     "по-рано",
     "горния*",
+];
+const REPLY: &[&str] = &[
+    "this reply",
+    "this answer",
+    "this message",
+    "the reply",
+    "the previous reply",
+    "the previous answer",
+    "този отговор",
+    "предишния отговор",
+    "горния отговор",
+    "отговора",
 ];
 /// A sentence with any of these denies, supposes or explains, and claims nothing.
 const NOT_A_CLAIM: &[&str] = &[
@@ -66,46 +79,30 @@ const NOT_A_CLAIM: &[&str] = &[
 const PREPOSITION: &[&str] = &[
     "to", "in", "of", "from", "on", "for", "на", "в", "във", "от", "за", "по",
 ];
-const FORMAT: &[&str] = &["word", "docx", "pdf", "pptx", "xlsx", "powerpoint", "excel"];
-const FILE: &[&str] = &[
+/// Formats that name a file by themselves.
+const FORMAT: &[&str] = &["pdf", "docx", "pptx", "xlsx"];
+/// Everyday words too ("a new word", "an Excel formula"): a file only with a noun after.
+const APP: &[&str] = &["word", "excel", "powerpoint"];
+const FILE: &[&str] = &["file", "файл", "файла", "файлът", "файлове*"];
+const DOCUMENT: &[&str] = &["document", "документ", "документа", "документът"];
+const SAVING: &[&str] = &["sav*", "export*", "запаз*", "запиш*", "експорт*"];
+/// What makes "Word", "Excel" or "PDF" the format of a file.
+const FILE_NOUN: &[&str] = &[
     "file",
-    "docx",
-    "pptx",
-    "xlsx",
+    "document",
+    "doc",
+    "workbook",
+    "presentation",
     "файл",
     "файла",
     "файлът",
-    "файлове*",
+    "документ",
+    "документа",
+    "документът",
+    "презентация",
 ];
-const DOCUMENT: &[&str] = &[
-    "document",
-    "presentation",
-    "spreadsheet",
-    "документ*",
-    "презентаци*",
-];
-
-/// What may follow "Word" or "Excel" when it names the format of the thing made.
-const AS_FILE: &[&str] = &[
-    "file*",
-    "document*",
-    "doc",
-    "spreadsheet",
-    "workbook",
-    "sheet",
-    "table",
-    "template",
-    "version",
-    "copy",
-    "with",
-    "файл*",
-    "документ*",
-    "таблиц*",
-    "шаблон",
-    "версия",
-    "с",
-    "със",
-];
+/// What may follow a file without turning it into another thing ("a file parser").
+const AFTER_FILE: &[&str] = &["with", "с", "със"];
 
 fn is(word: &str, any: &[&str]) -> bool {
     any.iter().any(|w| match w.strip_suffix('*') {
@@ -121,6 +118,11 @@ fn has(words: &[&str], any: &[&str]) -> bool {
 fn phrase(words: &[&str], said: &str) -> bool {
     let said: Vec<&str> = said.split(' ').collect();
     words.windows(said.len()).any(|w| w == said)
+}
+
+fn starts(words: &[&str], said: &str) -> bool {
+    let mut words = words.iter();
+    said.split(' ').all(|s| words.next() == Some(&s))
 }
 
 fn words(text: &str) -> Vec<&str> {
@@ -168,92 +170,151 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         .filter(|s| !s.is_empty())
 }
 
-/// "word" and "excel" are everyday words too ("five word problems", "an Excel formula"):
-/// whether `w[i]`, a slice of `sentence`, names a file's format instead.
-fn names_format(sentence: &str, w: &[&str], i: usize) -> bool {
-    let next = w.get(i + 1).copied().unwrap_or_default();
-    if is(next, AS_FILE) {
-        return true;
-    }
-    // "I made up a new word."
-    if w[..i].windows(2).any(|pair| pair == ["made", "up"]) {
-        return false;
-    }
-    let end = w[i].as_ptr() as usize - sentence.as_ptr() as usize + w[i].len();
-    let ends = !sentence[end..]
+/// Whether no other word runs on from `word`, a slice of `sentence`.
+fn ends(sentence: &str, word: &str) -> bool {
+    let end = word.as_ptr() as usize - sentence.as_ptr() as usize + word.len();
+    !sentence[end..]
         .trim_start()
-        .starts_with(char::is_alphanumeric);
-    let after_as = i > 0 && matches!(w[i - 1], "as" | "като");
-    ends || is(next, HERE)
-        || next == "for" && w.get(i + 2) == Some(&"you")
-        || after_as && is(next, PREPOSITION)
+        .starts_with(char::is_alphanumeric)
 }
 
-/// "Here is your Word file", "ето го като Word".
-fn handed_over(w: &[&str]) -> bool {
+/// The last word of the file that `w[i]` begins to name, if it plainly names one.
+fn file_at(sentence: &str, w: &[&str], i: usize, documents: bool) -> Option<usize> {
+    let word = w[i];
+    let noun = w.get(i + 1).is_some_and(|next| is(next, FILE_NOUN));
+    let before = |n: usize| i.checked_sub(n).map_or("", |j| w[j]);
+    let as_format = matches!(before(1), "as" | "като") || before(1) == "a" && before(2) == "as";
+    let named = if is(word, APP) {
+        noun || as_format
+    } else {
+        is(word, FORMAT) || is(word, FILE) || documents && is(word, DOCUMENT)
+    };
+    if !named {
+        return None;
+    }
+    let last = i + usize::from(noun && (is(word, APP) || is(word, FORMAT)));
+    let runs_on = !ends(sentence, w[last])
+        && w.get(last + 1)
+            .is_some_and(|next| !(is(next, PREPOSITION) || is(next, HERE) || is(next, AFTER_FILE)));
+    (!runs_on).then_some(last)
+}
+
+/// "Here is your Word file", "ето ти файла за сваляне".
+fn handed_over(sentence: &str, w: &[&str]) -> bool {
     w.iter().enumerate().any(|(i, word)| {
         let from = match *word {
             "ето" | "here's" => i + 1,
             "here" if matches!(w.get(i + 1), Some(&("is" | "are" | "it"))) => i + 2,
             _ => return false,
         };
-        let near = &w[from..w.len().min(from + 5)];
-        let as_format = near.iter().enumerate().any(|(j, word)| {
-            let before = |n: usize| j.checked_sub(n).map_or("", |k| near[k]);
-            let after = near.get(j + 1).copied().unwrap_or_default();
-            is(word, FORMAT)
-                && (matches!(before(1), "като" | "as")
-                    || matches!(before(1), "a" | "an" | "your")
-                        && (before(2) == "as"
-                            || matches!(after, "" | "file" | "document" | "version" | "copy")))
-        });
-        let download = has(w, DOWNLOAD) && (has(near, FILE) || has(near, FORMAT));
-        as_format || download
-    })
-}
-
-/// "The file is ready", "документът е прикачен".
-fn said_ready(w: &[&str], here: bool) -> bool {
-    let thing = has(w, FILE) || has(w, FORMAT);
-    (thing || has(w, DOCUMENT))
-        && [
-            "is attached",
-            "is now attached",
-            "attached below",
-            "attached here",
-            "е прикачен",
-            "е прикачена",
-            "прикачен е",
-            "прикачена е",
-            "е приложен",
-            "приложен е",
-        ]
-        .iter()
-        .any(|s| phrase(w, s))
-        || thing
-            && ["is ready", "е готов", "е готова", "готов е", "готова е"]
+        let skipped = w[from.min(w.len())..]
+            .iter()
+            .take_while(|word| matches!(**word, "it" | "a" | "an" | "your" | "го" | "ти" | "ви"))
+            .count();
+        let first = from + skipped;
+        let yours = *word == "ето"
+            || w[from..first]
                 .iter()
-                .any(|s| phrase(w, s))
-        || thing && has(w, DOWNLOAD) && here && has(w, &["ready", "available", "готов*"])
-}
-
-/// One of `verbs` said of a file: the thing comes soon after, with no preposition between,
-/// so "I made changes to the file" is not "I made a file".
-fn made(w: &[&str], verbs: &[&str], things: &[&[&str]]) -> bool {
-    verbs.iter().any(|verb| {
-        let verb: Vec<&str> = verb.split(' ').collect();
-        w.windows(verb.len()).enumerate().any(|(i, said)| {
-            said == verb.as_slice()
-                && w[i + verb.len()..]
+                .any(|word| matches!(*word, "a" | "an" | "your"));
+        (from..w.len().min(from + 6)).any(|j| {
+            let Some(last) = file_at(sentence, w, j, false) else {
+                return false;
+            };
+            let format = is(w[j], FORMAT) || is(w[j], APP);
+            // "Here's the plan as a PDF", not "here are tips for saving as PDF".
+            let as_format = format
+                && (*word == "ето" || matches!(w.get(from), Some(&("it" | "the" | "your"))))
+                && w[from..j].iter().any(|w| matches!(*w, "as" | "като"))
+                && !w[from..j]
                     .iter()
-                    .take(5)
-                    .take_while(|word| !is(word, PREPOSITION))
-                    .any(|word| things.iter().any(|thing| is(word, thing)))
+                    .any(|w| is(w, PREPOSITION) || is(w, SAVING));
+            let rest = &w[last + 1..];
+            let download = ["за сваляне", "за изтегляне", "for download", "to download"]
+                .iter()
+                .any(|said| starts(rest, said))
+                && (ends(sentence, w[last + 2]) || w.get(last + 3).is_some_and(|w| is(w, HERE)));
+            format && yours && j == first || as_format || download
         })
     })
 }
 
-fn sentence_claim(sentence: &str, drafting: bool, linked: bool) -> Option<Claim> {
+/// "The file is ready", "документът е прикачен": the whole sentence, so that "check
+/// that the file is ready" and "the file is attached to the email" are not heard.
+fn said_ready(sentence: &str, w: &[&str]) -> bool {
+    let mut i = w
+        .iter()
+        .take_while(|word| matches!(**word, "done" | "готово"))
+        .count();
+    i += usize::from(matches!(
+        w.get(i),
+        Some(&("your" | "the" | "вашият" | "твоят"))
+    ));
+    let Some(word) = w.get(i) else {
+        return false;
+    };
+    let noun = w.get(i + 1).is_some_and(|next| is(next, FILE_NOUN));
+    let file = is(word, FILE) || is(word, FORMAT) || is(word, APP) && noun;
+    if !(file || is(word, DOCUMENT)) {
+        return false;
+    }
+    let mut rest = &w[i + 1 + usize::from(noun)..];
+    if starts(rest, "за сваляне") || starts(rest, "за изтегляне") {
+        rest = &rest[2..];
+    }
+    let attached: &[&str] = &[
+        "is attached",
+        "is now attached",
+        "е прикачен",
+        "е прикачена",
+        "е приложен",
+    ];
+    let ready: &[&str] = if file {
+        &["is ready", "is now ready", "е готов", "е готова"]
+    } else {
+        &[]
+    };
+    attached.iter().chain(ready).any(|said| {
+        starts(rest, said)
+            && rest[said.split(' ').count()..].iter().all(|word| {
+                is(word, HERE)
+                    || is(word, DOWNLOAD)
+                    || matches!(
+                        *word,
+                        "for" | "to" | "за" | "now" | "this" | "reply" | "този" | "отговор"
+                    )
+            })
+    }) && !sentence.ends_with(':')
+}
+
+/// A download button said to be with a reply, not "under the video".
+fn button(sentence: &str, w: &[&str]) -> bool {
+    has(w, BUTTON)
+        && has(w, DOWNLOAD)
+        && w.iter().enumerate().any(|(i, word)| {
+            let rest = &w[i + 1..];
+            (is(word, HERE) || is(word, BACK))
+                && (ends(sentence, word)
+                    || starts(rest, "to download")
+                    || REPLY.iter().any(|said| starts(rest, said)))
+        })
+}
+
+/// One of `verbs` said of a file: the thing comes soon after, with no preposition between,
+/// so "I made changes to the file" is not "I made a file".
+fn made(sentence: &str, w: &[&str], verbs: &[&str], documents: bool) -> bool {
+    verbs.iter().any(|verb| {
+        let verb: Vec<&str> = verb.split(' ').collect();
+        w.windows(verb.len()).enumerate().any(|(i, said)| {
+            said == verb.as_slice()
+                && (i + verb.len()..w.len())
+                    .take(5)
+                    .take_while(|j| !is(w[*j], PREPOSITION))
+                    .any(|j| file_at(sentence, w, j, documents).is_some())
+        })
+    })
+}
+
+fn sentence_claim(sentence: &str, drafting: bool) -> Option<Claim> {
     if sentence.ends_with('?') || sentence.contains("http") || sentence.contains("n't") {
         return None;
     }
@@ -270,33 +331,19 @@ fn sentence_claim(sentence: &str, drafting: bool, linked: bool) -> Option<Claim>
             _ => otherwise,
         })
     };
-    // A reply that gives web addresses means those by "the link below".
-    let button = has(&w, BUTTON) && !(linked && has(&w, &["link", "линк*"]));
-    if button && has(&w, DOWNLOAD) && (here || back) {
+    if button(sentence, &w) {
         return place(Claim::Here);
     }
     // A drafted letter says "I have attached" in the person's voice, not Dancho's.
     if drafting {
         return None;
     }
-    let format = has(&w, FORMAT);
-    let file = has(&w, FILE);
-    let thing = file || format;
-
-    if handed_over(&w) {
+    if handed_over(sentence, &w) || made(sentence, &w, &["прикачвам", "прилагам"], false)
+    {
         return place(Claim::Here);
     }
-
-    if has(&w, &["прикачвам", "прилагам"]) && thing {
-        return place(Claim::Here);
-    }
-    let formats: Vec<&str> = (0..w.len())
-        .map(|i| match w[i] {
-            "word" | "excel" if !names_format(sentence, &w, i) => "",
-            word => word,
-        })
-        .collect();
     let attached = made(
+        sentence,
         &w,
         &[
             "прикачих",
@@ -305,9 +352,10 @@ fn sentence_claim(sentence: &str, drafting: bool, linked: bool) -> Option<Claim>
             "i've attached",
             "i have attached",
         ],
-        &[FILE, FORMAT, DOCUMENT],
+        true,
     ) || made(
-        &formats,
+        sentence,
+        &w,
         &[
             "създадох",
             "направих",
@@ -326,17 +374,9 @@ fn sentence_claim(sentence: &str, drafting: bool, linked: bool) -> Option<Claim>
             "i have created",
             "i have generated",
         ],
-        &[FILE, FORMAT],
+        false,
     );
-    if attached {
-        return place(Claim::Earlier);
-    }
-
-    // "The file that is attached" is one the person sent.
-    if has(&w, &["that", "which", "който", "която", "което"]) {
-        return None;
-    }
-    if said_ready(&w, here) {
+    if attached || said_ready(sentence, &w) {
         return place(Claim::Earlier);
     }
     None
@@ -350,9 +390,8 @@ pub fn claim(text: &str) -> Option<Claim> {
             .iter()
             .any(|start| line.starts_with(start))
     });
-    let linked = text.contains("http");
     sentences(&text)
-        .filter_map(|s| sentence_claim(s, drafting, linked))
+        .filter_map(|s| sentence_claim(s, drafting))
         .reduce(|a, b| if a == Claim::Here { a } else { b })
 }
 
@@ -419,17 +458,11 @@ mod tests {
             "I've attached the document.",
             "I created a PDF with the timetable.",
             "I've prepared a Word file with the recipe.",
-            "I created an Excel spreadsheet with the costs.",
             "I made you a Word document.",
-            "I've created an Excel.",
             "I created it as Word, with the whole plan.",
             "I prepared it as Word for printing.",
-            "I made a Word with the timetable.",
-            "Подготвих Excel таблица с разходите.",
             "Направих ти Word документ.",
             "Подготвих го като Word за печат.",
-            "Създадох Excel.",
-            "Изготвих Word с програмата.",
             "Your file is ready.",
             "Бутонът за изтегляне е под предишния отговор.",
             "The download button is under the previous reply.",
@@ -478,6 +511,62 @@ mod tests {
         ] {
             assert_eq!(claim(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn ordinary_talk_of_files_words_and_readiness_is_no_claim() {
+        let heard: Vec<&str> = [
+            "Make sure the file is ready before printing.",
+            "Check that your file is ready.",
+            "Here's a word:\n\nserendipity",
+            "Here is a word.",
+            "I created a new word",
+            "I made an Excel table below",
+            "Your Excel formula is ready",
+            "I've attached the Excel formula",
+            "I created a file parser for you.",
+            "I made sure the file is saved.",
+            "I made the file smaller.",
+            "Here is the file:",
+            "Here is an example of a .docx",
+            "Here is a PDF reader.",
+            "A free PDF is available for download here.",
+            "The file is ready to be edited by your colleague.",
+            "The file is attached to the email from the bank.",
+            "A good Word file starts with clear headings.",
+            "Excel is ready for large tables.",
+            "There is a download button under the video.",
+            "Press the download button above the table to sort it.",
+            "I've prepared an Excel formula for the total.",
+            "Провери дали файлът е готов.",
+            "Увери се, че файлът е готов преди печат.",
+            "Ето една дума:\n\nуют",
+            "Ето ти нова word.",
+            "Създадох нова дума",
+            "Направих Excel таблица отдолу",
+            "Твоята Excel формула е готова",
+            "Прикачих Excel формулата",
+            "Прилагам формулата за Excel.",
+            "Приложих PDF стандарта.",
+            "Ето файла:",
+            "Файлът е готов за редакция от колегата.",
+            "Файлът е прикачен към писмото от банката.",
+            "Добрият Word файл започва с ясни заглавия.",
+            "Тук е готов всеки, който чака файла.",
+            "Безплатен PDF е готов за изтегляне тук от общината.",
+            "Бутонът за изтегляне под видеото е сив.",
+            "Подготвих Excel формула за сбора.",
+            "I made the file you sent shorter.",
+            "I made the PDF and Word files smaller.",
+            "Направих файла и папката по-подредени.",
+            "Here are some tips for saving as PDF.",
+            "Here's the trick: save it as a PDF.",
+            "Ето два съвета за експорт като PDF.",
+        ]
+        .into_iter()
+        .filter(|text| claim(text).is_some())
+        .collect();
+        assert!(heard.is_empty(), "taken as file claims: {heard:#?}");
     }
 
     #[test]

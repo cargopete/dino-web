@@ -2945,8 +2945,9 @@ impl Engine {
             .note("claimed a file that was not made; asked to make it");
         let first = draft.text.clone();
         let added = &draft.text[mark.min(draft.text.len())..];
-        // A short claim is replaced; a long one carries content that must stay.
-        if added.chars().count() <= SHORT_CLAIM_CHARS {
+        // A short claim is replaced; a long one carries content that must stay, and so
+        // does a continuation's, however short: it is the end of the answer.
+        if mark == 0 && added.chars().count() <= SHORT_CLAIM_CHARS {
             draft.text.truncate(mark);
         }
         let resume = std::mem::replace(&mut draft.resume, false);
