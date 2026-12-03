@@ -38,7 +38,23 @@ test("a request to make a PDF or Word file asks for it", () => {
   assert.deepEqual(missed("docx", [
     "Сега направи Word на български: чадър, вода", "направи ми Word файл", "Make me a Word document",
     "can you create a docx?", "Може ли да направиш един Word документ с рецептата?",
+    "Make a Word document and save it as pdf",
   ]), []);
+});
+
+test("long runs of blank space are read quickly", () => {
+  const slow = Object.entries({
+    newlines: "\n".repeat(20_000),
+    spaces: " ".repeat(20_000),
+    mixed: " \n\t\r\n  \n".repeat(3_000),
+  }).flatMap(([name, blank]) => {
+    const start = performance.now();
+    assert.equal(askedFormat(`Hello${blank}there`), null);
+    assert.equal(askedFormat(`${blank}Make me a PDF`), "pdf");
+    const ms = Math.round(performance.now() - start);
+    return ms < 500 ? [] : [`${name}: ${ms} ms`];
+  });
+  assert.deepEqual(slow, []);
 });
 
 test("a question or a mention of making a file does not ask for one", () => {

@@ -405,37 +405,44 @@ pub enum Format {
 pub fn asked_format(question: &str) -> Option<Format> {
     let lower = question.to_lowercase();
     let w = words(&lower);
-    w.iter()
-        .enumerate()
-        .find_map(|(i, word)| {
-            let format = match *word {
-                "pdf" => Format::Pdf,
-                "word" | "docx" => Format::Docx,
-                _ => return None,
-            };
-            let before = |n: usize| i.checked_sub(n).map_or("", |j| w[j]);
-            let preposed = match before(1) {
-                "a" | "an" | "ms" => matches!(before(2), "as" | "in" | "into" | "to" | "a" | "an"),
-                "as" | "in" | "into" | "to" | "като" | "във" | "в" | "на" | "формат" => {
-                    true
-                }
-                _ => false,
-            };
-            let please =
-                format == Format::Pdf && matches!(w.get(i + 1), Some(&("please" | "моля")));
-            let problem = w.get(i + 1).is_some_and(|next| next.starts_with("problem"));
-            ((preposed || please) && !problem).then_some(format)
-        })
-        .or_else(|| {
-            lower
-                .replace(" .", " ")
-                .split([',', ';', ':', '(', ')', '\n', '.', '!', '?', '…'])
-                .find_map(|clause| asked_to_make(&words(clause)))
-        })
+    let preposed = w.iter().enumerate().find_map(|(i, word)| {
+        let format = match *word {
+            "pdf" => Format::Pdf,
+            "word" | "docx" => Format::Docx,
+            _ => return None,
+        };
+        let before = |n: usize| i.checked_sub(n).map_or("", |j| w[j]);
+        let preposed = match before(1) {
+            "a" | "an" | "ms" => matches!(before(2), "as" | "in" | "into" | "to" | "a" | "an"),
+            "as" | "in" | "into" | "to" | "като" | "във" | "в" | "на" | "формат" => {
+                true
+            }
+            _ => false,
+        };
+        let please = format == Format::Pdf && matches!(w.get(i + 1), Some(&("please" | "моля")));
+        let problem = w.get(i + 1).is_some_and(|next| next.starts_with("problem"));
+        ((preposed || please) && !problem).then_some((i, format))
+    });
+    let mut offset = 0;
+    let made = lower
+        .replace(" .", " ")
+        .split([',', ';', ':', '(', ')', '\n', '.', '!', '?', '…'])
+        .find_map(|clause| {
+            let clause = words(clause);
+            let start = offset;
+            offset += clause.len();
+            asked_to_make(&clause).map(|(i, format)| (start + i, format))
+        });
+    // Whichever comes first in the message, as `askedFormat` has it.
+    preposed
+        .into_iter()
+        .chain(made)
+        .min_by_key(|&(at, _)| at)
+        .map(|(_, format)| format)
 }
 
 /// "make a PDF" as a request: the verb opens its clause, after polite words or an "and".
-fn asked_to_make(w: &[&str]) -> Option<Format> {
+fn asked_to_make(w: &[&str]) -> Option<(usize, Format)> {
     let in_list = |list: &str, word: &str| list.split(' ').any(|item| item == word);
     let bulgarian = "направи направиш направите направете създай създайте създадеш генерирай \
                      генерирайте изготви изготвиш изготвите";
@@ -479,7 +486,9 @@ fn asked_to_make(w: &[&str]) -> Option<Format> {
             _ => return None,
         };
         j += 1 + usize::from(named);
-        w.get(j).is_none_or(|x| in_list(tail, x)).then_some(format)
+        w.get(j)
+            .is_none_or(|x| in_list(tail, x))
+            .then_some((i, format))
     })
 }
 
@@ -655,6 +664,7 @@ mod tests {
                     "Make me a Word document",
                     "can you create a docx?",
                     "Може ли да направиш един Word документ с рецептата?",
+                    "Make a Word document and save it as pdf",
                 ][..],
             ),
             (

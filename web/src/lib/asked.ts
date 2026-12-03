@@ -21,7 +21,9 @@ const MAKE_WORD = [
 
 const first = (text: string, patterns: RegExp[]) => Math.min(...patterns.map((p) => text.search(p)).filter((at) => at >= 0));
 
-export function askedFormat(text: string): "pdf" | "docx" | null {
+export function askedFormat(raw: string): "pdf" | "docx" | null {
+  // LEAD backtracks quadratically over a run of blanks, so each run becomes one character first.
+  const text = raw.replace(/\s+/g, (run) => (run.includes("\n") ? "\n" : " "));
   const pdf = first(text, [PDF, ...MAKE_PDF]);
   const word = first(text, [WORD, ...MAKE_WORD]);
   if (pdf === Infinity && word === Infinity) return null;
