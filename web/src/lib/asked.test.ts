@@ -1,70 +1,35 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { askedFormat, isReport } from "./asked.ts";
 
-test("a report asked for as a file offers that file", () => {
-  assert.equal(askedFormat("Write a report on eigenvalues, SVD and PCA as a PDF"), "pdf");
-  assert.equal(askedFormat("write it up in pdf format"), "pdf");
-  assert.equal(askedFormat("Напиши доклад за x, y и z като PDF"), "pdf");
-  assert.equal(askedFormat("искам го в pdf"), "pdf");
-  assert.equal(askedFormat("направи го на PDF, моля"), "pdf");
-  assert.equal(askedFormat("Make me a study guide in Word"), "docx");
-  assert.equal(askedFormat("as a Word document please"), "docx");
-  assert.equal(askedFormat("Напиши есе като Word документ"), "docx");
-  assert.equal(askedFormat("искам го във Word"), "docx");
-  assert.equal(askedFormat("save it as .docx"), "docx");
+// The server's claims::asked_format reads the same file, so a case added here holds both to it.
+const cases: Record<string, string[]> = JSON.parse(readFileSync(new URL("./asked.cases.json", import.meta.url), "utf8"));
+
+test("the shared cases are read as the server reads them", () => {
+  const wrong = Object.entries(cases).flatMap(([format, texts]) =>
+    texts.filter((t) => (askedFormat(t) ?? "none") !== format).map((t) => `${t} => ${askedFormat(t)}`),
+  );
+  assert.deepEqual(wrong, []);
 });
 
-test("a file already sent is not a format asked for", () => {
-  assert.equal(askedFormat("Summarise this PDF"), null);
-  assert.equal(askedFormat("What does the PDF say about week 3?"), null);
-  assert.equal(askedFormat("Обобщи PDF-а от лекцията"), null);
-  assert.equal(askedFormat("Help me with these word problems"), null);
-  assert.equal(askedFormat("What does the PDF file say about it?"), null);
-  assert.equal(askedFormat("какво пише в PDF-а за матриците"), null);
-  assert.equal(askedFormat("Fix the formatting in this Word document"), null);
-  assert.equal(askedFormat("What is the longest word in English?"), null);
-  assert.equal(askedFormat("a report on x, y and z"), null);
-});
-
-test("a request to make a PDF or Word file asks for it", () => {
-  const missed = (format: "pdf" | "docx", texts: string[]) => texts.filter((t) => askedFormat(t) !== format);
-  assert.deepEqual(missed("pdf", [
-    "Сега направи PDF на български: чадър, вода, шапка", "направи PDF", "Make me a PDF", "make a PDF of this list",
-    "Can you create a PDF file with the recipe?", "OK, now generate me a PDF.", "Please make it a PDF",
-    "Може ли да направиш PDF?", "Направи ми го PDF, моля", "направете ми един PDF файл", "Преведи го и направи PDF",
-    "Translate this and make a PDF",
-  ]), []);
-  assert.deepEqual(missed("docx", [
-    "Сега направи Word на български: чадър, вода", "направи ми Word файл", "Make me a Word document",
-    "can you create a docx?", "Може ли да направиш един Word документ с рецептата?",
-    "Make a Word document and save it as pdf",
-  ]), []);
-});
-
-test("long runs of blank space are read quickly", () => {
+test("long runs of blank space or repeated words are read quickly", () => {
   const slow = Object.entries({
     newlines: "\n".repeat(20_000),
     spaces: " ".repeat(20_000),
     mixed: " \n\t\r\n  \n".repeat(3_000),
-  }).flatMap(([name, blank]) => {
+    and: "and ".repeat(10_000),
+    please: "please\n".repeat(5_000),
+    make: "make ".repeat(8_000),
+    dashes: `${"-".repeat(40_000)}x`,
+  }).flatMap(([name, run]) => {
     const start = performance.now();
-    assert.equal(askedFormat(`Hello${blank}there`), null);
-    assert.equal(askedFormat(`${blank}Make me a PDF`), "pdf");
+    askedFormat(`Hello ${run} there`);
+    assert.equal(askedFormat(`${run}\nMake me a PDF`), "pdf");
     const ms = Math.round(performance.now() - start);
-    return ms < 500 ? [] : [`${name}: ${ms} ms`];
+    return ms < 250 ? [] : [`${name}: ${ms} ms`];
   });
   assert.deepEqual(slow, []);
-});
-
-test("a question or a mention of making a file does not ask for one", () => {
-  assert.deepEqual([
-    "прочети този PDF", "why can't I open this PDF?", "don't make a PDF", "Do not make me a Word document",
-    "не прави PDF", "не искам да правиш PDF", "How do I make a PDF?", "How do I scan this and make a PDF?",
-    "Как да направя PDF?", "Защо не можеш да направиш PDF?", "Why can't you make a PDF?", "Did you make a PDF?",
-    "Той направи PDF и го изпрати", "I make a PDF every week", "make the PDF smaller", "направи PDF-а по-малък",
-    "make a PDF reader in Python", "make a word cloud", "make a word for happiness", "Make PDF files smaller",
-  ].filter((t) => askedFormat(t) !== null), []);
 });
 
 test("a reply is a report when it opens with a # title", () => {

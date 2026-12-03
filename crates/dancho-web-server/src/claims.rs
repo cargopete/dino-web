@@ -401,95 +401,168 @@ pub enum Format {
     Docx,
 }
 
-/// The format a message asks its answer in; mirrors `web/src/lib/asked.ts`.
-pub fn asked_format(question: &str) -> Option<Format> {
-    let lower = question.to_lowercase();
-    let w = words(&lower);
-    let preposed = w.iter().enumerate().find_map(|(i, word)| {
-        let format = match *word {
-            "pdf" => Format::Pdf,
-            "word" | "docx" => Format::Docx,
-            _ => return None,
-        };
-        let before = |n: usize| i.checked_sub(n).map_or("", |j| w[j]);
-        let preposed = match before(1) {
-            "a" | "an" | "ms" => matches!(before(2), "as" | "in" | "into" | "to" | "a" | "an"),
-            "as" | "in" | "into" | "to" | "като" | "във" | "в" | "на" | "формат" => {
-                true
-            }
-            _ => false,
-        };
-        let please = format == Format::Pdf && matches!(w.get(i + 1), Some(&("please" | "моля")));
-        let problem = w.get(i + 1).is_some_and(|next| next.starts_with("problem"));
-        ((preposed || please) && !problem).then_some((i, format))
-    });
-    let mut offset = 0;
-    let made = lower
-        .replace(" .", " ")
-        .split([',', ';', ':', '(', ')', '\n', '.', '!', '?', '…'])
-        .find_map(|clause| {
-            let clause = words(clause);
-            let start = offset;
-            offset += clause.len();
-            asked_to_make(&clause).map(|(i, format)| (start + i, format))
-        });
-    // Whichever comes first in the message, as `askedFormat` has it.
-    preposed
-        .into_iter()
-        .chain(made)
-        .min_by_key(|&(at, _)| at)
-        .map(|(_, format)| format)
+const MAKE_EN: &str = "make create generate produce prepare";
+const MAKE_BG: &str = "направи направиш направите направете създай създайте създадеш генерирай \
+                       генерирайте изготви изготвиш изготвите";
+const POLITE: &str = "please now then so ok okay also just and can could will would you сега моля \
+                      те хайде може можеш можете би ли да ми искам а и още";
+const AND: &str = "and и";
+const ASKING: &str = "how why if i when did does как защо ако когато";
+const NOT: &str = "not don don't dont never cannot can't won't не";
+const OBJECTS: [&str; 2] = [
+    "me us it this that them ми ни го я ги това",
+    "into a an one new ms един една нов",
+];
+const MADE_FILE: &str = "file document version copy файл документ";
+const TAIL: &str = "of from with for about on in out containing listing and please now too на от с \
+                    със за по и моля";
+const AS_EN: &str = "as in into to";
+const AS_BG: &str = "като в във на формат";
+
+fn listed(list: &str, word: &str) -> bool {
+    list.split_whitespace().any(|item| item == word)
 }
 
-/// "make a PDF" as a request: the verb opens its clause, after polite words or an "and".
-fn asked_to_make(w: &[&str]) -> Option<(usize, Format)> {
-    let in_list = |list: &str, word: &str| list.split(' ').any(|item| item == word);
-    let bulgarian = "направи направиш направите направете създай създайте създадеш генерирай \
-                     генерирайте изготви изготвиш изготвите";
-    let polite = "please now then so ok okay also just and can could will would you сега моля те \
-                  хайде може можеш можете би ли да ми искам а и още";
-    let file = "file document version copy файл документ";
-    let tail = "of from with for about on in out containing listing and please now too на от с \
-                със за по и моля";
-    w.iter().enumerate().find_map(|(i, verb)| {
-        let cyrillic = in_list(bulgarian, verb);
-        if !cyrillic && !in_list("make create generate produce prepare", verb) {
-            return None;
+/// What parts a word from the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Break {
+    None,
+    Comma,
+    Clause,
+}
+
+fn asked_words(text: &str) -> Vec<(&str, Break)> {
+    let part_of_word = |c: char| c.is_alphanumeric() || c == '-' || c == '\'';
+    let mut found = Vec::new();
+    let mut brk = Break::Clause;
+    let mut start = None;
+    let mut before = None;
+    let mut chars = text.char_indices().chain([(text.len(), ' ')]).peekable();
+    while let Some((at, c)) = chars.next() {
+        if part_of_word(c) {
+            start.get_or_insert(at);
+        } else {
+            if let Some(from) = start.take() {
+                let word = text[from..at].trim_matches(['-', '\'']);
+                if !word.is_empty() {
+                    found.push((word, brk));
+                    brk = Break::None;
+                }
+            }
+            match c {
+                ',' => brk = brk.max(Break::Comma),
+                '.' => {
+                    // Neither the point in "2.1" nor the one in ".docx" ends a clause.
+                    let after = chars.peek().map_or(' ', |&(_, c)| c);
+                    let number = before.is_some_and(char::is_numeric) && after.is_numeric();
+                    let extension = before.is_none_or(|c: char| c.is_whitespace() || c == '(')
+                        && after.is_alphabetic();
+                    if !number && !extension {
+                        brk = Break::Clause;
+                    }
+                }
+                ';' | ':' | '(' | ')' | '\n' | '!' | '?' | '…' => brk = Break::Clause,
+                _ => {}
+            }
         }
-        let lead = &w[..i];
-        let run = lead.iter().rev().take_while(|x| in_list(polite, x)).count();
-        let joined = lead[i - run..].iter().any(|x| in_list("and и", x))
-            && !in_list("how why if i как защо ако", lead[0])
-            && !lead.iter().any(|x| in_list("not don don't не", x));
-        if run < i && !joined {
-            return None;
+        before = Some(c);
+    }
+    found
+}
+
+/// The word `n` places on, if it is in the same clause as the one at `i`.
+fn ahead<'a>(w: &[(&'a str, Break)], i: usize, n: usize) -> Option<&'a str> {
+    let next = w.get(i + 1..=i + n)?;
+    next.iter()
+        .all(|&(_, brk)| brk == Break::None)
+        .then(|| w[i + n].0)
+}
+
+fn format_named(word: &str) -> Option<Format> {
+    match word {
+        "pdf" => Some(Format::Pdf),
+        "word" | "docx" => Some(Format::Docx),
+        _ => None,
+    }
+}
+
+/// "as a PDF", "като Word", "pdf, please": `w[i]` is the format.
+fn as_format(w: &[(&str, Break)], i: usize) -> Option<Format> {
+    let format = format_named(w[i].0)?;
+    let before = |n: usize| match i.checked_sub(n) {
+        Some(j) if w[j + 1..=i].iter().all(|&(_, brk)| brk == Break::None) => w[j].0,
+        _ => "",
+    };
+    let mut n = 1;
+    if format == Format::Docx && before(n) == "ms" {
+        n += 1;
+    }
+    if matches!(before(n), "a" | "an") {
+        n += 1;
+    }
+    let preposed = listed(AS_EN, before(n)) || n == 1 && listed(AS_BG, before(n));
+    let please = format == Format::Pdf
+        && w.get(i + 1)
+            .is_some_and(|&(next, brk)| brk < Break::Clause && matches!(next, "please" | "моля"));
+    let problem = ahead(w, i, 1).is_some_and(|next| next.starts_with("problem"));
+    ((preposed || please) && !problem).then_some(format)
+}
+
+/// The file asked for after the making verb at `w[i]`.
+fn made_file(w: &[(&str, Break)], i: usize, bulgarian: bool) -> Option<Format> {
+    let mut n = 1;
+    for skipped in OBJECTS {
+        for _ in 0..2 {
+            if ahead(w, i, n).is_some_and(|word| listed(skipped, word)) {
+                n += 1;
+            }
         }
-        let mut j = i + 1;
-        for skipped in [
-            "me us it this that them ми ни го я ги това",
-            "into a an one new ms един една нов",
-        ] {
-            j += w[j..]
-                .iter()
-                .take(2)
-                .take_while(|x| in_list(skipped, x))
-                .count();
+    }
+    let noun = ahead(w, i, n)?;
+    let format = format_named(noun)?;
+    let file = ahead(w, i, n + 1)
+        .is_some_and(|next| listed(MADE_FILE, next) || noun == "word" && next == "doc");
+    // A bare "word" is an English noun ("make a word for it"); after a Bulgarian verb it is the program.
+    if noun == "word" && !file && !bulgarian {
+        return None;
+    }
+    ahead(w, i, n + 1 + usize::from(file))
+        .is_none_or(|tail| listed(TAIL, tail))
+        .then_some(format)
+}
+
+/// The format a message asks its answer in. `web/src/lib/asked.ts` is the same scan, and
+/// `asked.cases.json` beside it holds both to one set of cases.
+pub fn asked_format(question: &str) -> Option<Format> {
+    let lower = question.to_lowercase().replace('’', "'");
+    let w = asked_words(&lower);
+    // The clause before the word in hand: "make" is a request only after polite words, or after
+    // an "and" in a clause that neither asks about it nor refuses it.
+    let (mut first, mut count, mut polite, mut and, mut negated) = ("", 0, 0, false, false);
+    for (i, &(word, brk)) in w.iter().enumerate() {
+        if brk != Break::None {
+            (first, count, polite, and, negated) = (word, 0, 0, false, false);
         }
-        let noun = *w.get(j)?;
-        let named = w
-            .get(j + 1)
-            .is_some_and(|x| in_list(file, x) || (noun == "word" && *x == "doc"));
-        let format = match noun {
-            "pdf" => Format::Pdf,
-            "docx" => Format::Docx,
-            "word" if named || cyrillic => Format::Docx,
-            _ => return None,
-        };
-        j += 1 + usize::from(named);
-        w.get(j)
-            .is_none_or(|x| in_list(tail, x))
-            .then_some((i, format))
-    })
+        let bulgarian = listed(MAKE_BG, word);
+        if (bulgarian || listed(MAKE_EN, word))
+            && (polite == count || and && !negated && !listed(ASKING, first))
+            && let Some(format) = made_file(&w, i, bulgarian)
+        {
+            return Some(format);
+        }
+        if let Some(format) = as_format(&w, i) {
+            return Some(format);
+        }
+        count += 1;
+        if listed(POLITE, word) {
+            polite += 1;
+            and |= listed(AND, word);
+        } else {
+            (polite, and) = (0, false);
+        }
+        negated |= listed(NOT, word);
+    }
+    None
 }
 
 /// A reply written as a document, which the page can hand over as a file; as `isReport` does.
@@ -637,75 +710,26 @@ mod tests {
     }
 
     #[test]
-    fn a_request_to_make_a_file_is_read_as_the_page_reads_it() {
-        for (format, texts) in [
-            (
-                Some(Format::Pdf),
-                &[
-                    "Сега направи PDF на български: чадър, вода, шапка",
-                    "направи PDF",
-                    "Make me a PDF",
-                    "make a PDF of this list",
-                    "Can you create a PDF file with the recipe?",
-                    "OK, now generate me a PDF.",
-                    "Please make it a PDF",
-                    "Може ли да направиш PDF?",
-                    "Направи ми го PDF, моля",
-                    "направете ми един PDF файл",
-                    "Преведи го и направи PDF",
-                    "Translate this and make a PDF",
-                ][..],
-            ),
-            (
-                Some(Format::Docx),
-                &[
-                    "Сега направи Word на български: чадър, вода",
-                    "направи ми Word файл",
-                    "Make me a Word document",
-                    "can you create a docx?",
-                    "Може ли да направиш един Word документ с рецептата?",
-                    "Make a Word document and save it as pdf",
-                ][..],
-            ),
-            (
-                None,
-                &[
-                    "прочети този PDF",
-                    "why can't I open this PDF?",
-                    "don't make a PDF",
-                    "Do not make me a Word document",
-                    "не прави PDF",
-                    "не искам да правиш PDF",
-                    "How do I make a PDF?",
-                    "How do I scan this and make a PDF?",
-                    "Как да направя PDF?",
-                    "Защо не можеш да направиш PDF?",
-                    "Why can't you make a PDF?",
-                    "Did you make a PDF?",
-                    "Той направи PDF и го изпрати",
-                    "I make a PDF every week",
-                    "make the PDF smaller",
-                    "направи PDF-а по-малък",
-                    "make a PDF reader in Python",
-                    "make a word cloud",
-                    "make a word for happiness",
-                    "Make PDF files smaller",
-                ][..],
-            ),
-        ] {
-            for text in texts {
-                assert_eq!(asked_format(text), format, "{text}");
-            }
-        }
+    fn the_shared_cases_are_read_as_the_page_reads_them() {
+        let cases: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(include_str!("../../../web/src/lib/asked.cases.json")).unwrap();
+        let wrong: Vec<String> = cases
+            .iter()
+            .flat_map(|(format, texts)| texts.iter().map(move |text| (format, text)))
+            .filter_map(|(format, text)| {
+                let read = match asked_format(text) {
+                    Some(Format::Pdf) => "pdf",
+                    Some(Format::Docx) => "docx",
+                    None => "none",
+                };
+                (read != format).then(|| format!("{text} => {read}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
-    fn the_asked_format_and_a_report_are_read_as_the_page_reads_them() {
-        assert_eq!(asked_format("Напиши го като Word"), Some(Format::Docx));
-        assert_eq!(asked_format("Send it as a PDF"), Some(Format::Pdf));
-        assert_eq!(asked_format("pdf, please"), Some(Format::Pdf));
-        assert_eq!(asked_format("Summarise this PDF"), None);
-        assert_eq!(asked_format("help me in word problems"), None);
+    fn a_report_opens_with_a_title() {
         assert!(is_report("# Лимонада\n\nЛимони."));
         assert!(!is_report("Лимонада\n\nЛимони."));
     }
