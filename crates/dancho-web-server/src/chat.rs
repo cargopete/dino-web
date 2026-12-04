@@ -6355,6 +6355,19 @@ fn read_done(result: Result<(String, String), String>, lang: Lang) -> tools::Don
     }
 }
 
+/// A redirected page is filed under where it ended; the address asked for was read too.
+fn read_as_asked(call: &ToolCall, sources: &mut [Source]) {
+    let asked = call.arguments["url"]
+        .as_str()
+        .and_then(|url| page_key(&tools::search::without_tracking(url)));
+    if asked.is_none() {
+        return;
+    }
+    for source in sources.iter_mut().filter(|s| page_key(&s.url) == asked) {
+        source.read = true;
+    }
+}
+
 /// A call's result for the model, and what the browser is to be told besides:
 /// a new memory, a file made or a picture drawn.
 fn settle(
@@ -6363,6 +6376,9 @@ fn settle(
     sources: &mut Vec<Source>,
     lang: Lang,
 ) -> (tools::Done, Option<Event>) {
+    if call.name == tools::FETCH && matches!(outcome, Outcome::Tool(tools::Raw::Page(_))) {
+        read_as_asked(call, sources);
+    }
     match outcome {
         Outcome::Tool(raw) => (tools::finish(raw, sources, lang), None),
         Outcome::Page(raw, picture) => {
@@ -7879,6 +7895,62 @@ pub(crate) mod tests {
         assert!(bg.contains("misspelling") && en.contains("misspelling"));
         assert!(bg.contains("not of a word or name they quote"));
         assert!(en.contains("not a site's front page") && en.contains("is at least two"));
+    }
+
+    fn cited_after_fetch(asked: &str, raw: tools::Raw) -> Vec<String> {
+        let searched = |url: &str| Source {
+            url: url.into(),
+            ..Source::default()
+        };
+        let mut sources = vec![
+            searched("https://books.example/tablet"),
+            searched("https://other.example/a"),
+        ];
+        let call = ToolCall {
+            id: "f1".into(),
+            name: tools::FETCH.into(),
+            arguments: json!({ "url": asked }),
+        };
+        settle(&call, Outcome::Tool(raw), &mut sources, Lang::En);
+        let text = "[1](https://books.example/tablet) [2](https://other.example/a)";
+        reply_text::cited_unread(text, &sources)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn landed() -> tools::Raw {
+        tools::Raw::Page(tools::fetch::Page {
+            url: "https://books.example/core/tablet".into(),
+            title: None,
+            text: "body".into(),
+            image: None,
+        })
+    }
+
+    #[test]
+    fn a_search_result_read_through_a_redirect_counts_as_read() {
+        for asked in [
+            "https://books.example/tablet",
+            "http://www.books.example/tablet/?utm_source=x#top",
+        ] {
+            assert_eq!(
+                cited_after_fetch(asked, landed()),
+                ["https://other.example/a"],
+                "{asked}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_search_result_not_read_is_still_cited_unread() {
+        let both = ["https://books.example/tablet", "https://other.example/a"];
+        let failed = tools::Raw::Failed("the page returned 403".into());
+        assert_eq!(cited_after_fetch(both[0], failed), both);
+        assert_eq!(
+            cited_after_fetch("https://books.example/tablet?page=2", landed()),
+            both
+        );
     }
 
     #[test]
