@@ -4300,7 +4300,7 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
                 ..Default::default()
             })
             .with_proofreader(crate::models::BACKUP)
-            .with_hedge_after(std::time::Duration::from_millis(30))
+            .with_answer_wait(std::time::Duration::from_millis(30))
             .with_files(store),
     );
     let images = if photo {
@@ -4369,7 +4369,7 @@ async fn a_continued_reply_is_proofread_by_the_level_that_was_asked() {
                 ..Default::default()
             })
             .with_proofreader(BACKUP)
-            .with_hedge_after(std::time::Duration::from_millis(30)),
+            .with_answer_wait(std::time::Duration::from_millis(30)),
     );
     let chat = new_chat(&app).await;
     send(
@@ -13639,14 +13639,13 @@ impl ModelSession for LateSession {
     }
 }
 
-/// Asks "hi" of Kimi with a Claude backup raced after 30 ms, the answer wait
-/// left long. Gives the reply, with its trace, and how long the reply took.
+/// Asks "hi" of Kimi with a Claude backup asked after an answer wait of 30 ms. Gives the reply, with its trace, and how long the reply took.
 async fn raced(lineup: Arc<Lineup>) -> (Value, std::time::Duration) {
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), lineup)
         .with_model(crate::models::KIMI.into())
         .with_claude(true)
-        .with_hedge_after(std::time::Duration::from_millis(30));
+        .with_answer_wait(std::time::Duration::from_millis(30));
     let app = api::router(engine);
     let chat = new_chat(&app).await;
     let started = std::time::Instant::now();
@@ -13682,8 +13681,10 @@ async fn sonnet_is_raced_against_a_silent_kimi_and_kimi_is_dropped() {
     let trace = &reply["trace"];
     assert_eq!(reply["instead_of"], "kimi-k3.1-pro", "{reply}");
     let notes = trace["notes"].to_string();
-    assert!(notes.contains("kimi-k3.1-pro silent for"), "{notes}");
-    // Kimi never answers and the answer wait is 20 s, so only dropping it ends the reply.
+    assert!(
+        notes.contains("kimi-k3.1-pro failed: no answer in 0 s"),
+        "{notes}"
+    );
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     assert_eq!(lineup.dropped.load(Ordering::SeqCst), 1);
     assert_eq!(trace["model"], "claude-sonnet-5.5");
@@ -13694,27 +13695,6 @@ async fn sonnet_is_raced_against_a_silent_kimi_and_kimi_is_dropped() {
         *lineup.scripted.models.lock().unwrap(),
         ["claude-sonnet-5.5"]
     );
-}
-
-#[tokio::test]
-async fn a_late_kimi_that_begins_first_still_answers() {
-    // Kimi begins at 150 ms; Sonnet, asked at 30 ms, never does.
-    let lineup = Arc::new(Lineup {
-        scripted: scripted(vec![vec![saying("From Kimi.")]]),
-        late: Mutex::new(VecDeque::from([
-            Some(std::time::Duration::from_millis(150)),
-            None,
-        ])),
-        dropped: Arc::default(),
-    });
-    let (reply, _) = raced(lineup.clone()).await;
-    let trace = &reply["trace"];
-    assert!(reply.get("instead_of").is_none(), "{reply}");
-    assert_eq!(trace["model"], "kimi-k3.1-pro");
-    assert_eq!(trace["race"]["won"], "kimi-k3.1-pro", "{trace}");
-    assert_eq!(trace["race"]["backup"], "claude-sonnet-5.5");
-    // Both sessions are gone: the beaten one at once, the winner after the reply.
-    assert_eq!(lineup.dropped.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -13747,7 +13727,6 @@ async fn slow_kimi(kimi: Option<std::time::Duration>, wait: std::time::Duration)
     let engine = Engine::new(pool, Tools::new(None), lineup)
         .with_model(crate::models::KIMI.into())
         .with_claude(true)
-        .with_hedge_after(std::time::Duration::from_millis(30))
         .with_answer_wait(wait);
     let app = api::router(engine);
     let chat = new_chat(&app).await;

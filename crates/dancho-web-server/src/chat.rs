@@ -101,13 +101,9 @@ const MAX_PAGE_VIEWS: usize = 4;
 /// After this long, a reply searches and reads no more and answers with what it
 /// has. Kimi otherwise kept researching for up to three and a half minutes.
 const RESEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
-/// How long a model with a backup may leave the question unanswered before the
-/// backup is asked. Moonshot held an overloaded request a minute, five times.
+/// How long a model with a backup may leave the question unanswered before it
+/// is given up and the backup is asked. Moonshot held an overloaded request a minute, five times.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-/// How long a model with a backup may keep its first request silent before the
-/// backup is asked alongside it. Kimi began within 6.7 s in 69 of 74 healthy
-/// project replies (measured 2026-11-19); the rest took 11 s or never came.
-const HEDGE_AFTER: std::time::Duration = std::time::Duration::from_secs(7);
 /// How long a model may go without sending anything, mid-reply, before the reply
 /// is given up: a research reply once hung twenty minutes on a stalled stream.
 const STREAM_IDLE: std::time::Duration = std::time::Duration::from_mins(5);
@@ -252,7 +248,6 @@ pub struct Engine {
     pub daily_images: u32,
     research_budget: std::time::Duration,
     answer_wait: std::time::Duration,
-    hedge_after: std::time::Duration,
     stream_idle: std::time::Duration,
     first_event_wait: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
@@ -1020,7 +1015,6 @@ impl Engine {
             daily_images: u32::MAX,
             research_budget: RESEARCH_BUDGET,
             answer_wait: ANSWER_WAIT,
-            hedge_after: HEDGE_AFTER,
             stream_idle: STREAM_IDLE,
             first_event_wait: FIRST_EVENT_WAIT,
             busy: Arc::default(),
@@ -1169,13 +1163,6 @@ impl Engine {
     #[must_use]
     pub fn with_answer_wait(mut self, wait: std::time::Duration) -> Self {
         self.answer_wait = wait;
-        self
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_hedge_after(mut self, after: std::time::Duration) -> Self {
-        self.hedge_after = after;
         self
     }
 
@@ -2222,7 +2209,7 @@ impl Engine {
             tried
         };
         let second = async {
-            let after = race.start_backup(self.hedge_after).await?;
+            let after = race.start_backup().await?;
             let tried = self
                 .attempt(
                     ask,
@@ -2262,12 +2249,6 @@ impl Engine {
         if let Ending::Failed(reason) = &primary.ending {
             tracing::warn!(chat = %ask.chat.id, "{} failed, {backup} answers: {reason}", primary.model);
             notes.push(format!("{} failed: {reason}", primary.model));
-        } else if won == backup {
-            notes.push(format!(
-                "{} silent for {:.1} s, so {backup} was asked alongside and answered first",
-                ask.model,
-                after.as_secs_f64()
-            ));
         }
         Ok((second, notes))
     }

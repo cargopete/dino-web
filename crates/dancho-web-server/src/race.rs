@@ -1,7 +1,7 @@
-//! A reply's first model and its backup racing to begin. The backup is asked
-//! only once the first has kept its opening request silent a while, and
-//! whichever sends something first writes the reply; the other is dropped
-//! before it has done anything.
+//! A reply's first model and its backup. The backup is asked only once the
+//! first has failed or run out its answer wait, never merely for being slow to
+//! start; if the first begins in the meantime it writes the reply and the
+//! backup is dropped before it has done anything.
 
 use std::time::Duration;
 
@@ -77,31 +77,22 @@ impl Race {
             .await;
     }
 
-    /// Waits until the backup should be asked: `after` past the primary's
-    /// opening request with nothing from it, or the primary gone. Gives how
-    /// long the primary had been silent, or `None` when it began first or the
-    /// backup is not to be asked.
-    pub async fn start_backup(&self, after: Duration) -> Option<Duration> {
+    /// Waits until the backup should be asked: the primary has ended without
+    /// beginning, by an error or by its answer wait. Silence alone does not
+    /// ask it, since the backup begins sooner than a slow primary would. Gives
+    /// how long the primary had been silent, or `None` when it began first or
+    /// the backup is not to be asked.
+    pub async fn start_backup(&self) -> Option<Duration> {
         let mut lap = self.lap.subscribe();
         loop {
             let now = *lap.borrow_and_update();
             if now.winner.is_some() || now.forgone {
                 return None;
             }
-            let silent = || now.asked.map_or(Duration::ZERO, |asked| asked.elapsed());
             if now.out {
-                return Some(silent());
+                return Some(now.asked.map_or(Duration::ZERO, |asked| asked.elapsed()));
             }
-            match now.asked {
-                Some(asked) => tokio::select! {
-                    () = tokio::time::sleep_until(asked + after) => {
-                        let now = *self.lap.borrow();
-                        return (now.winner.is_none() && !now.forgone).then(silent);
-                    }
-                    gone = lap.changed() => gone.ok()?,
-                },
-                None => lap.changed().await.ok()?,
-            }
+            lap.changed().await.ok()?;
         }
     }
 }
@@ -113,43 +104,29 @@ mod tests {
     const AFTER: Duration = Duration::from_millis(60);
 
     #[tokio::test]
-    async fn the_backup_waits_for_the_silence_after_the_opening_request() {
+    async fn silence_alone_never_asks_the_backup() {
         let race = Race::default();
-        let backup = race.start_backup(AFTER);
+        race.asked();
+        let backup = race.start_backup();
         tokio::pin!(backup);
         tokio::select! {
-            _ = &mut backup => panic!("asked before the primary was"),
+            _ = &mut backup => panic!("asked of a primary that had only been slow"),
             () = tokio::time::sleep(AFTER * 2) => {}
-        }
-        let asked = Instant::now();
-        race.asked();
-        assert!(backup.await.is_some());
-        assert!(asked.elapsed() >= AFTER);
-    }
-
-    #[tokio::test]
-    async fn a_primary_that_begins_keeps_the_backup_out() {
-        let race = Race::default();
-        race.asked();
-        let backup = race.start_backup(AFTER);
-        tokio::pin!(backup);
-        tokio::select! {
-            _ = &mut backup => panic!("too early"),
-            () = tokio::time::sleep(AFTER / 3) => {}
         }
         assert!(race.claim(Runner::Primary));
         assert!(backup.await.is_none());
-        assert!(!race.claim(Runner::Backup));
-        assert_eq!(race.winner(), Some(Runner::Primary));
     }
 
     #[tokio::test]
     async fn a_primary_that_fails_lets_the_backup_go_at_once() {
         let race = Race::default();
         race.asked();
-        race.give_up();
+        let backup = race.start_backup();
+        tokio::pin!(backup);
+        tokio::time::sleep(AFTER).await;
         let started = Instant::now();
-        assert!(race.start_backup(Duration::from_secs(60)).await.is_some());
+        race.give_up();
+        assert!(backup.await.is_some());
         assert!(started.elapsed() < AFTER);
     }
 
@@ -158,7 +135,7 @@ mod tests {
         let race = Race::default();
         race.forgo();
         race.give_up();
-        assert!(race.start_backup(AFTER).await.is_none());
+        assert!(race.start_backup().await.is_none());
     }
 
     #[tokio::test]
