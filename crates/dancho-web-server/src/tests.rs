@@ -13731,6 +13731,66 @@ async fn a_kimi_that_begins_in_time_is_never_raced() {
     assert_eq!(*lineup.scripted.models.lock().unwrap(), ["kimi-k3.1-pro"]);
 }
 
+/// Kimi's first event at `kimi`, the backup's at once, the answer wait `wait`.
+async fn slow_kimi(kimi: Option<std::time::Duration>, wait: std::time::Duration) -> Value {
+    let lineup = Arc::new(Lineup {
+        // A Kimi that never begins is made without a script.
+        scripted: scripted(if kimi.is_some() {
+            vec![vec![saying("From Kimi.")], vec![saying("From Claude.")]]
+        } else {
+            vec![vec![saying("From Claude.")]]
+        }),
+        late: Mutex::new(VecDeque::from([kimi, Some(std::time::Duration::ZERO)])),
+        dropped: Arc::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), lineup)
+        .with_model(crate::models::KIMI.into())
+        .with_claude(true)
+        .with_hedge_after(std::time::Duration::from_millis(30))
+        .with_answer_wait(wait);
+    let app = api::router(engine);
+    let chat = new_chat(&app).await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = send(&app, "GET", &format!("/api/admin/chats/{chat}"), None).await;
+    let detail: Value = serde_json::from_str(&body).unwrap();
+    detail["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn a_slow_kimi_still_writes_the_reply_though_the_backup_would_begin_first() {
+    // Kimi's first event at 0.4 s of a 2 s answer wait stands for 7 s of 20 s.
+    let reply = slow_kimi(
+        Some(std::time::Duration::from_millis(400)),
+        std::time::Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(reply["trace"]["model"], "kimi-k3.1-pro", "{reply}");
+    assert_eq!(reply["content"], "From Kimi.", "{reply}");
+    assert!(reply.get("instead_of").is_none(), "{reply}");
+}
+
+#[tokio::test]
+async fn a_kimi_that_never_answers_is_replaced_by_the_backup_once_the_wait_is_up() {
+    let reply = slow_kimi(None, std::time::Duration::from_millis(300)).await;
+    assert_eq!(reply["trace"]["model"], "claude-sonnet-5.5", "{reply}");
+    assert_eq!(reply["content"], "From Claude.", "{reply}");
+    assert_eq!(reply["instead_of"], "kimi-k3.1-pro", "{reply}");
+}
+
 /// A textbook marked as the reader marks a bookmarked PDF: chapters and
 /// sections from the bookmarks, subsections from the type size.
 fn outlined_textbook() -> String {
