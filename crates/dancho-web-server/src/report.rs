@@ -174,6 +174,8 @@ pub struct Trouble {
     pub slow_start: i64,
     /// The person said a spoken question was misheard.
     pub misheard: i64,
+    /// Nobody could proofread the reply: the provider failed, timed out or answered unreadably.
+    pub unproofread: i64,
     /// Whose replies those were, in the order met.
     pub users: Vec<String>,
 }
@@ -188,6 +190,7 @@ struct Troubled {
     unchecked: i64,
     slow_start: i64,
     misheard: i64,
+    unproofread: i64,
 }
 
 /// Among the replies started from `since` until `until`.
@@ -206,7 +209,9 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
          EXISTS(SELECT 1 FROM json_each(t.trace, '$.starts_ms') s \
           WHERE s.value > ?) AS slow_start, \
          EXISTS(SELECT 1 FROM json_each(t.trace, '$.notes') n \
-          WHERE n.value = ?) AS misheard \
+          WHERE n.value = ?) AS misheard, \
+         EXISTS(SELECT 1 FROM json_each(t.trace, '$.notes') n \
+          WHERE n.value LIKE ? || '%' OR n.value LIKE ? || '%') AS unproofread \
          FROM traces t JOIN messages m ON m.id = t.user_message_id \
          JOIN chats c ON c.id = m.chat_id JOIN users u ON u.id = c.user_id \
          WHERE json_extract(t.trace, '$.started_at') >= ? \
@@ -217,6 +222,8 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
     .bind(crate::figures::UNCHECKED)
     .bind(SLOW_START_MS)
     .bind(crate::api::MISHEARD)
+    .bind(crate::chat::PROOF_FAILED)
+    .bind(crate::chat::PROOF_UNREADABLE)
     .bind(since)
     .bind(until)
     .fetch_all(pool)
@@ -231,6 +238,7 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
             row.unchecked,
             row.slow_start,
             row.misheard,
+            row.unproofread,
         ];
         if flags.iter().sum::<i64>() == 0 {
             continue;
@@ -242,6 +250,7 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
         trouble.unchecked += row.unchecked;
         trouble.slow_start += row.slow_start;
         trouble.misheard += row.misheard;
+        trouble.unproofread += row.unproofread;
         if !trouble.users.contains(&row.user) {
             trouble.users.push(row.user);
         }
@@ -260,6 +269,7 @@ impl Trouble {
             (self.unchecked, "with unchecked figures"),
             (self.slow_start, "slow to start"),
             (self.misheard, "misheard"),
+            (self.unproofread, "unproofread"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
@@ -691,6 +701,7 @@ mod tests {
                 unchecked: 1,
                 slow_start: 1,
                 misheard: 1,
+                unproofread: 0,
                 users: vec!["carol".into(), "dave".into()],
             }
         );

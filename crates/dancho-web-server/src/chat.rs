@@ -124,6 +124,9 @@ const PLAN_CHARS: usize = 300;
 pub const DEFAULT_TITLE: &str = "New chat";
 const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Opus takes about 4 s on a usual reply; past this the reply goes out as written.
+/// What a trace note starts with when no proofreader read a reply; the morning report counts them.
+pub(crate) const PROOF_FAILED: &str = "proofreading failed";
+pub(crate) const PROOF_UNREADABLE: &str = "proofreading answer unreadable";
 const PROOF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 /// Measured against Opus's own ruling on 175 production replies (#356, scripts/bg-eval):
 /// 95% of its marks upheld, 3 of 80 clean replies flagged. Haiku and Sonnet did worse.
@@ -1660,7 +1663,7 @@ impl Engine {
                 &text,
                 (&sources, &[]),
                 lang,
-                (model, &ask.model),
+                (model, &ask.model, &said),
                 (finished, ask.call),
                 &mut recorder,
             )
@@ -1888,6 +1891,7 @@ impl Engine {
                 (
                     &job.model,
                     job.message.instead_of.as_ref().unwrap_or(&job.model),
+                    &draft.asked,
                 ),
                 (finished, false),
                 &mut draft.recorder,
@@ -2543,7 +2547,7 @@ impl Engine {
         text: &str,
         (sources, noted): (&[Source], &[&str]),
         lang: Lang,
-        (model, asked): (&str, &str),
+        (model, asked, question): (&str, &str, &str),
         (finished, call): (bool, bool),
         recorder: &mut Recorder,
     ) -> (String, Vec<String>, Option<String>) {
@@ -2558,7 +2562,7 @@ impl Engine {
                 let text = if call || (!flagged && crate::models::is_light(asked)) {
                     text
                 } else {
-                    self.proofread(text, flagged, recorder).await
+                    self.proofread(text, flagged, question, recorder).await
                 };
                 let left = reply_text::foreign_words(&text, lang);
                 if !left.is_empty() {
@@ -2692,8 +2696,16 @@ impl Engine {
     /// Claude marks the language errors in a finished Bulgarian reply and only
     /// those words are replaced; anything it cannot place safely stays as written.
     /// A `flagged` reply still holds a word in another script, so is read however short.
-    async fn proofread(&self, text: String, flagged: bool, recorder: &mut Recorder) -> String {
-        let opus = match &self.proofreader {
+    /// `question` is what the person asked: a copy they asked for word for word is
+    /// left alone, and so is any long line they pasted in.
+    async fn proofread(
+        &self,
+        text: String,
+        flagged: bool,
+        question: &str,
+        recorder: &mut Recorder,
+    ) -> String {
+        let first = match &self.proofreader {
             Some(model) => model.as_ref(),
             None if crate::models::is_offered(
                 crate::models::CLAUDE,
@@ -2708,67 +2720,118 @@ impl Engine {
         if !flagged && text.split_whitespace().count() < 15 {
             return text;
         }
-        let read = async {
-            let mut session = self
-                .sessions
-                .create(opus, PROOF_PROMPT.into(), Vec::new())
-                .map_err(|e| e.to_string())?;
-            let mut stream = session
-                .next(TurnInput::User {
-                    content: text.clone(),
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-            let (mut out, mut used) = (String::new(), crate::trace::Usage::default());
-            while let Some(event) = stream.next().await {
-                match event.map_err(|e| e.to_string())? {
-                    ModelEvent::TextDelta { text } => out.push_str(&text),
-                    ModelEvent::Usage { usage } => {
-                        used.input_tokens += usage.input_tokens;
-                        used.cached_input_tokens += usage.cached_input_tokens;
-                        used.output_tokens += usage.output_tokens;
-                    }
-                    _ => {}
-                }
-            }
-            Ok::<_, String>((out, used))
-        };
-        let (out, used) = match tokio::time::timeout(PROOF_TIMEOUT, read).await {
-            Ok(Ok(read)) => read,
-            Ok(Err(error)) => {
-                recorder.note(format!("proofreading failed: {error}"));
-                return text;
-            }
-            Err(_) => {
-                recorder.note("proofreading timed out");
-                return text;
-            }
-        };
-        let cost = crate::prices::cost(opus, &used).map_or(0.0, |c| c.usd);
-        let proofs: Option<Vec<reply_text::Proof>> = out
-            .find('[')
-            .zip(out.rfind(']'))
-            .and_then(|(start, end)| serde_json::from_str(&out[start..=end]).ok());
-        let Some(proofs) = proofs else {
-            recorder.note(format!("proofreading answer unreadable (${cost:.4})"));
+        if reply_text::asks_verbatim(question) {
+            recorder.note("proofreading skipped: verbatim copy asked");
             return text;
-        };
-        let (fixed, applied, refused) = reply_text::apply_proofs(&text, &proofs);
-        recorder.note(format!(
-            "proofread by {opus} (${cost:.4}): {} fixed{}{}",
-            applied.len(),
-            if applied.is_empty() {
-                String::new()
+        }
+        // The next proofreader on offer takes over from one that failed.
+        let mut candidates = vec![first];
+        if crate::models::is_offered(crate::models::CLAUDE, &self.default_model, self.offer) {
+            candidates.push(crate::models::CLAUDE);
+        }
+        if self.offer.claude {
+            candidates.push(crate::models::BACKUP);
+        }
+        let mut seen = Vec::new();
+        candidates.retain(|m| {
+            let new = !seen.contains(m);
+            seen.push(*m);
+            new
+        });
+        let mut failed: Vec<String> = Vec::new();
+        for model in candidates {
+            match self.proof_answer(model, &text).await {
+                Ok((Some(proofs), cost)) => {
+                    let pasted = reply_text::pasted_lines(question);
+                    let (proofs, theirs): (Vec<_>, Vec<_>) = proofs
+                        .into_iter()
+                        .partition(|p| !pasted.iter().any(|line| line.contains(p.text.as_str())));
+                    let mut refused: Vec<String> = theirs
+                        .iter()
+                        .map(|p| format!("{} → {} (pasted by the user)", p.text, p.fix))
+                        .collect();
+                    let (fixed, applied, more) = reply_text::apply_proofs(&text, &proofs);
+                    refused.extend(more);
+                    if !failed.is_empty() {
+                        recorder.note(format!(
+                            "proofreader failed: {}; {model} proofread instead",
+                            failed.join("; ")
+                        ));
+                    }
+                    recorder.note(format!(
+                        "proofread by {model} (${cost:.4}): {} fixed{}{}",
+                        applied.len(),
+                        if applied.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", applied.join("; "))
+                        },
+                        if refused.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; refused: {}", refused.join("; "))
+                        },
+                    ));
+                    return fixed;
+                }
+                Ok((None, cost)) => {
+                    recorder.note(format!("{PROOF_UNREADABLE} (${cost:.4})"));
+                    return text;
+                }
+                Err(error) => failed.push(format!("{model}: {error}")),
+            }
+        }
+        recorder.note(format!("{PROOF_FAILED}: {}", failed.join("; ")));
+        text
+    }
+
+    /// One proofreader's answer, read again once if it was not the JSON array.
+    /// `Err` is the provider failing or running out of time; `None` an answer
+    /// that stayed unreadable. The cost is of both tries.
+    async fn proof_answer(
+        &self,
+        model: &str,
+        text: &str,
+    ) -> Result<(Option<Vec<reply_text::Proof>>, f64), String> {
+        let mut cost = 0.0;
+        for retry in [false, true] {
+            let content = if retry {
+                format!("{text}\n\nAnswer with the JSON array only.")
             } else {
-                format!(": {}", applied.join("; "))
-            },
-            if refused.is_empty() {
-                String::new()
-            } else {
-                format!("; refused: {}", refused.join("; "))
-            },
-        ));
-        fixed
+                text.to_owned()
+            };
+            let read = async {
+                let mut session = self
+                    .sessions
+                    .create(model, PROOF_PROMPT.into(), Vec::new())
+                    .map_err(|e| e.to_string())?;
+                let mut stream = session
+                    .next(TurnInput::User { content })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let (mut out, mut used) = (String::new(), crate::trace::Usage::default());
+                while let Some(event) = stream.next().await {
+                    match event.map_err(|e| e.to_string())? {
+                        ModelEvent::TextDelta { text } => out.push_str(&text),
+                        ModelEvent::Usage { usage } => {
+                            used.input_tokens += usage.input_tokens;
+                            used.cached_input_tokens += usage.cached_input_tokens;
+                            used.output_tokens += usage.output_tokens;
+                        }
+                        _ => {}
+                    }
+                }
+                Ok::<_, String>((out, used))
+            };
+            let (out, used) = tokio::time::timeout(PROOF_TIMEOUT, read)
+                .await
+                .map_err(|_| "timed out".to_owned())??;
+            cost += crate::prices::cost(model, &used).map_or(0.0, |c| c.usd);
+            if let Some(proofs) = reply_text::parse_proofs(&out) {
+                return Ok((Some(proofs), cost));
+            }
+        }
+        Ok((None, cost))
     }
 
     async fn rewrite(

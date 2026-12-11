@@ -746,10 +746,50 @@ pub fn bulgarian_typography(text: &str) -> String {
 /// One correction a proofreader proposed: `text` as it stands, `context` around it.
 #[derive(Debug, serde::Deserialize)]
 pub struct Proof {
+    #[serde(alias = "old")]
     pub text: String,
     #[serde(default)]
     pub context: String,
+    #[serde(alias = "new")]
     pub fix: String,
+}
+
+/// The first complete JSON array of corrections in an answer, wherever prose
+/// or other brackets stand before or after it.
+pub fn parse_proofs(answer: &str) -> Option<Vec<Proof>> {
+    answer.match_indices('[').find_map(|(at, _)| {
+        serde_json::Deserializer::from_str(&answer[at..])
+            .into_iter::<Vec<Proof>>()
+            .next()?
+            .ok()
+    })
+}
+
+/// Whether the person asked for a copy as written, which no one may correct.
+pub fn asks_verbatim(question: &str) -> bool {
+    let q = question.to_lowercase();
+    let has = |cues: &[&str]| cues.iter().any(|cue| q.contains(cue));
+    has(&[
+        "дословно",
+        "дума по дума",
+        "без да поправяш",
+        "без да редактираш",
+        "както е написано",
+        "verbatim",
+        "exactly as written",
+        "word for word",
+        "transcribe",
+    ]) || (q.contains("препиши") && q.contains("точно"))
+        || (q.contains("copy") && q.contains("exactly"))
+}
+
+/// The lines of a question long enough to be a passage the person pasted in.
+pub fn pasted_lines(question: &str) -> Vec<&str> {
+    question
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.chars().count() >= 20)
+        .collect()
 }
 
 /// Puts the proofreader's corrections into `text` where each is unambiguous and
