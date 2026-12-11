@@ -169,6 +169,8 @@ def main():
         for n, chat in enumerate(chats, 1):
             print(f"[{n}/{len(chats)}] {chat.get('title', '')[:60]}", file=sys.stderr)
             record = {"chat": chat["id"], "title": chat.get("title", "")}
+            if chat.get("check"):
+                record["check"] = chat["check"]
             if args.stored:
                 record["turns"] = stored_turns(chat)
             else:

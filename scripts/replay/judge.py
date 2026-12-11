@@ -88,12 +88,14 @@ def render_reply(label, turn):
     return "\n".join(lines)
 
 
-def prompt(earlier, question, a, b):
+def prompt(earlier, question, a, b, check=None):
     parts = []
     if earlier:
         parts.append("Earlier questions in this chat, for context:")
         parts.extend(f"- {q}" for q in earlier)
         parts.append("")
+    if check:
+        parts.append(f"A check this chat must pass; a reply that fails it is wrong, whatever else it does well:\n{check}\n")
     parts.append(f"The question:\n{question}\n")
     parts.append(render_reply("A", a))
     parts.append("")
@@ -155,7 +157,7 @@ def main():
                 swap = not a_first(args.seed, chat, index)
                 a, b = (y, x) if swap else (x, y)
                 try:
-                    verdict, usage = judge(client, prompt(earlier, x["question"], a, b))
+                    verdict, usage = judge(client, prompt(earlier, x["question"], a, b, left.get("check")))
                 except (anthropic.APIError, RuntimeError) as e:
                     print(f"{chat} turn {index}: {e}", file=sys.stderr)
                     earlier.append(x["question"])
