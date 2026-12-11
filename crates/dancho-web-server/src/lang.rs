@@ -326,3 +326,119 @@ impl Lang {
         }
     }
 }
+
+/// The longest opening that still reads as an instruction rather than material.
+const INSTRUCTION_MAX: usize = 300;
+
+/// A short instruction followed by a long pasted block (#475): the language of
+/// the instruction, which is the one to answer in. `None` when the message has
+/// no such shape, so the default rule applies.
+pub fn instruction_language(question: &str) -> Option<Lang> {
+    let text = question.trim();
+    let (instruction, material) = split_instruction(text)?;
+    if instruction.chars().filter(|c| c.is_alphabetic()).count() < 3 {
+        return None;
+    }
+    let (i, m) = (instruction.chars().count(), material.chars().count());
+    (i <= INSTRUCTION_MAX && m > 3 * i).then(|| Lang::of_text(instruction))
+}
+
+/// The line that makes the model answer in the instruction's language, when
+/// that differs from the language of the message as a whole.
+pub fn instruction_hint(question: &str) -> Option<&'static str> {
+    let lang = instruction_language(question)?;
+    if lang == Lang::of_text(question) {
+        return None;
+    }
+    Some(match lang {
+        Lang::En => {
+            "Reply in English: the user's own instruction is in English; the pasted text is material."
+        }
+        Lang::Bg => {
+            "Reply in Bulgarian: the user's own instruction is in Bulgarian; the pasted text is material."
+        }
+    })
+}
+
+/// The instruction and the material: the text outside fenced or quoted blocks
+/// against what is inside them, else the first paragraph or line against the rest.
+fn split_instruction(text: &str) -> Option<(&str, &str)> {
+    if text.contains("```") {
+        let mut parts = text.split("```");
+        let outside = parts.next()?;
+        let inside = parts.next()?;
+        if !outside.trim().is_empty() && !inside.trim().is_empty() {
+            return Some((outside.trim(), inside.trim()));
+        }
+    }
+    if let Some(at) = text.find("\n\n").or_else(|| text.find('\n')) {
+        let (first, rest) = text.split_at(at);
+        return Some((first.trim(), rest.trim()));
+    }
+    // One line: an instruction, a separator, then the paste.
+    let window = text
+        .char_indices()
+        .nth(INSTRUCTION_MAX)
+        .map_or(text.len(), |(at, _)| at);
+    let at = [": ", " - ", " \u{2013} ", " \u{2014} "]
+        .iter()
+        .filter_map(|sep| text[..window].find(sep).map(|at| (at, sep.len())))
+        .min()?;
+    Some((text[..at.0].trim(), text[at.0 + at.1..].trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BG_STORY: &str = "Беше късна есен и дъждът не спираше вече трети ден. Мария стоеше до прозореца и гледаше как улицата се пълни с вода, а в къщата миришеше на чай и стари книги. Някъде далеч се чу камбана.";
+    const EN_STORY: &str = "It was late autumn and the rain had not stopped for the third day. Maria stood by the window and watched the street fill with water, while the house smelled of tea and old books. Somewhere far away a bell rang.";
+
+    #[test]
+    fn english_instruction_over_a_long_bulgarian_paste() {
+        let text = format!("yo read my short story so far - {BG_STORY} {BG_STORY}");
+        assert_eq!(Lang::of_text(&text), Lang::Bg);
+        assert_eq!(instruction_language(&text), Some(Lang::En));
+        assert!(
+            instruction_hint(&text)
+                .unwrap()
+                .starts_with("Reply in English")
+        );
+        let lines = format!("read my short story so far\n\n{BG_STORY}");
+        assert_eq!(instruction_language(&lines), Some(Lang::En));
+    }
+
+    #[test]
+    fn bulgarian_instruction_over_a_long_english_paste() {
+        let text = format!("Прочети разказа ми дотук:\n{EN_STORY}\n{EN_STORY}");
+        assert_eq!(Lang::of_text(&text), Lang::En);
+        assert_eq!(instruction_language(&text), Some(Lang::Bg));
+        assert!(
+            instruction_hint(&text)
+                .unwrap()
+                .starts_with("Reply in Bulgarian")
+        );
+    }
+
+    #[test]
+    fn fenced_paste_is_material() {
+        let text = format!("what do you think of this?\n```\n{BG_STORY}\n```");
+        assert_eq!(instruction_language(&text), Some(Lang::En));
+    }
+
+    #[test]
+    fn pure_bulgarian_message_has_no_override() {
+        assert_eq!(instruction_language(BG_STORY), None);
+        assert_eq!(instruction_hint(BG_STORY), None);
+        let two = format!("Прочети това\n{BG_STORY}");
+        assert_eq!(instruction_hint(&two), None);
+    }
+
+    #[test]
+    fn english_question_quoting_one_bulgarian_word_needs_no_override() {
+        let text = "What does the word \"здравей\" mean, and how do I say it politely?";
+        assert_eq!(Lang::of_text(text), Lang::En);
+        assert_eq!(instruction_language(text), None);
+        assert_eq!(instruction_hint(text), None);
+    }
+}
