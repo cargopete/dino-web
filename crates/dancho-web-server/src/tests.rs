@@ -38,6 +38,9 @@ use crate::tools::search::Serper;
 
 type Script = Vec<Vec<ModelEvent>>;
 
+/// A turn that says this never finishes: a provider that does not answer.
+const HANG: &str = "\u{0}hang";
+
 struct Scripted {
     profile: ModelProfile,
     turns: VecDeque<Vec<ModelEvent>>,
@@ -53,6 +56,15 @@ impl ModelSession for Scripted {
     fn next(&mut self, input: TurnInput) -> ModelFuture<'_, ModelEventStream> {
         self.inputs.lock().unwrap().push(input);
         let events = self.turns.pop_front().expect("the script ran out");
+        if events
+            .iter()
+            .any(|e| matches!(e, ModelEvent::TextDelta { text } if text == HANG))
+        {
+            return Box::pin(async {
+                let stream: ModelEventStream = Box::pin(futures_util::stream::pending());
+                Ok(stream)
+            });
+        }
         Box::pin(async move {
             let stream: ModelEventStream =
                 Box::pin(futures_util::stream::iter(events.into_iter().map(Ok)));
@@ -4226,6 +4238,343 @@ async fn a_key_kept_only_for_proofreading_proofreads_on_the_model_named() {
         *factory.models.lock().unwrap(),
         [crate::models::DEFAULT, crate::models::BACKUP]
     );
+}
+
+const POEM: &str = "Зимата замразява реката тихо,\nнад селото седят сиви облаци дълго,\nвятърът пее и вие през комина,\nа огънят топли къщата ни цяла вечер.";
+
+/// A Bulgarian question answered with `reply`; then the proofreaders run `scripts`.
+/// Returns the stored reply, the trace, and the pool.
+async fn proof_case(
+    question: &str,
+    reply: &str,
+    scripts: Vec<Script>,
+    offer: crate::models::Offer,
+) -> (String, String, sqlx::SqlitePool, Arc<Factory>) {
+    proof_case_with(question, reply, scripts, offer, |engine| engine).await
+}
+
+/// [`proof_case`] with the engine set up further by `tune`.
+async fn proof_case_with(
+    question: &str,
+    reply: &str,
+    scripts: Vec<Script>,
+    offer: crate::models::Offer,
+    tune: impl FnOnce(Engine) -> Engine,
+) -> (String, String, sqlx::SqlitePool, Arc<Factory>) {
+    let mut all = vec![vec![saying(reply)]];
+    all.extend(scripts);
+    let factory = scripted(all);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(tune(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(offer),
+    ));
+    let id = new_chat(&app).await;
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{id}/messages"),
+        Some(json!({ "content": question, "lang": "bg" })),
+    )
+    .await;
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    (
+        done["content"].as_str().unwrap().to_owned(),
+        trace,
+        pool,
+        factory,
+    )
+}
+
+fn claude_offer() -> crate::models::Offer {
+    crate::models::Offer {
+        claude: true,
+        qwen: true,
+        ..Default::default()
+    }
+}
+
+/// #472: a poem asked for word for word came back with «замразява» changed.
+#[tokio::test]
+async fn a_copy_asked_word_for_word_is_not_proofread() {
+    let question =
+        format!("Препиши следното стихотворение дословно, без да поправяш нищо:\n{POEM}");
+    let (reply, trace, _, factory) = proof_case(
+        &question,
+        POEM,
+        vec![vec![saying(
+            r#"[{"old":"седят","new":"седи"},{"old":"замразява","new":"изсушава"}]"#,
+        )]],
+        claude_offer(),
+    )
+    .await;
+    assert_eq!(reply, POEM);
+    assert!(
+        trace.contains("proofreading skipped: verbatim copy asked"),
+        "{trace}"
+    );
+    assert_eq!(factory.models.lock().unwrap().len(), 1);
+}
+
+/// Even when the question does not say so, a line the person pasted stays as pasted.
+#[tokio::test]
+async fn a_line_the_person_pasted_is_not_proofread() {
+    let question = format!("Какво мислиш за това?\n{}", POEM.lines().nth(1).unwrap());
+    let (reply, trace, ..) = proof_case(
+        &question,
+        POEM,
+        vec![vec![saying(
+            r#"[{"old":"седят","new":"седи"},{"old":"замразява","new":"изсушава"}]"#,
+        )]],
+        claude_offer(),
+    )
+    .await;
+    assert!(reply.contains("над селото седят сиви"), "{reply}");
+    assert!(reply.contains("изсушава реката"), "{reply}");
+    assert!(
+        trace.contains("refused: седят → седи (pasted by the user)"),
+        "{trace}"
+    );
+}
+
+/// #473: prose and brackets after the array made the whole answer unreadable.
+#[tokio::test]
+async fn a_proof_answer_with_prose_after_the_array_is_read() {
+    let (reply, trace, ..) = proof_case(
+        "Разкажи ми за зимата",
+        POEM,
+        vec![vec![saying(
+            "[{\"old\":\"тихо\",\"new\":\"тихичко\"}]\n\nNote: [this] was fixed.",
+        )]],
+        claude_offer(),
+    )
+    .await;
+    assert!(reply.contains("тихичко"), "{reply}");
+    assert!(!trace.contains("unreadable"), "{trace}");
+}
+
+#[tokio::test]
+async fn an_unreadable_proof_answer_is_asked_for_again_once() {
+    let (reply, trace, _, factory) = proof_case(
+        "Разкажи ми за зимата",
+        POEM,
+        vec![
+            vec![saying("Няма какво да поправя.")],
+            vec![saying(r#"[{"old":"тихо","new":"тихичко"}]"#)],
+        ],
+        claude_offer(),
+    )
+    .await;
+    assert!(reply.contains("тихичко"), "{reply}");
+    assert!(!trace.contains("unreadable"), "{trace}");
+    assert_eq!(factory.models.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_failed_proofreader_gives_way_to_the_next_on_offer() {
+    // An empty script is a provider refusing the account. Sonnet is named, Opus is on offer.
+    let (reply, trace, _, factory) = proof_case_with(
+        "Разкажи ми за зимата",
+        POEM,
+        vec![vec![], vec![saying(r#"[{"old":"тихо","new":"тихичко"}]"#)]],
+        claude_offer(),
+        |e| e.with_proofreader(crate::models::BACKUP),
+    )
+    .await;
+    assert!(reply.contains("тихичко"), "{reply}");
+    assert!(
+        trace.contains(&format!(
+            "proofreader failed: {}: the provider refused the account: the model is unreachable: insufficient_quota; {} proofread instead",
+            crate::models::BACKUP,
+            crate::models::CLAUDE
+        )),
+        "{trace}"
+    );
+    assert_eq!(
+        *factory.models.lock().unwrap(),
+        [crate::models::DEFAULT, crate::models::CLAUDE]
+    );
+}
+
+#[tokio::test]
+async fn sonnet_is_not_asked_after_opus_unless_it_is_on_offer() {
+    let (reply, trace, _, factory) =
+        proof_case("Разкажи ми за зимата", POEM, vec![vec![]], claude_offer()).await;
+    assert_eq!(reply, POEM);
+    assert!(trace.contains("proofreading failed: "), "{trace}");
+    assert!(!trace.contains(crate::models::BACKUP), "{trace}");
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::DEFAULT]);
+}
+
+#[tokio::test]
+async fn the_proofreaders_are_the_one_named_then_the_other_claude_on_offer_without_repeats() {
+    use crate::models::{BACKUP, CLAUDE};
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = |offer, named: Option<&str>| {
+        let pool = pool.clone();
+        let e = Engine::new(pool, Tools::new(None), scripted(vec![])).with_offer(offer);
+        match named {
+            Some(m) => e.with_proofreader(m),
+            None => e,
+        }
+    };
+    assert_eq!(engine(claude_offer(), None).proof_models(), [CLAUDE]);
+    assert_eq!(
+        engine(claude_offer(), Some(CLAUDE)).proof_models(),
+        [CLAUDE]
+    );
+    assert_eq!(
+        engine(claude_offer(), Some(BACKUP)).proof_models(),
+        [BACKUP, CLAUDE]
+    );
+    // Without Claude on offer only the one named is left, and with none, nobody.
+    assert_eq!(
+        engine(crate::models::Offer::default(), Some(BACKUP)).proof_models(),
+        [BACKUP]
+    );
+    assert_eq!(
+        engine(crate::models::Offer::default(), None).proof_models(),
+        Vec::<&str>::new()
+    );
+}
+
+#[tokio::test]
+async fn when_every_proofreader_fails_the_reply_stands_and_the_report_counts_it() {
+    let (reply, trace, pool, _) = proof_case_with(
+        "Разкажи ми за зимата",
+        POEM,
+        vec![vec![], vec![]],
+        claude_offer(),
+        |e| e.with_proofreader(crate::models::BACKUP),
+    )
+    .await;
+    assert_eq!(reply, POEM);
+    assert!(trace.contains("proofreading failed: "), "{trace}");
+    assert!(trace.contains(crate::models::BACKUP), "{trace}");
+    assert!(trace.contains(crate::models::CLAUDE), "{trace}");
+    let day = crate::report::trouble(&pool, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(day.unproofread, 1);
+}
+
+/// The retry asks for the array in the system prompt; the content is still the reply.
+#[tokio::test]
+async fn the_retry_sends_the_exact_reply_as_content() {
+    let (_, _, _, factory) = proof_case(
+        "Разкажи ми за зимата",
+        POEM,
+        vec![vec![saying("Няма какво да поправя.")], vec![saying("[]")]],
+        claude_offer(),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap();
+    let contents: Vec<&str> = inputs
+        .iter()
+        .filter_map(|i| match i {
+            TurnInput::User { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    // The question, then the first try and the retry.
+    assert_eq!(contents.len(), 3, "{contents:?}");
+    assert_eq!(contents[1], POEM);
+    assert_eq!(contents[2], POEM);
+    assert!(factory.prompt.lock().unwrap().contains("JSON array only"));
+}
+
+#[test]
+fn only_a_copying_verb_with_an_exactness_cue_asks_for_a_verbatim_copy() {
+    use crate::reply_text::asks_verbatim;
+    assert!(asks_verbatim("Препиши дословно: тихо вали снегът"));
+    assert!(asks_verbatim("Copy this word for word, please"));
+    assert!(asks_verbatim("Repeat it verbatim"));
+    assert!(!asks_verbatim("Какво значи дословно \"carpe diem\"?"));
+    assert!(!asks_verbatim(
+        "Препиши ми есето, а после кажи точно колко думи има"
+    ));
+    assert!(!asks_verbatim("What does verbatim mean?"));
+}
+
+/// One deadline covers every model and retry, not 25 s for each try.
+#[tokio::test]
+async fn a_proofreader_that_never_answers_holds_the_reply_for_one_deadline_only() {
+    let limit = std::time::Duration::from_millis(400);
+    let began = std::time::Instant::now();
+    let (reply, trace, pool, factory) = proof_case_with(
+        "Разкажи ми за зимата",
+        POEM,
+        vec![vec![saying(HANG)], vec![saying(HANG)], vec![saying(HANG)]],
+        claude_offer(),
+        |e| {
+            e.with_proofreader(crate::models::BACKUP)
+                .with_proof_timeout(limit)
+        },
+    )
+    .await;
+    // Four tries (two models, two each) at the full limit would take four limits;
+    // the loose bound keeps a loaded machine from failing it, the call count below is exact.
+    assert!(began.elapsed() < limit * 30, "{:?}", began.elapsed());
+    assert_eq!(reply, POEM);
+    assert!(trace.contains("proofreading timed out"), "{trace}");
+    assert!(trace.contains(crate::models::BACKUP), "{trace}");
+    // #473: a timeout is counted in the morning report like the other failures.
+    let day = crate::report::trouble(&pool, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(day.unproofread, 1);
+    // The reply's own model and the first try: no retry, no second model.
+    assert_eq!(
+        *factory.models.lock().unwrap(),
+        [crate::models::DEFAULT, crate::models::BACKUP]
+    );
+}
+
+/// A one-line question is not a pasted passage: its corrections are applied.
+#[tokio::test]
+async fn an_ordinary_one_line_question_does_not_block_a_correction() {
+    let reply = "Черноморието се е образувало преди милиони години, когато водите на океана са навлезли в тесния проход при Босфора и са запълнили басейна.";
+    let (fixed, trace, ..) = proof_case(
+        "Напиши ми есе за Черно море и как се е образувало",
+        reply,
+        vec![vec![saying(
+            r#"[{"text":"Черноморието","context":"Черноморието се е образувало","fix":"Черноморие"},{"text":"","fix":"x"}]"#,
+        )]],
+        claude_offer(),
+    )
+    .await;
+    assert!(fixed.starts_with("Черноморие се е"), "{fixed}");
+    assert!(!trace.contains("pasted by the user"), "{trace}");
+}
+
+#[test]
+fn only_a_whole_word_or_phrase_inside_a_pasted_line_counts_as_pasted() {
+    let proof = |text: &str, context: &str| crate::reply_text::Proof {
+        text: text.into(),
+        context: context.into(),
+        fix: "x".into(),
+    };
+    let line = "над селото седят сиви облаци дълго";
+    let pasted = [line];
+    assert!(crate::reply_text::is_pasted(&pasted, &proof("седят", "")));
+    assert!(!crate::reply_text::is_pasted(&pasted, &proof("сед", "")));
+    assert!(crate::reply_text::is_pasted(
+        &pasted,
+        &proof("седят", "селото седят сиви")
+    ));
+    assert!(!crate::reply_text::is_pasted(
+        &pasted,
+        &proof("седят", "къщата седят")
+    ));
+    assert!(!crate::reply_text::is_pasted(&pasted, &proof("", "")));
+    assert!(!crate::reply_text::is_pasted(&[], &proof("седят", "")));
 }
 
 #[tokio::test]
@@ -15974,7 +16323,7 @@ async fn a_page_read_on_continue_is_no_longer_named_as_unread() {
                 " It stays sunny.",
                 (&sources, &noted),
                 crate::lang::Lang::En,
-                ("test", "test"),
+                ("test", "test", ""),
                 (false, false),
                 &mut recorder,
             )
