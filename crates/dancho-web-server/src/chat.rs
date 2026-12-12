@@ -7845,7 +7845,12 @@ const HEALTH_RULE: &str = "Health questions get a real answer, the one a friend 
      doctor or the hospital. Never send them to a doctor or pharmacist instead of answering, nor \
      for anything you can tell them yourself, such as a usual dose. No disclaimers about not \
      being a doctor; one short line saying to see one belongs only where it is serious, urgent \
-     or needs a prescription, and urgent signs come first.";
+     or needs a prescription, and urgent signs come first. In an answer about a baby, a child, \
+     a medicine or a dose, a range and the total you give with it must agree (check the sum \
+     and the per-kilo figure before you write them); when the person restates a plan, check it \
+     against your earlier figures before you call it wrong. A newborn's needs depend on weight \
+     and feeding, so give the usual range and add that their paediatrician or patronage nurse \
+     sets the amount for their baby.";
 
 /// The live test of #299 found the reply's framing sentence printed in the file, and a
 /// "2-page" report three pages long.
@@ -8258,6 +8263,20 @@ pub(crate) mod tests {
             "Speak of yourself in the masculine",
         ] {
             assert!(bg.contains(rule), "{rule}");
+        }
+    }
+
+    #[test]
+    fn the_numbers_rule_for_babies_and_doses_is_in_both_languages() {
+        for lang in [Lang::Bg, Lang::En] {
+            let prompt = system_rules(lang, "kimi", (None, None), false, None, false);
+            for rule in [
+                "a range and the total you give with it must agree",
+                "check it against your earlier figures before you call it wrong",
+                "paediatrician or patronage nurse",
+            ] {
+                assert!(prompt.contains(rule), "{rule}");
+            }
         }
     }
 
