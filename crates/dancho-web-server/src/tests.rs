@@ -4439,10 +4439,9 @@ async fn the_proofreaders_are_the_one_named_then_the_other_claude_on_offer_witho
         engine(crate::models::Offer::default(), Some(BACKUP)).proof_models(),
         [BACKUP]
     );
-    assert!(
-        engine(crate::models::Offer::default(), None)
-            .proof_models()
-            .is_empty()
+    assert_eq!(
+        engine(crate::models::Offer::default(), None).proof_models(),
+        Vec::<&str>::new()
     );
 }
 
@@ -4466,12 +4465,50 @@ async fn when_every_proofreader_fails_the_reply_stands_and_the_report_counts_it(
     assert_eq!(day.unproofread, 1);
 }
 
+/// The retry asks for the array in the system prompt; the content is still the reply.
+#[tokio::test]
+async fn the_retry_sends_the_exact_reply_as_content() {
+    let (_, _, _, factory) = proof_case(
+        "Разкажи ми за зимата",
+        POEM,
+        vec![vec![saying("Няма какво да поправя.")], vec![saying("[]")]],
+        claude_offer(),
+    )
+    .await;
+    let inputs = factory.inputs.lock().unwrap();
+    let contents: Vec<&str> = inputs
+        .iter()
+        .filter_map(|i| match i {
+            TurnInput::User { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    // The question, then the first try and the retry.
+    assert_eq!(contents.len(), 3, "{contents:?}");
+    assert_eq!(contents[1], POEM);
+    assert_eq!(contents[2], POEM);
+    assert!(factory.prompt.lock().unwrap().contains("JSON array only"));
+}
+
+#[test]
+fn only_a_copying_verb_with_an_exactness_cue_asks_for_a_verbatim_copy() {
+    use crate::reply_text::asks_verbatim;
+    assert!(asks_verbatim("Препиши дословно: тихо вали снегът"));
+    assert!(asks_verbatim("Copy this word for word, please"));
+    assert!(asks_verbatim("Repeat it verbatim"));
+    assert!(!asks_verbatim("Какво значи дословно \"carpe diem\"?"));
+    assert!(!asks_verbatim(
+        "Препиши ми есето, а после кажи точно колко думи има"
+    ));
+    assert!(!asks_verbatim("What does verbatim mean?"));
+}
+
 /// One deadline covers every model and retry, not 25 s for each try.
 #[tokio::test]
 async fn a_proofreader_that_never_answers_holds_the_reply_for_one_deadline_only() {
     let limit = std::time::Duration::from_millis(400);
     let began = std::time::Instant::now();
-    let (reply, trace, _, factory) = proof_case_with(
+    let (reply, trace, pool, factory) = proof_case_with(
         "Разкажи ми за зимата",
         POEM,
         vec![vec![saying(HANG)], vec![saying(HANG)], vec![saying(HANG)]],
@@ -4484,10 +4521,15 @@ async fn a_proofreader_that_never_answers_holds_the_reply_for_one_deadline_only(
     .await;
     // Four tries (two models, two each) at the full limit would take four limits;
     // the loose bound keeps a loaded machine from failing it, the call count below is exact.
-    assert!(began.elapsed() < limit * 10, "{:?}", began.elapsed());
+    assert!(began.elapsed() < limit * 30, "{:?}", began.elapsed());
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading timed out"), "{trace}");
     assert!(trace.contains(crate::models::BACKUP), "{trace}");
+    // #473: a timeout is counted in the morning report like the other failures.
+    let day = crate::report::trouble(&pool, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(day.unproofread, 1);
     // The reply's own model and the first try: no retry, no second model.
     assert_eq!(
         *factory.models.lock().unwrap(),

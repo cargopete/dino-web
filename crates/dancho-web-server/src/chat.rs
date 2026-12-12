@@ -126,6 +126,7 @@ const REPAIR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// What a trace note starts with when no proofreader read a reply; the morning report counts them.
 pub(crate) const PROOF_FAILED: &str = "proofreading failed";
 pub(crate) const PROOF_UNREADABLE: &str = "proofreading answer unreadable";
+pub(crate) const PROOF_TIMED_OUT: &str = "proofreading timed out after";
 /// Opus takes about 4 s on a usual reply. Past this, counted over every model and
 /// retry together, the reply goes out as written.
 const PROOF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
@@ -2782,7 +2783,7 @@ impl Engine {
             }
             if timed_out {
                 recorder.note(format!(
-                    "proofreading timed out after {} s (tried {}){}",
+                    "{PROOF_TIMED_OUT} {} s (tried {}){}",
                     self.proof_timeout.as_secs_f32(),
                     tried.join(", "),
                     if failed.is_empty() {
@@ -2828,15 +2829,17 @@ impl Engine {
     ) -> Result<(Option<Vec<reply_text::Proof>>, f64), String> {
         let mut cost = 0.0;
         for retry in [false, true] {
-            let content = if retry {
-                format!("{text}\n\nAnswer with the JSON array only.")
+            // The retry's instruction goes in the system prompt, so the content stays the reply.
+            let system = if retry {
+                format!("{PROOF_PROMPT}\n\nAnswer with the JSON array only.")
             } else {
-                text.to_owned()
+                PROOF_PROMPT.to_owned()
             };
+            let content = text.to_owned();
             let read = async {
                 let mut session = self
                     .sessions
-                    .create(model, PROOF_PROMPT.into(), Vec::new())
+                    .create(model, system.as_str().into(), Vec::new())
                     .map_err(|e| e.to_string())?;
                 let mut stream = session
                     .next(TurnInput::User { content })

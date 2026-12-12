@@ -765,22 +765,38 @@ pub fn parse_proofs(answer: &str) -> Option<Vec<Proof>> {
     })
 }
 
-/// Whether the person asked for a copy as written, which no one may correct.
+/// Whether the person asked for a copy as written, which no one may correct: a
+/// copying verb together with a cue that it must stay exact. Either alone is an
+/// ordinary question («какво значи дословно…»).
 pub fn asks_verbatim(question: &str) -> bool {
     let q = question.to_lowercase();
     let has = |cues: &[&str]| cues.iter().any(|cue| q.contains(cue));
-    has(&[
+    let copies = has(&[
+        "препиши",
+        "преписва",
+        "копирай",
+        "повтори",
+        "напиши",
+        "copy",
+        "repeat",
+        "transcribe",
+        "type out",
+        "reproduce",
+    ]);
+    let exactly = has(&[
         "дословно",
         "дума по дума",
+        "точно както",
+        "както е",
         "без да поправяш",
         "без да редактираш",
-        "както е написано",
+        "без промени",
+        "word for word",
         "verbatim",
         "exactly as written",
-        "word for word",
-        "transcribe",
-    ]) || (q.contains("препиши") && q.contains("точно"))
-        || (q.contains("copy") && q.contains("exactly"))
+        "exactly as it is",
+    ]);
+    copies && exactly
 }
 
 /// The lines of a question long enough to be a passage the person pasted in

@@ -211,7 +211,8 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
          EXISTS(SELECT 1 FROM json_each(t.trace, '$.notes') n \
           WHERE n.value = ?) AS misheard, \
          EXISTS(SELECT 1 FROM json_each(t.trace, '$.notes') n \
-          WHERE n.value LIKE ? || '%' OR n.value LIKE ? || '%') AS unproofread \
+          WHERE n.value LIKE ? || '%' OR n.value LIKE ? || '%' \
+          OR n.value LIKE ? || '%') AS unproofread \
          FROM traces t JOIN messages m ON m.id = t.user_message_id \
          JOIN chats c ON c.id = m.chat_id JOIN users u ON u.id = c.user_id \
          WHERE json_extract(t.trace, '$.started_at') >= ? \
@@ -224,6 +225,7 @@ pub async fn trouble(pool: &SqlitePool, since: &str, until: &str) -> anyhow::Res
     .bind(crate::api::MISHEARD)
     .bind(crate::chat::PROOF_FAILED)
     .bind(crate::chat::PROOF_UNREADABLE)
+    .bind(crate::chat::PROOF_TIMED_OUT)
     .bind(since)
     .bind(until)
     .fetch_all(pool)
