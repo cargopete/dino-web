@@ -50,7 +50,9 @@ Optionally a chat has a `check` string: a requirement the judge is told every
 reply of that chat must meet. `replay.py` copies it into the answer set.
 `cases/` holds invented chats of this kind, for faults seen in production;
 replay one with `replay.py scripts/replay/cases/<file>.jsonl` like any export,
-and only after checking the cost above.
+and only after checking the cost above. Exports and answer sets stay
+ignored by git; only `cases/*.jsonl` is tracked, so never put a real chat there.
+`replay.py <case> --stored --out <file>` parses a case without calling any model.
 
 ## Replay
 
