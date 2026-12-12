@@ -340,7 +340,55 @@ pub fn instruction_language(question: &str) -> Option<Lang> {
         return None;
     }
     let (i, m) = (instruction.chars().count(), material.chars().count());
-    (i <= INSTRUCTION_MAX && m > 3 * i).then(|| Lang::of_text(instruction))
+    (i <= INSTRUCTION_MAX && m > 3 * i && reads_as_instruction(instruction))
+        .then(|| Lang::of_text(instruction))
+}
+
+/// Request words that mark an opening as an instruction (lowercase).
+const REQUEST_WORDS: [&str; 24] = [
+    "read",
+    "check",
+    "translate",
+    "summarize",
+    "summarise",
+    "review",
+    "fix",
+    "tell",
+    "what",
+    "how",
+    "please",
+    "can you",
+    "\u{43f}\u{440}\u{43e}\u{447}\u{435}\u{442}\u{438}",
+    "\u{43f}\u{440}\u{43e}\u{432}\u{435}\u{440}\u{438}",
+    "\u{43f}\u{440}\u{435}\u{432}\u{435}\u{434}\u{438}",
+    "\u{43e}\u{431}\u{43e}\u{431}\u{449}\u{438}",
+    "\u{43f}\u{440}\u{435}\u{433}\u{43b}\u{435}\u{434}\u{430}\u{439}",
+    "\u{43e}\u{43f}\u{440}\u{430}\u{432}\u{438}",
+    "\u{43a}\u{430}\u{436}\u{438}",
+    "\u{43a}\u{430}\u{43a}\u{432}\u{43e}",
+    "\u{43a}\u{430}\u{43a}",
+    "\u{43c}\u{43e}\u{436}\u{435} \u{43b}\u{438}",
+    "\u{43c}\u{43e}\u{43b}\u{44f}",
+    "\u{43a}\u{430}\u{436}\u{438} \u{43c}\u{438}",
+];
+
+/// An opening is an instruction when it ends in `:` `?` or `-`, or holds a
+/// request word. A bare title is not one.
+fn reads_as_instruction(instruction: &str) -> bool {
+    let end = instruction.trim_end();
+    if end.ends_with([':', '?', '-']) {
+        return true;
+    }
+    let words: Vec<String> = instruction
+        .to_lowercase()
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let padded = format!(" {} ", words.join(" "));
+    REQUEST_WORDS
+        .iter()
+        .any(|w| padded.contains(&format!(" {w} ")))
 }
 
 /// The line that makes the model answer in the instruction's language, when
@@ -371,7 +419,13 @@ fn split_instruction(text: &str) -> Option<(&str, &str)> {
             return Some((outside.trim(), inside.trim()));
         }
     }
-    if let Some(at) = text.find("\n\n").or_else(|| text.find('\n')) {
+    // A short first line is the instruction, even if the paste has blank lines.
+    let first_line = text.find('\n');
+    let at = match first_line {
+        Some(n) if text[..n].trim().chars().count() <= INSTRUCTION_MAX => Some(n),
+        _ => text.find("\n\n").or(first_line),
+    };
+    if let Some(at) = at {
         let (first, rest) = text.split_at(at);
         return Some((first.trim(), rest.trim()));
     }
@@ -440,5 +494,23 @@ mod tests {
         assert_eq!(Lang::of_text(text), Lang::En);
         assert_eq!(instruction_language(text), None);
         assert_eq!(instruction_hint(text), None);
+    }
+
+    #[test]
+    fn short_first_line_is_the_instruction_over_a_multi_paragraph_paste() {
+        let text = format!("Read this:\n{BG_STORY}\n\n{BG_STORY}");
+        assert_eq!(instruction_language(&text), Some(Lang::En));
+        assert!(
+            instruction_hint(&text)
+                .unwrap()
+                .starts_with("Reply in English")
+        );
+    }
+
+    #[test]
+    fn a_bare_title_over_a_story_is_no_override() {
+        let text = format!("The Camp\n\n{BG_STORY} {BG_STORY}");
+        assert_eq!(instruction_language(&text), None);
+        assert_eq!(instruction_hint(&text), None);
     }
 }
