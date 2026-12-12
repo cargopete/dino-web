@@ -16378,3 +16378,39 @@ async fn the_model_is_told_what_a_word_file_numbers_and_honest_replies_stand() {
     let (_, done) = events.iter().find(|(n, _)| n == "done").unwrap();
     assert_eq!(done["content"], HONEST);
 }
+
+#[tokio::test]
+async fn pasted_text_does_not_set_the_reply_language() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("Nice start.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let story = "Беше късна есен и дъждът не спираше вече трети ден. Мария стоеше до прозореца и гледаше как улицата се пълни с вода. ".repeat(4);
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({"content": format!("read my short story so far - {story}")})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains("Reply in English: the user's own instruction is in English"),
+        "{prompt}"
+    );
+}

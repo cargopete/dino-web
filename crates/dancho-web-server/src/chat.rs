@@ -2412,6 +2412,11 @@ impl Engine {
                 }
             }
         }
+        // A short instruction over a long paste is answered in the instruction's language (#475).
+        if let Some(hint) = crate::lang::instruction_hint(&ask.content) {
+            prompt.push_str("\n\n");
+            prompt.push_str(hint);
+        }
         // Last of all, after the search, panel and research rules (#410, #412).
         if let Some(agent) = &agent {
             prompt.push_str(&crate::agents::tail(agent));
