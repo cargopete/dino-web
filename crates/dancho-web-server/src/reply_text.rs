@@ -783,13 +783,39 @@ pub fn asks_verbatim(question: &str) -> bool {
         || (q.contains("copy") && q.contains("exactly"))
 }
 
-/// The lines of a question long enough to be a passage the person pasted in.
+/// The lines of a question long enough to be a passage the person pasted in
+/// (the caller keeps those that also stand in the reply).
 pub fn pasted_lines(question: &str) -> Vec<&str> {
     question
         .lines()
         .map(str::trim)
         .filter(|line| line.chars().count() >= 20)
         .collect()
+}
+
+/// Whether a correction lands in a passage the person pasted: `pasted` holds their
+/// long lines that stand verbatim in the reply. The proof's `context` is matched when
+/// it has one, otherwise its `text` as a whole word. An empty `text` never is.
+pub fn is_pasted(pasted: &[&str], proof: &Proof) -> bool {
+    if proof.text.trim().is_empty() {
+        return false;
+    }
+    pasted.iter().any(|line| {
+        if proof.context.trim().is_empty() {
+            contains_word(line, &proof.text)
+        } else {
+            line.contains(proof.context.as_str())
+        }
+    })
+}
+
+/// Whether `word` stands in `line` with no letter or digit against either end.
+fn contains_word(line: &str, word: &str) -> bool {
+    line.match_indices(word).any(|(at, _)| {
+        let before = line[..at].chars().next_back();
+        let after = line[at + word.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
 }
 
 /// Puts the proofreader's corrections into `text` where each is unambiguous and
