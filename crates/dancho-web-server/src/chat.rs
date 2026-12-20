@@ -5650,6 +5650,7 @@ impl Engine {
             id: saved.id,
             url: saved.url,
             pdf: pdf.map(|p| p.url),
+            contents: made.contents,
         })
     }
 
@@ -6659,8 +6660,9 @@ fn file_done(result: Result<FileRef, String>, lang: Lang) -> (tools::Done, Optio
             tools::Done {
                 output: dancho_protocol::ToolOutput::success(format!(
                     "{} is ready and shown to the user as a download in your reply. Say a \
-                     line about what is in it; do not paste a link.",
-                    file.name
+                     line about what is in it; do not paste a link. {}",
+                    file.name,
+                    file.contents.as_deref().unwrap_or_default()
                 )),
                 summary: lang.made(&file.name),
                 new_sources: Vec::new(),
@@ -7234,7 +7236,7 @@ fn system_rules(
          {LIMITS_RULE}\n\n\
          {HEALTH_RULE}\n\n\
          {}\n\n\
-         {shape} {FORMAT_RULE} {REPORT_RULE} \
+         {shape} {FORMAT_RULE} {REPORT_RULE} {FILE_CLAIMS_RULE} \
          Give a lookup the figures a person would want next: weather with the date and the high \
          and low, an election with turnout and votes or shares, a recipe with every step and \
          amount.\n\n\
@@ -7886,6 +7888,12 @@ const REPORT_RULE: &str = "A report, essay or study guide written in the reply i
      in this chat as Word or a PDF, do not write it again: the file is attached to your reply, \
      so say only that here it is, in one short line (\"Ето го като Word.\").";
 
+/// #443: a reply told of page numbers, a numbered contents and charts the file did not hold.
+const FILE_CLAIMS_RULE: &str = "Of a file you made, say only what the check line in the tool \
+     result confirms (page numbers, contents, charts, pictures, tables, slide numbers). Charts, \
+     an automatic table of contents and slide numbers are not supported: if asked for one, say \
+     plainly that the file has none, and never say an earlier file had a feature it did not.";
+
 const FORMAT_RULE: &str = "Maths is typeset from LaTeX: write $...$ inside a sentence and $$...$$ \
      on lines of its own for an equation set apart; \\(...\\) and \\[...\\] work too. A sum \
      of money keeps its plain dollar sign. Code goes in a fenced block named with its \
@@ -8365,6 +8373,49 @@ pub(crate) mod tests {
         assert!(prompt.contains("even when it is asked for as a Word document"));
         let make = &document_definitions()[0].description;
         assert!(make.contains("Not for a report, study guide, essay or summary"));
+    }
+
+    #[test]
+    fn a_reply_describes_only_what_the_file_check_confirms() {
+        let prompt = system_rules(Lang::En, "kimi", (None, None), false, None, false);
+        assert!(prompt.contains("say only what the check line in the tool result confirms"));
+        assert!(prompt.contains("never say an earlier file had a feature it did not"));
+        let found = serde_json::json!({
+            "kind": "docx", "page_numbers": true, "contents": false,
+            "charts": 0, "pictures": 1, "tables": 2,
+        });
+        let told = crate::docs::describe_contents(&found).unwrap();
+        for fact in [
+            "page numbers in the footer: yes",
+            "automatic table of contents: no",
+            "tables: 2",
+            "pictures: 1",
+            "charts: 0",
+        ] {
+            assert!(told.contains(fact), "{fact}: {told}");
+        }
+        let (done, _) = file_done(
+            Ok(FileRef {
+                id: "f".into(),
+                url: "u".into(),
+                name: "a.docx".into(),
+                media_type: crate::docs::DOCX.into(),
+                pdf: None,
+                contents: Some(told.clone()),
+            }),
+            Lang::En,
+        );
+        assert!(
+            done.output.content.contains("charts: 0"),
+            "{:?}",
+            done.output
+        );
+        let deck = crate::docs::describe_contents(&serde_json::json!({
+            "kind": "pptx", "slides": 3, "slide_numbers": false, "charts": 0, "pictures": 0, "tables": 0,
+        }))
+        .unwrap();
+        assert!(deck.contains("slide numbers: no") && deck.contains("slides: 3"));
+        assert!(crate::docs::describe_contents(&serde_json::json!({})).is_none());
     }
 
     #[test]
