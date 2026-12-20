@@ -1416,7 +1416,7 @@ async fn traces_feedback_admin_and_deleting_an_account() {
         .unwrap();
     assert_eq!(
         (row["chats"].as_i64(), row["messages"].as_i64()),
-        (Some(2), Some(3))
+        (Some(2), Some(4))
     );
     assert_eq!(
         (row["thumbs_up"].as_i64(), row["thumbs_down"].as_i64()),
@@ -1477,7 +1477,7 @@ async fn traces_feedback_admin_and_deleting_an_account() {
             .unwrap()
             .starts_with("[1] Sofia forecast")
     );
-    assert_eq!(transcript["messages"][0]["trace"], Value::Null);
+    // A reply that failed before writing anything: its trace is on the empty reply kept for it.
 
     // A reply that failed before writing anything: its trace is on the question.
     let (_, _, body) = call(
@@ -1489,8 +1489,8 @@ async fn traces_feedback_admin_and_deleting_an_account() {
     )
     .await;
     let transcript: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(transcript["messages"].as_array().unwrap().len(), 1);
-    let trace = &transcript["messages"][0]["trace"];
+    assert_eq!(transcript["messages"].as_array().unwrap().len(), 2);
+    let trace = &transcript["messages"][1]["trace"];
     assert_eq!(trace["ending"], "failed");
     assert!(
         trace["error"].as_str().unwrap().contains("unreachable"),
@@ -2152,7 +2152,7 @@ async fn replies_that_did_not_finish_stay_in_the_conversation() {
             { "role": "user", "content": "How do I take the pill?" },
             { "role": "assistant", "content": "Take one after breakfast." },
             { "role": "user", "content": "Is it safe?" },
-            { "role": "assistant", "content": "(no reply)" },
+            { "role": "assistant", "content": "(no text)" },
         ])
     );
 
@@ -5302,6 +5302,61 @@ async fn a_request_that_stays_silent_after_a_search_is_sent_again() {
 
     let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
     assert!(body.contains("asked again after 0 s of silence"), "{body}");
+}
+
+/// A model whose every request fails before a word arrives.
+struct Failing;
+
+impl SessionFactory for Failing {
+    fn create(
+        &self,
+        model: &str,
+        _: SystemPrompt,
+        _: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        Ok(Box::new(FailingSession(
+            crate::models::profile(model).unwrap(),
+        )))
+    }
+}
+
+struct FailingSession(ModelProfile);
+
+impl ModelSession for FailingSession {
+    fn profile(&self) -> &ModelProfile {
+        &self.0
+    }
+
+    fn next(&mut self, _: TurnInput) -> ModelFuture<'_, ModelEventStream> {
+        Box::pin(async { Err(ModelError::Configuration("route down".into())) })
+    }
+
+    fn export_state(&self) -> Result<SessionState, ModelError> {
+        Err(ModelError::Configuration("not kept".into()))
+    }
+
+    fn restore_state(&mut self, _: &SessionState) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_fails_before_a_word_leaves_a_reply_to_try_again_from() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), Arc::new(Failing)));
+    let chat = new_chat(&app).await;
+    let response = app.clone().oneshot(asking(&chat, "hi")).await.unwrap();
+    let mut body = response.into_body();
+    read_until(&mut body, "event: done").await;
+
+    let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    let reply = &saved["messages"][1];
+    assert_eq!(
+        reply["role"], "assistant",
+        "chat must not end on the question: {saved}"
+    );
+    assert_eq!(reply["truncated"], true, "it can be carried on");
 }
 
 #[tokio::test]

@@ -1641,7 +1641,6 @@ impl Engine {
             ending,
         } = tried;
         let spent = draft.spent();
-        let worked = draft.recorder.has_tools() || spent > 0.0;
         let model = model.as_str();
         // Reports that ran out of search time were never told research existed (#310).
         let offer_research =
@@ -1661,8 +1660,10 @@ impl Engine {
             ..
         } = draft;
         let finished = matches!(ending, Ending::Finished);
-        let stopped_bare = matches!(ending, Ending::Cancelled) && text.trim().is_empty() && worked;
-        // A stop before the first word still ran tools and was billed (#397): keep it, to carry on from.
+        // A turn that ends before its first word still leaves a reply (#397, #489), so the
+        // chat never ends on the question: the person can carry on from it.
+        let stopped_bare =
+            matches!(ending, Ending::Cancelled | Ending::Failed(_)) && text.trim().is_empty();
         let truncated = matches!(ending, Ending::Truncated) || stopped_bare;
         if finished && !research.drafted() {
             self.own_up(&mut text, &made, unchecked, lang, &mut recorder)
