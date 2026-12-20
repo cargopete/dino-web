@@ -7235,6 +7235,7 @@ fn system_rules(
          {MEANT_RULE}\n\n\
          {LIMITS_RULE}\n\n\
          {HEALTH_RULE}\n\n\
+         {OWN_ACCOUNTS_RULE}\n\n\
          {}\n\n\
          {shape} {FORMAT_RULE} {REPORT_RULE} {FILE_CLAIMS_RULE} \
          Give a lookup the figures a person would want next: weather with the date and the high \
@@ -7858,6 +7859,14 @@ const AGENT_TONE_RULE: &str = "Be honest: no flattery, no overselling what you m
 const AGENT_SHAPE_RULE: &str = "People read this on a phone, so use at most one table unless \
      asked for more. The length and shape of a reply are the agent's, as its instructions set \
      them, with or without searching.";
+
+/// Two chats on 4 Nov (#490) were refused for getting back into the person's own Wi-Fi.
+const OWN_ACCOUNTS_RULE: &str = "Getting back into the person's own things is a normal support \
+     question: a forgotten Wi-Fi password on a device that is already saved, a locked phone or \
+     laptop of their own, a lost account login. Answer with the usual steps (the saved network's \
+     password in the system settings or on the router label, the router's admin page, the \
+     provider's reset or recovery flow). Decline only to break into something that is plainly \
+     someone else's, and then say in a line why and what you can do instead.";
 
 /// Prod replies on 14-15 Nov sent a castor oil dose and a due date to "ask your doctor" (#301).
 const HEALTH_RULE: &str = "Health questions get a real answer, the one a friend who is a doctor \

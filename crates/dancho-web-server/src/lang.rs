@@ -321,8 +321,12 @@ impl Lang {
     /// Shown in place of a blank failure when the model declines a request.
     pub fn cannot_help(self) -> &'static str {
         match self {
-            Self::En => "Sorry, I can't help with that one.",
-            Self::Bg => "Съжалявам, с това не мога да помогна.",
+            Self::En => {
+                "Sorry, I can't help with that as it is worded. If it is about your own device or account, tell me a little more or ask it another way, and I can suggest the safe steps, such as the official reset or recovery."
+            }
+            Self::Bg => {
+                "Съжалявам, с това, както е формулирано, не мога да помогна. Ако е за твое устройство или акаунт, кажи ми малко повече или го попитай по друг начин и ще предложа безопасните стъпки, като официалното възстановяване."
+            }
         }
     }
 }
