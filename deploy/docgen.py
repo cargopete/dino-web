@@ -351,6 +351,41 @@ def to_pdf(out, kind, dest=None):
         shutil.move(made, dest or out + ".pdf")
 
 
+def manifest(path, kind):
+    """What the finished file really holds, read back from it and not from the
+    outline, so a reply says only what is there."""
+    import zipfile
+
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+
+        def xml(*prefixes):
+            return b"".join(z.read(n) for n in names if n.endswith(".xml") and n.startswith(prefixes))
+
+        charts = sum(1 for n in names if re.fullmatch(r"(word|ppt|xl)/charts/chart\d*\.xml", n))
+        if kind == "docx":
+            body = xml("word/document.xml")
+            return {
+                "kind": kind,
+                "page_numbers": b" PAGE " in xml("word/footer", "word/header"),
+                "contents": b" TOC " in body,
+                "charts": charts,
+                "pictures": body.count(b"<pic:pic"),
+                "tables": body.count(b"<w:tbl>"),
+            }
+        if kind == "pptx":
+            slides = xml("ppt/slides/slide")
+            return {
+                "kind": kind,
+                "slides": len([n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]),
+                "slide_numbers": b'type="slidenum"' in slides or b'type="sldNum"' in slides,
+                "charts": charts,
+                "pictures": slides.count(b"<p:pic>"),
+                "tables": slides.count(b"<a:tbl>"),
+            }
+        return {"kind": kind, "sheets": xml("xl/workbook.xml").count(b"<sheet "), "charts": charts}
+
+
 def has_contents(docx_path):
     """Whether a .docx holds a TOC field, which only an index update fills in."""
     import zipfile
@@ -379,6 +414,8 @@ def main():
         sys.exit(f"unknown kind {kind!r}")
     if spec.get("pdf") and kind in ("docx", "pptx"):
         to_pdf(sys.argv[1], kind)
+    # The last line of stdout, for the server to tell the model what the file holds.
+    print(json.dumps(manifest(sys.argv[1], kind)))
 
 
 if __name__ == "__main__":

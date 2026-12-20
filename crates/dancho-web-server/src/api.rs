@@ -1872,6 +1872,7 @@ async fn documents(
                 name: crate::docs::filename(&title, &file.media_type),
                 media_type: file.media_type,
                 pdf: None,
+                contents: None,
             },
             text,
             cut,

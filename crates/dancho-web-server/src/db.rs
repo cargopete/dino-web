@@ -532,6 +532,7 @@ pub async fn messages(pool: &SqlitePool, chat: &str, files_base: &str) -> Result
                 url,
                 media_type,
                 pdf: pdf.map(|pdf| format!("{files_base}/api/files/{pdf}")),
+                contents: None,
             });
         }
     }

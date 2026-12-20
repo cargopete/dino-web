@@ -40,6 +40,9 @@ pub struct FileRef {
     /// The same document as a PDF, for a phone that cannot open the original.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pdf: Option<String>,
+    /// What the built file really holds, told to the model and not shown.
+    #[serde(skip)]
+    pub contents: Option<String>,
 }
 
 pub struct StoredFile {

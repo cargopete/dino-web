@@ -73,7 +73,7 @@ impl DocGen {
             .args(&self.args)
             .arg(&out)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
@@ -112,7 +112,16 @@ impl DocGen {
             } else {
                 None
             };
-            Ok(Built { bytes, pdf })
+            let contents = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .last()
+                .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                .and_then(|found| describe_contents(&found));
+            Ok(Built {
+                bytes,
+                pdf,
+                contents,
+            })
         }
         .await;
         let _ = tokio::fs::remove_file(&out).await;
@@ -174,6 +183,47 @@ impl DocGen {
 pub struct Built {
     pub bytes: Vec<u8>,
     pub pdf: Option<Result<Vec<u8>, String>>,
+    /// What the generator found in the finished file, as a sentence for the model.
+    pub contents: Option<String>,
+}
+
+/// Says what a finished file holds, from the generator's read-back of it.
+pub fn describe_contents(found: &Value) -> Option<String> {
+    let yes = |key: &str| found[key].as_bool().unwrap_or(false);
+    let count = |key: &str| found[key].as_u64().unwrap_or(0);
+    let mut facts = Vec::new();
+    match found["kind"].as_str()? {
+        "docx" => {
+            facts.push(format!(
+                "page numbers in the footer: {}",
+                if yes("page_numbers") { "yes" } else { "no" }
+            ));
+            facts.push(format!(
+                "automatic table of contents: {}",
+                if yes("contents") { "yes" } else { "no" }
+            ));
+            facts.push(format!("tables: {}", count("tables")));
+            facts.push(format!("pictures: {}", count("pictures")));
+        }
+        "pptx" => {
+            facts.push(format!("slides: {}", count("slides")));
+            facts.push(format!(
+                "slide numbers: {}",
+                if yes("slide_numbers") { "yes" } else { "no" }
+            ));
+            facts.push(format!("tables: {}", count("tables")));
+            facts.push(format!("pictures: {}", count("pictures")));
+        }
+        "xlsx" => facts.push(format!("sheets: {}", count("sheets"))),
+        _ => return None,
+    }
+    facts.push(format!("charts: {}", count("charts")));
+    Some(format!(
+        "Checked in the finished file: {}. Describe only what this confirms. For a feature it \
+         shows as no or 0 (charts, an automatic contents, slide numbers), do not say the file has \
+         it; if the person asked for it, say plainly it is not in the file.",
+        facts.join("; ")
+    ))
 }
 
 pub fn is_spreadsheet(media_type: &str) -> bool {

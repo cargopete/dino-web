@@ -71,6 +71,7 @@ def main():
     assert size < 44, size
     check_heading_font()
     check_page_numbers()
+    check_manifest()
     print("ok")
 
 
@@ -104,6 +105,40 @@ def check_page_numbers():
             assert fields == ["PAGE"], (out.name, fields)
             # A cached number would be read back as a footer that says "1".
             assert not any(p.text.strip() for p in footer.paragraphs), out.name
+
+
+def check_manifest():
+    """The manifest read back from a file says what it holds (#443: a reply claimed a
+    numbered contents and charts the file did not have)."""
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as work:
+        out = Path(work) / "doc.docx"
+        spec = {"kind": "docx", "title": "Доклад", "blocks": [
+            {"type": "paragraph", "text": "Текст."},
+            {"type": "table", "rows": [["a", "b"], ["1", "2"]]},
+        ]}
+        done = subprocess.run([sys.executable, str(ROOT / "docgen.py"), str(out)], input=json.dumps(spec),
+                              text=True, check=True, capture_output=True)
+        said = json.loads(done.stdout.strip().splitlines()[-1])
+        assert said == {"kind": "docx", "page_numbers": True, "contents": False, "charts": 0,
+                        "pictures": 0, "tables": 1}, said
+        # A file with a TOC field and a chart part reports them; one without a footer, no numbers.
+        plain = Path(work) / "plain.docx"
+        doc = Document()
+        doc.add_paragraph("x")
+        doc.save(str(plain))
+        assert docgen.manifest(str(plain), "docx")["page_numbers"] is False
+        rich = Path(work) / "rich.docx"
+        with zipfile.ZipFile(plain) as src, zipfile.ZipFile(rich, "w") as dst:
+            for item in src.infolist():
+                data = src.read(item.filename)
+                if item.filename == "word/document.xml":
+                    data = data.replace(b"<w:body>", b'<w:body><w:p><w:r><w:instrText> TOC \\o "1-3" </w:instrText></w:r></w:p>')
+                dst.writestr(item.filename, data)
+            dst.writestr("word/charts/chart1.xml", "<c/>")
+        found = docgen.manifest(str(rich), "docx")
+        assert found["contents"] is True and found["charts"] == 1, found
 
 
 if __name__ == "__main__":
