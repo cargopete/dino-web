@@ -808,8 +808,20 @@ def grid(rows, numbered=False):
     return "\n".join([header, *lines])
 
 
+def mislabelled(path):
+    """Banks save old binary, XML or HTML tables under .xlsx. A real .xlsx is a
+    zip; anything else goes to the reader that sorts these out by content."""
+    import zipfile
+
+    return None if zipfile.is_zipfile(path) else xls(path)
+
+
 def xlsx(path):
     from openpyxl import load_workbook
+
+    wrong = mislabelled(path)
+    if wrong is not None:
+        return wrong
 
     # Formulas and the values Excel last computed for them are kept apart. Given a
     # path, openpyxl refuses any name not ending .xlsx, and stored uploads have none.
@@ -861,6 +873,11 @@ def xls(path):
     raw = open(path, "rb").read()
     if raw.startswith(OLE):
         return xls_binary(path)
+    if raw.startswith(b"PK"):
+        import zipfile
+
+        with zipfile.ZipFile(path) as z:
+            return ods(path) if "content.xml" in z.namelist() else xlsx(path)
     text = decoded(raw)
     if "urn:schemas-microsoft-com:office:spreadsheet" in text[:5000]:
         return spreadsheet_xml(text)

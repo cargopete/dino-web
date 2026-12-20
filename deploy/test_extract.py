@@ -461,6 +461,26 @@ def check_bare_names(tmp):
     assert "1234.5" in text and "=B1*2" in text, text
 
 
+def check_mislabelled_spreadsheets(tmp):
+    """A file named .xlsx that is an HTML table, Excel XML or an .xlsx sent as .xls
+    is read by what it holds (#491)."""
+    from openpyxl import Workbook
+
+    xlsx_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    xls_type = "application/vnd.ms-excel"
+    (tmp / "html.xlsx").write_text("<html><table><tr><td>Месец</td><td>Сума</td></tr><tr><td>2025-12</td><td>1234.5</td></tr></table></html>", encoding="cp1251")
+    text = run_extract(tmp / "html.xlsx", xlsx_type, ocr=False)
+    assert "1 | Месец | Сума" in text and "2 | 2025-12 | 1234.5" in text, text
+    (tmp / "plain.xlsx").write_text("Месец;Сума\n2025-12;1234.5\n", encoding="cp1251")
+    text = run_extract(tmp / "plain.xlsx", xlsx_type, ocr=False)
+    assert "2 | 2025-12 | 1234.5" in text, text
+    book = Workbook()
+    book.active.append(["Месец", "Сума"])
+    book.save(tmp / "real.xls")
+    text = run_extract(tmp / "real.xls", xls_type, ocr=False)
+    assert "1 | Месец | Сума" in text, text
+
+
 def check_empty_columns(tmp):
     """A column empty all the way down is left out, and the letters still name the rest."""
     from openpyxl import Workbook
@@ -600,6 +620,7 @@ def check():
 
         check_structure(tmp)
         check_bare_names(tmp)
+        check_mislabelled_spreadsheets(tmp)
         check_empty_columns(tmp)
         check_look(tmp)
         check_docx_pictures(tmp)
