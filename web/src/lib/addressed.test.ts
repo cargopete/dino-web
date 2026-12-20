@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Addressed, namesDancho } from "./addressed.ts";
-import { Sentences } from "./sentences.ts";
+import { scriptLanguage, Sentences } from "./sentences.ts";
 
 // What Sentences says of a reply streamed a few characters at a time, and whether it was the mark.
 function speak(reply: string): { said: string[]; notForMe: boolean } {
@@ -75,4 +75,19 @@ test("a normal call is never held back", () => {
 test("Дино by name wakes a held call, and words that hold дин do not", () => {
   for (const text of ["Дино, чуваш ли ме?", "Ей, дино", "Dino, are you there?", "Данчо?"]) assert.ok(namesDancho(text), text);
   for (const text of ["Един въпрос още.", "Тази година", "Дините са сладки", "a dinosaur"]) assert.ok(!namesDancho(text), text);
+});
+
+test("a name alone cannot establish language, and partial names cannot wake a held call", () => {
+  for (const name of ["Vladimir.", "Александър!", "Dancho?", "Echo", "Ехо"]) {
+    assert.equal(scriptLanguage(name), null, name);
+  }
+  const gate = new Addressed();
+  gate.answered(true);
+  gate.answered(true);
+  for (const text of ["Дин", "Дина", "Йорданчо", "Danchova", "Dino2", "Echo", "мрежи"]) {
+    assert.equal(gate.heard(text), false, text);
+  }
+  assert.equal(gate.ignored, 7);
+  assert.ok(gate.heard("Дино?"));
+  assert.ok(gate.heard("Колко е часът?"));
 });
