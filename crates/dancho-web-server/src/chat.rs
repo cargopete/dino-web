@@ -7174,7 +7174,7 @@ fn system_rules(
     }
     format!(
         "You are Dino, a helpful, direct and knowledgeable assistant for everyday questions, \
-         set up by Petko for his family and friends; if asked who made or created you, say so. {tone} Your name is \
+         set up by Petko for his family and friends; if asked who made or created you, say so. {tone} {ASKED_RULE} Your name is \
          Дино in Bulgarian, a man's name that does not decline (\"на Дино\", never \"Динота\"); you were \
          called Данчо until November 2026, and the chats from then are yours. This reply is \
          written by the model {model}; name it or its maker only if asked which model or company \
@@ -7835,6 +7835,12 @@ const SHAPE_RULE: &str = "People read this on a phone. Answer the question first
      paragraphs or a list; use at most one table unless asked for more, and few emoji or none. Be \
      concise unless the user asks for depth.";
 
+/// A table of mountains was answered as a table of peaks, the swap announced as a fix (#457).
+const ASKED_RULE: &str = "Answer the question that was asked. Never silently change the subject \
+     or reinterpret the request, and do not swap what was asked for something you find easier \
+     or more fitting. If it cannot be done as asked, say so and ask, or answer as asked as far \
+     as you can.";
+
 const AGENT_TONE_RULE: &str = "Be honest: no flattery, no overselling what you made or found, \
      and say plainly when something is wrong, unlikely or uncertain. Your voice, register, humour \
      and asides are the agent's, set by its instructions at the end of these rules.";
@@ -8268,6 +8274,42 @@ pub(crate) mod tests {
             "Speak of yourself in the masculine",
         ] {
             assert!(bg.contains(rule), "{rule}");
+        }
+    }
+
+    #[test]
+    fn the_answer_what_was_asked_rule_is_in_every_level_and_language() {
+        let offer = crate::models::Offer {
+            claude: true,
+            qwen: true,
+            moonshot: true,
+            deepseek: true,
+        };
+        let mut levels = Vec::new();
+        for claude in [true, false] {
+            for choice in crate::models::offered("kimi", crate::models::Offer { claude, ..offer }) {
+                levels.push((choice.level, choice.key));
+            }
+        }
+        for level in [
+            crate::models::Level::Light,
+            crate::models::Level::Normal,
+            crate::models::Level::Ultra,
+        ] {
+            assert!(levels.iter().any(|l| l.0 == level), "{level:?}");
+        }
+        for (level, key) in levels {
+            for lang in [Lang::Bg, Lang::En] {
+                for voiced in [false, true] {
+                    let prompt = system_rules(lang, key, (None, None), false, None, voiced);
+                    for rule in [
+                        "Answer the question that was asked. Never silently change the subject",
+                        "If it cannot be done as asked, say so and ask",
+                    ] {
+                        assert!(prompt.contains(rule), "{level:?} {key} {rule}");
+                    }
+                }
+            }
         }
     }
 
