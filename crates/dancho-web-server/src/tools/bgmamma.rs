@@ -144,10 +144,16 @@ impl Forum {
         }
     }
 
-    pub async fn pass(&self, serper: Option<&Serper>, question: &str, budget: Budget) -> Found {
+    pub async fn pass(
+        &self,
+        serper: Option<&Serper>,
+        question: &str,
+        query: Option<&str>,
+        budget: Budget,
+    ) -> Found {
         let started = Instant::now();
         let deadline = started + budget.time;
-        let query = discovery_query(question);
+        let query = discovery_query(question, query);
         let mut found = Found {
             outcome: Outcome::Nothing,
             posts: Vec::new(),
@@ -271,10 +277,22 @@ impl Forum {
     }
 }
 
-fn discovery_query(question: &str) -> String {
-    let words: Vec<&str> = question.split_whitespace().take(24).collect();
+/// The `site:` search: a short query the model wrote when there is one, else
+/// the first words of the question as asked.
+fn discovery_query(question: &str, query: Option<&str>) -> String {
+    let own: Vec<&str> = query.map_or_else(Vec::new, |q| {
+        q.split_whitespace().take(QUERY_WORDS).collect()
+    });
+    let words = if own.is_empty() {
+        question.split_whitespace().take(24).collect()
+    } else {
+        own
+    };
     format!("site:bg-mamma.com {}", words.join(" "))
 }
+
+/// The most words of a model-written query that are used.
+pub const QUERY_WORDS: usize = 12;
 
 /// Topic ids from a `site:` search, and from a plain one should the plan refuse
 /// operators or find nothing.
@@ -700,6 +718,27 @@ mod tests {
     }
 
     #[test]
+    fn the_models_query_is_used_and_the_question_is_the_fallback() {
+        assert_eq!(
+            discovery_query("Кога домати трябва?", Some("  домати засаждане  ")),
+            "site:bg-mamma.com домати засаждане"
+        );
+        for none in [None, Some(""), Some("  \n ")] {
+            assert_eq!(
+                discovery_query("  неща които  помагат ", none),
+                "site:bg-mamma.com неща които помагат"
+            );
+        }
+        let long = (1..=40)
+            .map(|n| format!("w{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let got = discovery_query("въпрос", Some(&long));
+        assert_eq!(got.split_whitespace().count(), 1 + QUERY_WORDS);
+        assert!(got.ends_with("w12"));
+    }
+
+    #[test]
     fn every_spelling_of_a_topic_is_one_topic() {
         for url in [
             "https://www.bg-mamma.com/?topic=1927773",
@@ -914,6 +953,7 @@ mod tests {
             .pass(
                 None,
                 "сън",
+                None,
                 Budget {
                     topics: 5,
                     time: Duration::from_secs(5),

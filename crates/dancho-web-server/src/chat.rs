@@ -172,6 +172,12 @@ fn spell_out(text: &str, recorder: &mut Recorder) -> String {
     spelled
 }
 
+const FORUM_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+
+const FORUM_QUERY_PROMPT: &str = "Write a search query of at most 8 words for a parents' forum, in \
+     the language of the question, with the key topic words only. Reply with the query on one line \
+     and nothing else.";
+
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
      wholly in the wrong letters or language by mistake, such as \"Изbral\" for \"Избрал\", \
      \"Данail\" for \"Данаил\", \"锁定\" for \"запазиш\", the Russian \"то есть\" for \"тоест\" \
@@ -2132,7 +2138,11 @@ impl Engine {
                 input: json!({}),
             })
             .await;
-        let found = self.tools.bg_mamma(ask.content.trim(), budget).await;
+        let query = self.forum_query(ask).await;
+        let found = self
+            .tools
+            .bg_mamma(ask.content.trim(), query.as_deref(), budget)
+            .await;
         let _ = tx
             .send(Event::ToolDone {
                 id: FORUM_CALL.into(),
@@ -2141,6 +2151,41 @@ impl Engine {
             })
             .await;
         Some(found)
+    }
+
+    /// A short search query for a long question, written by the cheap model.
+    /// A short question already is one, and a model that fails, is slow or
+    /// writes nothing leaves the question itself to search with.
+    async fn forum_query(&self, ask: &Ask) -> Option<String> {
+        let question = ask.content.trim();
+        if question.split_whitespace().count() <= tools::bgmamma::QUERY_WORDS {
+            return None;
+        }
+        let model = self.map_model(&ask.model);
+        let write = async {
+            let mut session = self
+                .sessions
+                .create(&model, FORUM_QUERY_PROMPT.into(), Vec::new())
+                .ok()?;
+            let mut stream = session
+                .next(TurnInput::User {
+                    content: question.to_owned(),
+                })
+                .await
+                .ok()?;
+            let mut out = String::new();
+            while let Some(event) = stream.next().await {
+                if let ModelEvent::TextDelta { text } = event.ok()? {
+                    out.push_str(&text);
+                }
+            }
+            Some(out)
+        };
+        let out = tokio::time::timeout(FORUM_QUERY_TIMEOUT, write)
+            .await
+            .ok()??;
+        let line = out.lines().map(str::trim).find(|l| !l.is_empty())?;
+        Some(line.to_owned())
     }
 
     /// Numbers the posts the БГ-мама pass kept as sources of their own origin,

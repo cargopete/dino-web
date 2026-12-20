@@ -15328,9 +15328,17 @@ fn every_dino_crate_is_pinned_to_one_commit() {
 
 /// A search that finds one БГ-мама topic and one ordinary page, whatever is asked.
 async fn forum_serper() -> String {
+    forum_serper_seen(Arc::new(Mutex::new(Vec::new()))).await
+}
+
+/// The same search, keeping the `q` of every request it gets.
+async fn forum_serper_seen(seen: Arc<Mutex<Vec<String>>>) -> String {
     let app = Router::new().route(
         "/search",
-        axum::routing::post(|| async {
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            seen.lock()
+                .unwrap()
+                .push(body["q"].as_str().unwrap_or_default().to_owned());
             axum::Json(json!({
                 "organic": [
                     { "title": "Бебето не спи", "link": "https://www.bg-mamma.com/?topic=900001.15",
@@ -15439,6 +15447,45 @@ async fn the_bg_mamma_switch_reads_the_forum_and_cites_it_apart() {
         sources.iter().all(|s| s["origin"] == "bgmamma"),
         "{sources:?}"
     );
+}
+
+/// #454: a long question is searched for by the short query the model wrote,
+/// and by its own first words when the model writes nothing.
+#[tokio::test]
+async fn a_long_question_is_searched_for_by_a_query_the_model_wrote() {
+    let long = "Здравейте, момичета, имам бебе на седем месеца което се буди всяка нощ \
+                по пет пъти и не знам вече какво да правя, как да оправим съня на бебето?";
+    for (written, want) in [
+        (
+            "  \nбебе сън нощно будене\n",
+            "site:bg-mamma.com бебе сън нощно будене",
+        ),
+        (
+            "",
+            "site:bg-mamma.com Здравейте, момичета, имам бебе на седем месеца което се буди всяка нощ по пет пъти и не знам вече какво да правя, как да",
+        ),
+    ] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let reply = "Майки разказват, че ранен час за лягане помага.";
+        let factory = scripted(vec![vec![saying(written)], vec![saying(reply)]]);
+        let tools = Tools::new(Some(Serper::with_endpoint(
+            "test-key".into(),
+            forum_serper_seen(seen.clone()).await,
+        )))
+        .with_forum(fixture_forum(Arc::new(Mutex::new(Vec::new()))));
+        let pool = db::open(&temp_db()).await.unwrap();
+        let app = api::router(Engine::new(pool, tools, factory.clone()));
+        let chat = new_chat(&app).await;
+        let (status, body) = send(
+            &app,
+            "POST",
+            &format!("/api/chats/{chat}/messages"),
+            Some(json!({ "content": long, "bgmamma": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(seen.lock().unwrap().first().map(String::as_str), Some(want));
+    }
 }
 
 #[tokio::test]
