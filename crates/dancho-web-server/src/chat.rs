@@ -221,6 +221,75 @@ pub trait SessionFactory: Send + Sync {
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         self.create(model, system_prompt, tools)
     }
+
+    /// The same, for plain writing that needs no tools, where long thinking
+    /// before the first word only costs time and money.
+    fn create_plain(
+        &self,
+        model: &str,
+        system_prompt: SystemPrompt,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        self.create(model, system_prompt, tools)
+    }
+}
+
+/// Whether a message is a request to write a piece of prose: the caller has
+/// found nothing attached, no project, agent, research, call or open
+/// document; the text has a write verb and a named kind of text, both as
+/// whole words; and nothing points at the web or at recent facts.
+pub fn plain_writing(content: &str, bare: bool) -> bool {
+    const VERB: [&str; 3] = ["write", "напиши", "напишете"];
+    const NOUN: [&str; 21] = [
+        "essay",
+        "essays",
+        "booklet",
+        "story",
+        "stories",
+        "poem",
+        "poems",
+        "letter",
+        "letters",
+        "есе",
+        "есета",
+        "разказ",
+        "разкази",
+        "стихотворение",
+        "стихотворения",
+        "писмо",
+        "писма",
+        "брошура",
+        "брошури",
+        "приказка",
+        "приказки",
+    ];
+    const LOOK_UP: [&str; 12] = [
+        "search",
+        "latest",
+        "news",
+        "today",
+        "current",
+        "price",
+        "weather",
+        "потърси",
+        "новини",
+        "днес",
+        "цена",
+        "времето",
+    ];
+    if !bare {
+        return false;
+    }
+    let text = content.to_lowercase();
+    if text.contains("http") || text.contains("www.") {
+        return false;
+    }
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    has(&VERB) && has(&NOUN) && !has(&LOOK_UP)
 }
 
 #[derive(Clone)]
@@ -2447,6 +2516,18 @@ impl Engine {
         }
         let made = if ask.call {
             self.sessions.create_for_call(model, prompt, tools)
+        } else if plain_writing(
+            &ask.content,
+            !(ask.research
+                || ask.bgmamma
+                || ask.document.is_some()
+                || project.is_some()
+                || agent.is_some()
+                || !ask.images.is_empty()
+                || !ask.documents.is_empty()
+                || !ask.texts.is_empty()),
+        ) {
+            self.sessions.create_plain(model, prompt, tools)
         } else {
             self.sessions.create(model, prompt, tools)
         };

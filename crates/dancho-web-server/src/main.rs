@@ -109,7 +109,16 @@ impl SessionFactory for Sessions {
         system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
-        self.open(model, system_prompt, tools, false)
+        self.open(model, system_prompt, tools, (false, false))
+    }
+
+    fn create_plain(
+        &self,
+        model: &str,
+        system_prompt: SystemPrompt,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        self.open(model, system_prompt, tools, (false, true))
     }
 
     fn create_for_call(
@@ -118,7 +127,25 @@ impl SessionFactory for Sessions {
         system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
-        self.open(model, system_prompt, tools, true)
+        self.open(model, system_prompt, tools, (true, false))
+    }
+}
+
+/// Reasoning for the Kimi chat models. Ultra thinks as configured; Normal
+/// writing that needs no tools skips thinking, which otherwise ran to minutes
+/// before the first word (#455); every other turn keeps Low.
+fn chat_effort(
+    model: &str,
+    ultra_effort: ReasoningEffort,
+    quick: bool,
+    plain: bool,
+) -> ReasoningEffort {
+    if model == models::KIMI_ULTRA && !quick {
+        ultra_effort
+    } else if model == models::KIMI && !quick && plain {
+        ReasoningEffort::None
+    } else {
+        ReasoningEffort::Low
     }
 }
 
@@ -128,7 +155,7 @@ impl Sessions {
         model: &str,
         system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
-        quick: bool,
+        (quick, plain): (bool, bool),
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         let profile = models::profile(model)
             .ok_or_else(|| ModelError::Configuration(format!("unknown model {model}")))?;
@@ -178,11 +205,7 @@ impl Sessions {
                 let mut config = QwenConfig::new(models::MOONSHOT_API_BASE, profile);
                 config.api_key = Some(key);
                 // Low halves a reply (15 s against 28-34 s measured); chat rarely needs more.
-                config.reasoning_effort = Some(if ultra && !quick {
-                    self.ultra_effort
-                } else {
-                    ReasoningEffort::Low
-                });
+                config.reasoning_effort = Some(chat_effort(model, self.ultra_effort, quick, plain));
                 config
             } else if model == models::DEEPSEEK {
                 let key = self.deepseek_key.clone().ok_or_else(|| {
