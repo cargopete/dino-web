@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, continueReply, followReply, retryReply, sendMessage } from "./api";
 import { useI18n } from "./i18n";
+import { joinOrStart } from "./inflight";
 import { newMasker, readLocal, Unreadable, type LocalText, type Masker } from "./sensitive";
 import { applyEvent, copiedUpTo, foldIn, fromMessage, openingTurn, settle, withInterruption, type Turn } from "./thread";
 import type { Agent, ChatSummary, FileRef, ImageRef, StreamEvent } from "./types";
@@ -95,6 +96,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   // Made or deleted here since the list was last fetched, which a fetch already
   // under way may not reflect.
   const made = useRef(new Set<string>());
+  // A chat being made, so a second send before it exists joins it rather than making another.
+  const making = useRef<Promise<string | null> | null>(null);
   const gone = useRef(new Set<string>());
 
   // Chats are also made in other tabs and on other devices, so the list is
@@ -341,25 +344,28 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
     async (content: string, { model, images = [], files = [], local = [], call, listen, research, bgmamma, socratic, document: openDocument, plan }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
-        try {
-          const masker = modeNext === "sensitive" ? await newMasker() : null;
-          const agent = modeNext === "kept" && !projectNext ? agentNext : null;
-          const chat = await api.createChat(modeNext !== "kept", modeNext === "kept" ? (projectNext ?? undefined) : undefined, agent?.id);
-          id = chat.id;
-          if (masker) maskers.current.set(chat.id, masker);
-          const opening = agent?.opening.trim();
-          setThreads((all) => ({ ...all, [chat.id]: { turns: opening ? [openingTurn(opening)] : [], socratic: !!socratic } }));
-          setAgentNext(null);
-          open(chat.id);
-          if (modeNext === "kept") {
-            made.current.add(chat.id);
-            setChats((cs) => [chat, ...cs]);
-            setHash(chat.id);
+        id = await joinOrStart(making, async () => {
+          try {
+            const masker = modeNext === "sensitive" ? await newMasker() : null;
+            const agent = modeNext === "kept" && !projectNext ? agentNext : null;
+            const chat = await api.createChat(modeNext !== "kept", modeNext === "kept" ? (projectNext ?? undefined) : undefined, agent?.id);
+            if (masker) maskers.current.set(chat.id, masker);
+            const opening = agent?.opening.trim();
+            setThreads((all) => ({ ...all, [chat.id]: { turns: opening ? [openingTurn(opening)] : [], socratic: !!socratic } }));
+            setAgentNext(null);
+            open(chat.id);
+            if (modeNext === "kept") {
+              made.current.add(chat.id);
+              setChats((cs) => [chat, ...cs]);
+              setHash(chat.id);
+            }
+            return chat.id;
+          } catch (e) {
+            setListError({ kind: "start", detail: (e as Error).message });
+            return null;
           }
-        } catch (e) {
-          setListError({ kind: "start", detail: (e as Error).message });
-          return;
-        }
+        });
+        if (!id) return;
       }
       const strings = t;
       const chatId = id;
