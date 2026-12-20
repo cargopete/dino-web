@@ -2394,6 +2394,8 @@ pub struct Context {
     pub searched: Vec<(String, i64)>,
     /// Files still being read, or that failed, as `(name, status, error)`.
     pub pending: Vec<(String, String, Option<String>)>,
+    /// Files the person switched off, which the model is not given, by name.
+    pub off: Vec<String>,
     /// Ready files that were partly OCR'd or had pages with nothing to read.
     pub gaps: Vec<String>,
     /// What the person said about a file, as `(name, description)`.
@@ -2478,6 +2480,13 @@ pub async fn context(
     .bind(project)
     .fetch_all(pool)
     .await?;
+    let off: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM project_files WHERE project_id = ? AND enabled = 0 \
+         ORDER BY added_at, name",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
     let shared: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM project_members WHERE project_id = ?)")
             .bind(project)
@@ -2515,6 +2524,7 @@ pub async fn context(
         whole,
         searched,
         pending,
+        off,
         gaps,
         notes,
         web_search,
