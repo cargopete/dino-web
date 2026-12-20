@@ -6454,15 +6454,17 @@ fn read_done(result: Result<(String, String), String>, lang: Lang) -> tools::Don
     }
 }
 
-/// A redirected page is filed under where it ended; the address asked for was read too.
-fn read_as_asked(call: &ToolCall, sources: &mut [Source]) {
-    let asked = call.arguments["url"]
-        .as_str()
-        .and_then(|url| page_key(&tools::search::without_tracking(url)));
-    if asked.is_none() {
-        return;
-    }
-    for source in sources.iter_mut().filter(|s| page_key(&s.url) == asked) {
+/// A redirected page is filed under where it ended; the address asked for was
+/// read too, and so is the address it ended at, however that is spelled.
+fn read_as_asked(call: &ToolCall, landed: &str, sources: &mut [Source]) {
+    let keys: Vec<String> = [call.arguments["url"].as_str(), Some(landed)]
+        .into_iter()
+        .flatten()
+        .filter_map(|url| page_key(&tools::search::without_tracking(url)))
+        .collect();
+    for source in sources.iter_mut().filter(|s| {
+        page_key(&tools::search::without_tracking(&s.url)).is_some_and(|key| keys.contains(&key))
+    }) {
         source.read = true;
     }
 }
@@ -6475,8 +6477,8 @@ fn settle(
     sources: &mut Vec<Source>,
     lang: Lang,
 ) -> (tools::Done, Option<Event>) {
-    if call.name == tools::FETCH && matches!(outcome, Outcome::Tool(tools::Raw::Page(_))) {
-        read_as_asked(call, sources);
+    if let (true, Outcome::Tool(tools::Raw::Page(page))) = (call.name == tools::FETCH, &outcome) {
+        read_as_asked(call, &page.url, sources);
     }
     match outcome {
         Outcome::Tool(raw) => (tools::finish(raw, sources, lang), None),
@@ -8050,6 +8052,29 @@ pub(crate) mod tests {
                 "{asked}"
             );
         }
+    }
+
+    #[test]
+    fn redirected_fetch_marks_both_url_variants_as_read() {
+        let call = ToolCall {
+            id: "f1".into(),
+            name: tools::FETCH.into(),
+            arguments: json!({ "url": "https://books.example/tablet" }),
+        };
+        let mut sources = [
+            "http://books.example/tablet/?utm_source=x#top",
+            "http://books.example/core/tablet/#chapter",
+            "https://books.example/core/tablet?page=2",
+        ]
+        .map(|url| Source {
+            url: url.into(),
+            ..Source::default()
+        })
+        .to_vec();
+        settle(&call, Outcome::Tool(landed()), &mut sources, Lang::En);
+        assert!(sources[0].read);
+        assert!(sources[1].read);
+        assert!(!sources[2].read);
     }
 
     #[test]
