@@ -381,21 +381,17 @@ impl Painter {
             .await
             .context("the image service could not be reached")?;
         let status = response.status();
-        let reply: Value = response
-            .json()
+        let body = response
+            .text()
             .await
             .context("the image service replied oddly")?;
-        // Google's 429 text invites the model to invent a wait; say only what is known.
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            bail!(
-                "drawing is not available right now: the image service refused for lack of quota. \
-                 Tell the person the picture could not be made and to try again later; do not \
-                 guess when it will work"
-            );
-        }
-        if !status.is_success() {
-            let message = reply["error"]["message"].as_str().unwrap_or("no message");
-            bail!("the image service refused ({status}): {message}");
+        let reply: Value = match serde_json::from_str(&body) {
+            Ok(reply) => reply,
+            Err(_) if status.is_success() => bail!("the image service replied oddly"),
+            Err(_) => Value::Null,
+        };
+        if !status.is_success() || is_quota(status, &reply) {
+            bail!("{}", refusal(status, &reply));
         }
         let parts = reply["candidates"][0]["content"]["parts"].as_array();
         let Some(data) = parts.and_then(|parts| {
@@ -418,6 +414,29 @@ impl Painter {
             sniff(&bytes).context("the image service returned something that is not an image")?;
         Ok((media_type, bytes))
     }
+}
+
+/// Whether the service refused for lack of quota, however it words or codes it.
+fn is_quota(status: reqwest::StatusCode, reply: &Value) -> bool {
+    let error = &reply["error"];
+    let message = error["message"].as_str().unwrap_or_default().to_lowercase();
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || error["status"].as_str() == Some("RESOURCE_EXHAUSTED")
+        || message.contains("quota")
+}
+
+/// What the model is told when a drawing is refused. Google's own text names
+/// its service and invites the model to invent a wait, so a quota refusal gets
+/// a fixed, neutral line and nothing from the service is passed on.
+fn refusal(status: reqwest::StatusCode, reply: &Value) -> String {
+    if is_quota(status, reply) {
+        return "drawing is not available right now. Tell the person the picture could not be \
+                made and to try again later; do not name any service, limit or wait, and do not \
+                guess when it will work"
+            .into();
+    }
+    let message = reply["error"]["message"].as_str().unwrap_or("no message");
+    format!("the image service refused ({status}): {message}")
 }
 
 pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
@@ -683,6 +702,31 @@ pub fn sniff_document(bytes: &[u8], name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quota_refusal_names_no_service_and_no_wait() {
+        use reqwest::StatusCode;
+        let google = json!({ "error": {
+            "code": 429, "status": "RESOURCE_EXHAUSTED",
+            "message": "You exceeded your current quota. Please retry in 19h40m."
+        }});
+        for (status, body) in [
+            (StatusCode::TOO_MANY_REQUESTS, &google),
+            (StatusCode::FORBIDDEN, &google),
+            (StatusCode::TOO_MANY_REQUESTS, &Value::Null),
+        ] {
+            let told = refusal(status, body).to_lowercase();
+            assert!(told.contains("try again later"), "{told}");
+            for leaked in ["quota", "19h", "retry in", "image service", "gemini"] {
+                assert!(!told.contains(leaked), "{leaked} in {told}");
+            }
+        }
+        let other = refusal(
+            StatusCode::BAD_REQUEST,
+            &json!({"error": {"message": "bad"}}),
+        );
+        assert!(other.contains("bad"));
+    }
 
     #[test]
     fn sniffs_by_magic_bytes() {
