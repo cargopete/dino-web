@@ -7317,7 +7317,11 @@ fn project_rule(project: &crate::projects::Context) -> String {
     let (offline, fallback) = grounding(project);
     rule.push_str(offline);
     if !project.has_ready() {
-        rule.push_str(if project.pending.is_empty() {
+        rule.push_str(if project.pending.is_empty() && !project.off.is_empty() {
+            "\n\nEvery file in the project is switched off, so none can be read. If asked about \
+             its files, say so and name them, and that the person can switch one on on the \
+             project's page."
+        } else if project.pending.is_empty() {
             "\n\nThe project has no files yet. If asked about its files or documents, say \
              that none have been added, and that PDF, Word, PowerPoint, Excel, CSV, OpenDocument, EPUB, \
              RTF, text, Markdown and HTML files, older .doc and .ppt files, \
@@ -7406,6 +7410,14 @@ fn project_rule(project: &crate::projects::Context) -> String {
             "\n\nThese files are not ready, so do not say they are empty or answer as if you had \
              read them: {}.",
             listed.join(", ")
+        );
+    }
+    if !project.off.is_empty() {
+        let _ = write!(
+            rule,
+            "\n\nThese files are in the project but switched off by the person, so you cannot read \
+             them: {}. If asked about one, say it is switched off rather than that it is missing.",
+            project.off.join(", ")
         );
     }
     rule
@@ -8434,6 +8446,7 @@ pub(crate) mod tests {
             whole: Vec::new(),
             searched: Vec::new(),
             pending: Vec::new(),
+            off: Vec::new(),
             gaps: Vec::new(),
             notes: Vec::new(),
             web_search: true,
@@ -8445,6 +8458,30 @@ pub(crate) mod tests {
             recent: Vec::new(),
         };
         assert!(project_rule(&empty).contains("no files yet"));
+    }
+
+    #[test]
+    fn a_project_whose_only_file_is_switched_off_names_it() {
+        let off = crate::projects::Context {
+            name: "Test".into(),
+            instructions: String::new(),
+            whole: Vec::new(),
+            searched: Vec::new(),
+            pending: Vec::new(),
+            off: vec!["Договор.pdf".into()],
+            gaps: Vec::new(),
+            notes: Vec::new(),
+            web_search: true,
+            strict: false,
+            memory: String::new(),
+            project_only: false,
+            viewable: false,
+            overview: String::new(),
+            recent: Vec::new(),
+        };
+        let rule = project_rule(&off);
+        assert!(rule.contains("Договор.pdf") && rule.contains("switched off"));
+        assert!(!rule.contains("no files yet"));
     }
 
     #[test]

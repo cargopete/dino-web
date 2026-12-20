@@ -10438,6 +10438,7 @@ async fn project_files_are_described_switched_off_replaced_restored_and_dropped(
         .unwrap()
         .unwrap();
     assert!(context.whole.is_empty() && context.searched.is_empty() && context.notes.is_empty());
+    assert_eq!(context.off, ["Наемен договор.pdf"]);
     assert!(
         crate::projects::file_text(&pool, &project, "Наемен договор.pdf")
             .await
