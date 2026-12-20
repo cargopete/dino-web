@@ -2211,6 +2211,33 @@ async fn an_empty_refusal_is_shown_as_a_short_reply_without_falling_back() {
     assert_eq!(messages[1]["content"], crate::lang::Lang::En.cannot_help());
 }
 
+/// #490: a refusal said only "can't help" and the prompt had no word on a person's
+/// own Wi-Fi or account, so a plain support question was declined with no way on.
+#[tokio::test]
+async fn a_refusal_gives_a_next_step_and_own_account_recovery_is_support() {
+    let factory = scripted(vec![vec![refusing("")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let chat = new_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "I forgot the password of my own saved Wi-Fi, how do I reconnect?" })),
+    )
+    .await;
+
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    let reply = saved["messages"][1]["content"].as_str().unwrap();
+    assert!(reply.contains("another way"), "no way to rephrase: {reply}");
+    assert!(reply.contains("recovery"), "no safe alternative: {reply}");
+
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("forgotten Wi-Fi password"), "{prompt}");
+}
+
 #[tokio::test]
 async fn sonnet_answers_when_qwen_cannot() {
     let factory = Arc::new(Factory {
