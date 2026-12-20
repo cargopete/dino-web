@@ -82,6 +82,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/me/memory", get(get_memory).put(put_memory))
         .merge(auth::routes())
         .merge(crate::admin::routes())
+        .merge(crate::audit::routes())
         .merge(crate::projects::routes())
         .merge(crate::agents::routes())
         .merge(crate::sources::routes())

@@ -2,6 +2,7 @@ mod admin;
 mod agents;
 mod alert;
 mod api;
+mod audit;
 mod auth;
 mod balance;
 mod canvas;
@@ -321,6 +322,7 @@ fn assemble(
     let engine = Engine::new(pool, tools, sessions)
         .with_auth(config.auth.clone(), config.daily_limit)
         .with_admins(config.admins.clone())
+        .with_audit(config.audit_token.clone(), config.audit_salt.clone())
         .with_model(config.model.clone())
         .with_research_cap(config.research_cap)
         .with_offer(offer)

@@ -82,6 +82,27 @@ must replace when they sign in) or dismisses it. The answer to the asker is the
 same either way, and asks are limited to five an hour per address and three an
 hour per username.
 
+## Audit export
+
+`GET /api/admin/audit/chats` gives QA an anonymised, read-only view of real chats.
+It needs `DANCHO_WEB_AUDIT_SALT` (without it the answer is 503) and either
+`Authorization: Bearer <DANCHO_WEB_AUDIT_TOKEN>` or an admin session. User, chat and
+agent ids become 16 hex digits of an HMAC-SHA256 keyed by the salt, so a person keeps
+the same pseudonym across pages and runs. Usernames, titles, file names, sources and
+feedback comments are never written; message text stays, with emails, phone numbers,
+tokens and IP addresses replaced by `[email]`, `[phone]`, `[token]` and `[ip]`. Each
+reply carries its model, cost, latency, token counts, ending, error and tool names
+with their durations. Generate the token and the salt with `openssl rand -hex 32`.
+
+`limit` (default 50, at most 200), `cursor` (the previous `next_cursor`), `since`
+(RFC 3339) and `format=ndjson` (or `Accept: application/x-ndjson`; one chat a line,
+then `{"next_cursor": ...}`) page through it:
+
+```sh
+curl -H "Authorization: Bearer $DANCHO_AUDIT_TOKEN" \
+  "https://<server>/api/admin/audit/chats?limit=100&format=ndjson"
+```
+
 ## Project sources from links
 
 A link added to a project is fetched into a stored file and read like an

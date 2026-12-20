@@ -16443,3 +16443,374 @@ async fn pasted_text_does_not_set_the_reply_language() {
         "{prompt}"
     );
 }
+
+const AUDIT_TOKEN: &str = "throwaway-audit-token-for-tests";
+const AUDIT_SALT: &str = "throwaway-audit-salt-for-tests";
+
+struct AuditWorld {
+    app: Router,
+    pool: sqlx::SqlitePool,
+    root: String,
+    writer: String,
+    user_id: String,
+    chat_id: String,
+}
+
+/// An admin `root`, a plain user `zz_real_username` with one chat full of
+/// things that name people, and the audit export set up as given.
+async fn audit_world(token: Option<&str>, salt: Option<&str>) -> AuditWorld {
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+        alerter: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), quiet_factory())
+            .with_auth(auth, 50)
+            .with_admins(vec!["root".into()])
+            .with_audit(token.map(Into::into), salt.map(Into::into)),
+    );
+    let (_, root, _) = account(&app, "register", "root", "root password").await;
+    let (_, writer, me) = account(&app, "register", "zz_real_username", "writers password").await;
+    let user_id = me["id"].as_str().unwrap().to_owned();
+    let chat_id = db::create_chat(&pool, &user_id, None).await.unwrap().id;
+    sqlx::query("UPDATE chats SET title = 'zz secret title about Ivan' WHERE id = ?")
+        .bind(&chat_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let asked = db::add_message(
+        &pool,
+        &chat_id,
+        "user",
+        "Mail ivan.petrov@example.com or call 0888 123 456 from 203.0.113.9, key sk-abcdefghijklmnop1234, price 1,234.50 lv",
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
+    let answered = db::add_message(&pool, &chat_id, "assistant", "Done.", &[], None)
+        .await
+        .unwrap();
+    let recorder = crate::trace::Recorder::start("claude-haiku-5.5");
+    let trace = recorder.finish(
+        crate::trace::Ending::Failed,
+        Some("upstream 502 at 198.51.100.7".into()),
+    );
+    db::save_trace(&pool, &asked.id, Some(&answered.id), &trace)
+        .await
+        .unwrap();
+    AuditWorld {
+        app,
+        pool,
+        root: root.unwrap(),
+        writer: writer.unwrap(),
+        user_id,
+        chat_id,
+    }
+}
+
+async fn audit_get(
+    app: &Router,
+    query: &str,
+    cookie: Option<&str>,
+    authorization: Option<&str>,
+    accept: Option<&str>,
+) -> (StatusCode, String) {
+    let mut request = Request::builder()
+        .method("GET")
+        .uri(format!("/api/admin/audit/chats{query}"));
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    if let Some(authorization) = authorization {
+        request = request.header("authorization", authorization);
+    }
+    if let Some(accept) = accept {
+        request = request.header("accept", accept);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn bearer() -> String {
+    format!("Bearer {AUDIT_TOKEN}")
+}
+
+#[tokio::test]
+async fn the_audit_export_names_no_one_and_keeps_the_rest() {
+    let world = audit_world(Some(AUDIT_TOKEN), Some(AUDIT_SALT)).await;
+    let (status, body) = audit_get(&world.app, "", None, Some(&bearer()), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for secret in [
+        "zz_real_username",
+        world.user_id.as_str(),
+        world.chat_id.as_str(),
+        "zz secret title",
+        "Ivan",
+        "ivan.petrov@example.com",
+        "0888 123 456",
+        "203.0.113.9",
+        "198.51.100.7",
+        "sk-abcdefghijklmnop1234",
+        AUDIT_TOKEN,
+        AUDIT_SALT,
+    ] {
+        assert!(!body.contains(secret), "{secret} leaked: {body}");
+    }
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(page["next_cursor"], Value::Null);
+    let chat = page["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["message_count"] == 2)
+        .expect("the seeded chat");
+    for id in ["chat", "user"] {
+        let id = chat[id].as_str().unwrap();
+        assert!(id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    assert!(chat["created_at"].as_str().unwrap().ends_with('Z'));
+    let asked = &chat["messages"][0];
+    assert_eq!(asked["index"], 0);
+    assert_eq!(asked["role"], "user");
+    assert_eq!(
+        asked["content"],
+        "Mail [email] or call [phone] from [ip], key [token], price 1,234.50 lv"
+    );
+    let answered = &chat["messages"][1];
+    assert_eq!(answered["content"], "Done.");
+    assert_eq!(answered["trace"]["ending"], "failed");
+    assert_eq!(answered["trace"]["error"], "upstream 502 at [ip]");
+    assert!(answered["trace"]["duration_ms"].is_u64());
+    assert!(answered["trace"].get("reasoning").is_none());
+}
+
+#[tokio::test]
+async fn audit_pseudonyms_are_stable_and_follow_the_salt() {
+    let world = audit_world(Some(AUDIT_TOKEN), Some(AUDIT_SALT)).await;
+    let ids = |body: &str| {
+        let page: Value = serde_json::from_str(body).unwrap();
+        let chat = page["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["message_count"] == 2)
+            .unwrap()
+            .clone();
+        (chat["chat"].clone(), chat["user"].clone())
+    };
+    let (_, first) = audit_get(&world.app, "", None, Some(&bearer()), None).await;
+    let (_, second) = audit_get(&world.app, "", None, Some(&bearer()), None).await;
+    assert_eq!(ids(&first), ids(&second));
+
+    let other = api::router(
+        Engine::new(world.pool.clone(), Tools::new(None), quiet_factory()).with_audit(
+            Some(AUDIT_TOKEN.into()),
+            Some("another throwaway salt".into()),
+        ),
+    );
+    let (status, third) = audit_get(&other, "", None, Some(&bearer()), None).await;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    let (chat, user) = ids(&third);
+    assert_ne!(chat, ids(&first).0);
+    assert_ne!(user, ids(&first).1);
+}
+
+#[tokio::test]
+async fn the_audit_export_turns_away_everyone_but_the_token_and_admins() {
+    let world = audit_world(Some(AUDIT_TOKEN), Some(AUDIT_SALT)).await;
+    let rejected = |status: StatusCode, body: &str| {
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "{status} {body}"
+        );
+        assert!(
+            !body.contains("chats") && !body.contains(AUDIT_TOKEN),
+            "{body}"
+        );
+    };
+    for (cookie, authorization) in [
+        (None, None),
+        (Some(world.writer.as_str()), None),
+        (None, Some("Bearer wrong-token")),
+        (None, Some("Bearer ")),
+        (None, Some("Bearer")),
+        (None, Some("Basic dGhyb3dhd2F5")),
+        // A good session does not rescue a bad token.
+        (Some(world.root.as_str()), Some("Bearer wrong-token")),
+    ] {
+        let (status, body) = audit_get(&world.app, "", cookie, authorization, None).await;
+        rejected(status, &body);
+    }
+    // An admin session works without any token.
+    let (status, body) = audit_get(&world.app, "", Some(&world.root), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // With no token configured, no bearer value matches, not even an empty one.
+    let off = audit_world(None, Some(AUDIT_SALT)).await;
+    for authorization in ["Bearer ", "Bearer x", "bearer"] {
+        let (status, body) = audit_get(&off.app, "", None, Some(authorization), None).await;
+        rejected(status, &body);
+    }
+    let empty = audit_world(Some(""), Some(AUDIT_SALT)).await;
+    let (status, body) = audit_get(&empty.app, "", None, Some("Bearer "), None).await;
+    rejected(status, &body);
+}
+
+#[tokio::test]
+async fn the_audit_export_needs_a_salt() {
+    for salt in [None, Some("")] {
+        let world = audit_world(Some(AUDIT_TOKEN), salt).await;
+        let (status, body) = audit_get(&world.app, "", None, Some(&bearer()), None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("audit export not configured"));
+        assert!(!body.contains("message_count"));
+        // Not being let in comes first, so a stranger learns nothing about setup.
+        let (status, _) = audit_get(&world.app, "", None, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn the_audit_export_pages_through_every_chat_once() {
+    let world = audit_world(Some(AUDIT_TOKEN), Some(AUDIT_SALT)).await;
+    for n in 0..6 {
+        let chat = db::create_chat(&world.pool, &world.user_id, None)
+            .await
+            .unwrap()
+            .id;
+        db::add_message(
+            &world.pool,
+            &chat,
+            "user",
+            &format!("question {n}"),
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    // Chats made in the same millisecond still keep a stable order.
+    sqlx::query(
+        "UPDATE chats SET created_at = '2030-01-01T00:00:00.000Z' WHERE title = 'New chat'",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0;
+    loop {
+        let query = cursor
+            .as_ref()
+            .map_or_else(|| "?limit=3".to_owned(), |c| format!("?limit=3&cursor={c}"));
+        let (status, body) = audit_get(&world.app, &query, None, Some(&bearer()), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let page: Value = serde_json::from_str(&body).unwrap();
+        assert!(page["chats"].as_array().unwrap().len() <= 3);
+        seen.extend(
+            page["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["chat"].clone()),
+        );
+        pages += 1;
+        match page["next_cursor"].as_str() {
+            Some(next) => {
+                assert!(!next.contains(&world.chat_id) && !next.contains(&world.user_id));
+                cursor = Some(next.to_owned());
+            }
+            None => break,
+        }
+    }
+    assert_eq!(seen.len(), 7);
+    assert_eq!(pages, 3);
+    let unique: std::collections::HashSet<String> = seen
+        .iter()
+        .map(|c| c.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(unique.len(), 7);
+
+    // `since` leaves out older chats, and asking for too many is clamped, not refused.
+    let (status, body) = audit_get(
+        &world.app,
+        "?since=2029-12-31T23:00:00%2B00:00&limit=100000",
+        None,
+        Some(&bearer()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(page["chats"].as_array().unwrap().len(), 6);
+    let (status, _) = audit_get(&world.app, "?since=yesterday", None, Some(&bearer()), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    for cursor in ["not-a-cursor", "bm9waXBl", "%00"] {
+        let (status, body) = audit_get(
+            &world.app,
+            &format!("?cursor={cursor}"),
+            None,
+            Some(&bearer()),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{cursor}: {body}");
+    }
+
+    // NDJSON: a chat a line, then the cursor.
+    for (query, accept) in [
+        ("?limit=4&format=ndjson", None),
+        ("?limit=4", Some("application/x-ndjson")),
+    ] {
+        let (status, body) = audit_get(&world.app, query, None, Some(&bearer()), accept).await;
+        assert_eq!(status, StatusCode::OK);
+        let lines: Vec<Value> = body
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[0]["chat"].is_string());
+        assert!(lines[4]["next_cursor"].is_string());
+    }
+}
+
+#[tokio::test]
+async fn the_audit_export_writes_nothing() {
+    let world = audit_world(Some(AUDIT_TOKEN), Some(AUDIT_SALT)).await;
+    let snapshot = || async {
+        let mut counts = Vec::new();
+        for table in ["users", "chats", "messages", "traces", "feedback"] {
+            let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&world.pool)
+                .await
+                .unwrap();
+            counts.push(n);
+        }
+        let seen: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT last_seen_at FROM users ORDER BY id")
+                .fetch_all(&world.pool)
+                .await
+                .unwrap();
+        (counts, seen)
+    };
+    let before = snapshot().await;
+    for _ in 0..2 {
+        let (status, _) = audit_get(&world.app, "", None, Some(&bearer()), None).await;
+        assert_eq!(status, StatusCode::OK);
+        audit_get(&world.app, "", None, Some("Bearer nope"), None).await;
+    }
+    assert_eq!(snapshot().await, before);
+    let (post, _) = send(&world.app, "POST", "/api/admin/audit/chats", None).await;
+    assert_eq!(post, StatusCode::METHOD_NOT_ALLOWED);
+}
