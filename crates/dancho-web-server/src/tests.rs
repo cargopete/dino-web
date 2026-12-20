@@ -5477,6 +5477,8 @@ fn qwen_without_its_key_is_a_configuration_error() {
         anthropic_key: Some("a".into()),
         moonshot_key: Some("m".into()),
         deepseek_key: None,
+        ultra_model: crate::models::KIMI.into(),
+        ultra_effort: dancho_protocol::ReasoningEffort::High,
     };
     let error = sessions
         .create(crate::models::DEFAULT, "".into(), Vec::new())

@@ -83,6 +83,8 @@ struct Sessions {
     anthropic_key: Option<String>,
     moonshot_key: Option<String>,
     deepseek_key: Option<String>,
+    ultra_model: String,
+    ultra_effort: ReasoningEffort,
 }
 
 impl Sessions {
@@ -93,6 +95,8 @@ impl Sessions {
             anthropic_key: config.anthropic_api_key.clone(),
             moonshot_key: config.moonshot_api_key.clone(),
             deepseek_key: config.deepseek_api_key.clone(),
+            ultra_model: config.ultra_model.clone(),
+            ultra_effort: config.ultra_effort,
         }
     }
 }
@@ -165,14 +169,16 @@ impl Sessions {
                 })?;
                 let ultra = model == models::KIMI_ULTRA;
                 let mut profile = profile;
-                if !ultra {
-                    profile.provider_model = models::KIMI_HIGHSPEED.into();
-                }
+                profile.provider_model = if ultra {
+                    self.ultra_model.clone()
+                } else {
+                    models::KIMI_HIGHSPEED.into()
+                };
                 let mut config = QwenConfig::new(models::MOONSHOT_API_BASE, profile);
                 config.api_key = Some(key);
                 // Low halves a reply (15 s against 28-34 s measured); chat rarely needs more.
                 config.reasoning_effort = Some(if ultra && !quick {
-                    ReasoningEffort::High
+                    self.ultra_effort
                 } else {
                     ReasoningEffort::Low
                 });
