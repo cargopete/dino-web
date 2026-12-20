@@ -295,8 +295,48 @@ fn button(sentence: &str, w: &[&str]) -> bool {
             (is(word, HERE) || is(word, BACK))
                 && (ends(sentence, word)
                     || starts(rest, "to download")
-                    || REPLY.iter().any(|said| starts(rest, said)))
+                    || REPLY.iter().any(|said| starts(rest, said))
+                    || names_reply(rest))
         })
+}
+
+/// "my previous answer", "моя предишен отговор": up to three small words, then a reply noun.
+fn names_reply(rest: &[&str]) -> bool {
+    const SMALL: &[&str] = &[
+        "the",
+        "my",
+        "this",
+        "that",
+        "our",
+        "previous",
+        "last",
+        "earlier",
+        "above",
+        "latest",
+        "моя",
+        "моят",
+        "ми",
+        "този",
+        "предишния",
+        "предишният",
+        "последния",
+        "горния",
+        "по-горния",
+    ];
+    const NOUN: &[&str] = &[
+        "answer",
+        "reply",
+        "message",
+        "response",
+        "отговор*",
+        "съобщение*",
+    ];
+    let skipped = rest
+        .iter()
+        .take(3)
+        .take_while(|w| SMALL.contains(w))
+        .count();
+    skipped > 0 && rest.get(skipped).is_some_and(|w| is(w, NOUN))
 }
 
 /// One of `verbs` said of a file: the thing comes soon after, with no preposition between,
@@ -606,6 +646,8 @@ mod tests {
             "Your file is ready.",
             "Бутонът за изтегляне е под предишния отговор.",
             "The download button is under the previous reply.",
+            "The report can be downloaded as Word from the button under my previous answer.",
+            "Можеш да го свалиш като Word от бутона под предишния ми отговор.",
         ] {
             assert_eq!(claim(text), Some(Claim::Earlier), "{text}");
         }
