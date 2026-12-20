@@ -35,6 +35,10 @@ pub struct Config {
     pub moonshot_api_key: Option<String>,
     /// Light, Normal's backup and calls when there is no Anthropic key.
     pub deepseek_api_key: Option<String>,
+    /// `DANCHO_WEB_ULTRA_MODEL`: the Moonshot model Ultra runs on without Claude.
+    pub ultra_model: String,
+    /// `DANCHO_WEB_ULTRA_EFFORT`: how hard that Ultra thinks.
+    pub ultra_effort: dancho_protocol::ReasoningEffort,
     /// A Discord webhook told when every model is out of allowance.
     pub alert_webhook: Option<String>,
     /// USD below which the webhook hears that Moonshot or DeepSeek needs topping up.
@@ -143,6 +147,7 @@ impl Config {
         if model == crate::models::DEFAULT && qwen_api_key.is_none() {
             bail!("{model} needs QWEN_API_KEY; set it, or MOONSHOT_API_KEY to run Normal on Kimi");
         }
+        let (ultra_model, ultra_effort) = ultra_from_env()?;
         let daily_images = match non_empty("DANCHO_WEB_DAILY_IMAGES") {
             Some(raw) => raw
                 .parse()
@@ -195,6 +200,8 @@ impl Config {
             anthropic_api_key,
             moonshot_api_key,
             deepseek_api_key: non_empty("DEEPSEEK_API_KEY"),
+            ultra_model,
+            ultra_effort,
             alert_webhook: non_empty("DANCHO_WEB_ALERT_WEBHOOK"),
             moonshot_low_balance,
             serper_api_key: non_empty("SERPER_API_KEY"),
@@ -391,6 +398,14 @@ fn google_from_env(auth: &Auth) -> Result<Option<crate::google::Google>> {
         app_url,
         endpoints: crate::google::Endpoints::default(),
     }))
+}
+
+fn ultra_from_env() -> Result<(String, dancho_protocol::ReasoningEffort)> {
+    crate::models::ultra_settings(
+        non_empty("DANCHO_WEB_ULTRA_MODEL").as_deref(),
+        non_empty("DANCHO_WEB_ULTRA_EFFORT").as_deref(),
+    )
+    .map_err(anyhow::Error::msg)
 }
 
 fn non_empty(name: &str) -> Option<String> {
