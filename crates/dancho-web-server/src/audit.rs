@@ -326,7 +326,9 @@ fn message_value(index: usize, row: &MessageRow, trace: Option<&Value>) -> Value
 /// The text with emails, phone numbers, tokens and IP addresses replaced by
 /// `[email]`, `[phone]`, `[token]` and `[ip]`.
 pub fn redact(text: &str) -> String {
-    redact_phones(&redact_words(text))
+    redact_phones(&redact_dotted_phones(&redact_secret_values(
+        &redact_emails(&redact_words(text)),
+    )))
 }
 
 fn redact_words(text: &str) -> String {
@@ -354,6 +356,143 @@ fn redact_words(text: &str) -> String {
         }
         out.push_str(&word[core_end..]);
         previous_bearer = core.eq_ignore_ascii_case("bearer");
+    }
+    out
+}
+
+/// Every email-shaped token, however it is wrapped: markdown, `mailto:`,
+/// `key=value`, glued to punctuation or to another address.
+fn redact_emails(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let local_char = |c: char| c.is_alphanumeric() || "._%+-".contains(c);
+    let domain_char = |c: char| c.is_alphanumeric() || ".-".contains(c);
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '@' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < chars.len() && domain_char(chars[end]) {
+            end += 1;
+        }
+        while end > i + 1 && ".-".contains(chars[end - 1]) {
+            end -= 1;
+        }
+        let domain: String = chars[i + 1..end].iter().collect();
+        let mut start = out.len();
+        while start > 0 && local_char(out[start - 1]) {
+            start -= 1;
+        }
+        while start < out.len() && "._-".contains(out[start]) {
+            start += 1;
+        }
+        if start < out.len() && is_email_domain(&domain) {
+            out.truncate(start);
+            out.extend("[email]".chars());
+            i = end;
+        } else {
+            out.push('@');
+            i += 1;
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn is_email_domain(domain: &str) -> bool {
+    let labels: Vec<&str> = domain.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+        && labels
+            .last()
+            .is_some_and(|l| l.chars().count() >= 2 && l.chars().all(char::is_alphabetic))
+}
+
+/// The value after `password=`, `token:`, `api_key=` and the like. A value after
+/// a colon and a space is taken only for passwords and secrets, so that prose
+/// such as "token: a short word" is left alone.
+fn redact_secret_values(text: &str) -> String {
+    const KEYS: [&str; 10] = [
+        "password",
+        "passwd",
+        "passphrase",
+        "pwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "api-key",
+        "credential",
+    ];
+    const SPOKEN: [&str; 5] = ["password", "passwd", "passphrase", "pwd", "secret"];
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = chars.iter().map(char::to_ascii_lowercase).collect();
+    let matches_at = |i: usize, key: &str| {
+        key.chars()
+            .enumerate()
+            .all(|(k, c)| lower.get(i + k) == Some(&c))
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let hit = KEYS.iter().find(|k| matches_at(i, k));
+        let Some(key) = hit else {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        };
+        let mut j = i + key.len();
+        if matches!(chars.get(j), Some('"' | '\'')) {
+            j += 1;
+        }
+        // Plural or compound key names: "passwords=", "api_key_id=" are not values.
+        let Some(&sep) = chars.get(j) else {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        };
+        if sep != '=' && sep != ':' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        j += 1;
+        if matches!(chars.get(j), Some('"' | '\'')) {
+            j += 1;
+        }
+        let spaced = sep == ':' && chars.get(j) == Some(&' ');
+        if spaced {
+            if !SPOKEN.contains(key) {
+                out.push(chars[i]);
+                i += 1;
+                continue;
+            }
+            while chars.get(j) == Some(&' ') {
+                j += 1;
+            }
+        }
+        let value_start = j;
+        if chars[value_start..].starts_with(&['[', 't', 'o', 'k', 'e', 'n', ']']) {
+            out.extend(chars[i..value_start + 7].iter());
+            i = value_start + 7;
+            continue;
+        }
+        while j < chars.len() && !chars[j].is_whitespace() && !"&;,\"'<>)]}".contains(chars[j]) {
+            j += 1;
+        }
+        let value: String = chars[value_start..j].iter().collect();
+        if value.is_empty() || value.starts_with("//") {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        out.extend(chars[i..value_start].iter());
+        out.push_str("[token]");
+        i = j;
     }
     out
 }
@@ -546,7 +685,13 @@ fn redact_phones(text: &str) -> String {
         let before = i.checked_sub(1).map(|j| chars[j]);
         let after = chars.get(stop).copied();
         let after_next = chars.get(stop + 1).copied();
-        let clear_before = before.is_none_or(|c| !(c.is_alphanumeric() || "._,/:#".contains(c)));
+        // A leading `+` marks a number, so `tel:+359...` counts; `12:30:45` does not.
+        let blocked = if run.starts_with('+') {
+            "._,/#"
+        } else {
+            "._,/:#"
+        };
+        let clear_before = before.is_none_or(|c| !(c.is_alphanumeric() || blocked.contains(c)));
         let clear_after = after.is_none_or(|c| {
             let decimal = c == '.' && after_next.is_some_and(|n| n.is_ascii_digit());
             !(c.is_alphanumeric() || "_/,:".contains(c) || decimal)
@@ -561,6 +706,47 @@ fn redact_phones(text: &str) -> String {
             out.push(chars[i]);
         }
         i = stop.max(i + 1);
+    }
+    out
+}
+
+/// `555.123.4567`: three, three and four digits with dots, not part of a longer
+/// dotted number such as an address or a version.
+fn redact_dotted_phones(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let shape = [3, 3, 4];
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let mut at = i;
+        let mut matched = true;
+        for (k, len) in shape.iter().enumerate() {
+            if k > 0 {
+                if chars.get(at) != Some(&'.') {
+                    matched = false;
+                    break;
+                }
+                at += 1;
+            }
+            if !(0..*len).all(|d| chars.get(at + d).is_some_and(char::is_ascii_digit)) {
+                matched = false;
+                break;
+            }
+            at += len;
+        }
+        let before_ok =
+            i == 0 || !(chars[i - 1].is_alphanumeric() || "._,/:#-".contains(chars[i - 1]));
+        let after_ok = chars.get(at).is_none_or(|c| {
+            let decimal = *c == '.' && chars.get(at + 1).is_some_and(char::is_ascii_digit);
+            !(c.is_alphanumeric() || "_/,:-".contains(*c) || decimal)
+        });
+        if matched && before_ok && after_ok {
+            out.push_str("[phone]");
+            i = at;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
     }
     out
 }
@@ -657,6 +843,99 @@ mod tests {
             "Звъни ми утре, моля. Цената е 25 лв.",
         ] {
             assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn emails_are_found_in_every_surrounding_form() {
+        for (raw, want) in [
+            (
+                "[ana@example.com](mailto:ana@example.com)",
+                "[[email]](mailto:[email])",
+            ),
+            ("**ana@example.com**", "**[email]**"),
+            (
+                "_ana@example.com_ and ~ana@example.com~",
+                "_[email]_ and ~[email]~",
+            ),
+            ("email=ana@example.com", "email=[email]"),
+            ("contact:ana@example.com", "contact:[email]"),
+            ("a@b.co;c@d.co", "[email];[email]"),
+            ("a@b.co,c@d.co", "[email],[email]"),
+            ("a@b.co/c@d.co", "[email]/[email]"),
+            (
+                "mailto:ana@example.com?subject=hi",
+                "mailto:[email]?subject=hi",
+            ),
+            (
+                "<a href=\"mailto:ana@example.com\">ana@example.com</a>",
+                "<a href=\"mailto:[email]\">[email]</a>",
+            ),
+            ("Write to ana@example.com.", "Write to [email]."),
+            (
+                "(ana@example.com), then bob@mail.example.org!",
+                "([email]), then [email]!",
+            ),
+            (
+                "\"ana@example.com\" 'bob@example.com'",
+                "\"[email]\" '[email]'",
+            ),
+            ("ana@example.com\nbob@example.com", "[email]\n[email]"),
+            ("Ана.Иванова@example.bg ми писа", "[email] ми писа"),
+            ("first.last+tag@sub.domain.example.co.uk|x", "[email]|x"),
+            ("{\"email\":\"ana@example.com\"}", "{\"email\":\"[email]\"}"),
+        ] {
+            assert_eq!(redact(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn secret_assignments_lose_their_value() {
+        for (raw, want) in [
+            (
+                "token=0123456789abcdefghijklmnopqrstuvwxyz",
+                "token=[token]",
+            ),
+            ("password: hunter2", "password: [token]"),
+            ("Password=hunter2&user=x", "Password=[token]&user=x"),
+            ("db_password=s3cret!", "db_password=[token]"),
+            ("secret:abc123", "secret:[token]"),
+            ("{\"api_key\":\"abc\"}", "{\"api_key\":\"[token]\"}"),
+            ("api_key=abc123 next", "api_key=[token] next"),
+        ] {
+            assert_eq!(redact(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn email_and_secret_rules_leave_prose_alone() {
+        for text in [
+            "ping @everyone and @here, not a@b or x@.com or @.org",
+            "token: a short word, and the password is long enough",
+            "Use user@host in ssh, or the passwords= option",
+            "price 5@2 each; mail me @ noon",
+            "the secret ingredient is love",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn phones_in_common_formats() {
+        for raw in [
+            "+359888123456",
+            "0888123456",
+            "+1 (555) 123-4567",
+            "555-123-4567",
+            "00359 888 123 456",
+            "+359-888-123-456",
+            "tel:+359888123456",
+            "+359 (0) 88 123 4567",
+            "555.123.4567",
+        ] {
+            let got = redact(&format!("call {raw} now"));
+            assert!(got.contains("[phone]"), "{raw} -> {got}");
+            assert!(!got.chars().any(|c| c.is_ascii_digit()), "{raw} -> {got}");
         }
     }
 }
