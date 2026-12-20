@@ -8011,6 +8011,7 @@ async fn fake_gemini(seen: Arc<Mutex<Vec<Value>>>) -> String {
 }
 
 #[tokio::test]
+#[ignore = "drawing is switched off (#493)"]
 #[allow(clippy::too_many_lines)]
 async fn pictures_are_drawn_edited_and_counted() {
     use base64::Engine as _;
@@ -8271,12 +8272,13 @@ async fn dictation_is_transcribed_when_voice_is_set_up() {
 }
 
 #[tokio::test]
-async fn a_drawing_refused_for_quota_says_so_without_a_guessed_wait() {
+async fn drawing_is_off_even_with_a_painter_configured() {
     let factory = scripted(vec![vec![
-        calling("q1", "generate_image", json!({ "prompt": "over quota" })),
-        saying("It could not be drawn."),
+        calling("q1", "generate_image", json!({ "prompt": "a cat" })),
+        saying("I cannot draw."),
     ]]);
-    let endpoint = fake_gemini(Arc::default()).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = fake_gemini(seen.clone()).await;
     let pool = db::open(&temp_db()).await.unwrap();
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
     let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
@@ -8284,18 +8286,32 @@ async fn a_drawing_refused_for_quota_says_so_without_a_guessed_wait() {
     let app = api::router(
         Engine::new(pool, Tools::new(None), factory.clone())
             .with_files(store)
-            .with_painter(painter, 1),
+            .with_painter(painter, 5),
     );
     let id = new_chat(&app).await;
     let uri = format!("/api/chats/{id}/messages");
-    send(&app, "POST", &uri, Some(json!({ "content": "Draw a cat" }))).await;
+    let events = sse_events(
+        &send(&app, "POST", &uri, Some(json!({ "content": "Draw a cat" })))
+            .await
+            .1,
+    );
+    assert!(
+        !events.iter().any(|(n, _)| n == "image"),
+        "a picture was drawn"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the image service was called"
+    );
+    let prompt = factory.prompt.lock().unwrap().clone();
+    assert!(prompt.contains("You cannot draw"), "{prompt}");
+    assert!(!prompt.contains("generate_image"), "{prompt}");
     let inputs = factory.inputs.lock().unwrap();
     let TurnInput::ToolResults { results, .. } = &inputs[1] else {
         panic!("the second turn is the tool results");
     };
-    let said = &results[0].output.content;
-    assert!(said.contains("do not guess when it will work"), "{said}");
-    assert!(!said.contains("19h40m"), "{said}");
+    assert!(results[0].output.is_error);
+    assert!(results[0].output.content.contains("switched off"));
 }
 
 #[tokio::test]

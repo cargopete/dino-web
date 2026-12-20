@@ -561,6 +561,8 @@ pub struct TextIn {
     pub text: String,
 }
 
+/// Drawing and editing pictures is off (#493).
+const DRAWING_ON: bool = false;
 const GENERATE_IMAGE: &str = "generate_image";
 const EDIT_IMAGE: &str = "edit_image";
 const MAX_IMAGE_PROMPT: usize = 2_000;
@@ -1080,6 +1082,12 @@ impl Engine {
     }
 
     #[must_use]
+    /// Whether pictures can be drawn or edited. Drawing is switched off for
+    /// everyone (#493): no drawing tools are offered and none run.
+    fn draws(&self) -> bool {
+        DRAWING_ON && self.painter.is_some() && self.files.is_some()
+    }
+
     pub fn with_painter(mut self, painter: Painter, daily_images: u32) -> Self {
         self.painter = Some(Arc::new(painter));
         self.daily_images = daily_images;
@@ -1335,7 +1343,7 @@ impl Engine {
         {
             tools.retain(|tool| !looks_up(&tool.name));
         }
-        if self.painter.is_some() && self.files.is_some() {
+        if self.draws() {
             tools.extend(drawing_tools());
         }
         if project_search {
@@ -1837,7 +1845,7 @@ impl Engine {
             project.as_ref(),
             agent.as_ref(),
         );
-        prompt.push_str(if self.painter.is_some() && self.files.is_some() {
+        prompt.push_str(if self.draws() {
             DRAWING_RULE
         } else {
             NO_DRAWING_RULE
@@ -2366,7 +2374,7 @@ impl Engine {
             project.as_ref(),
             agent.as_ref(),
         );
-        prompt.push_str(if self.painter.is_some() && self.files.is_some() {
+        prompt.push_str(if self.draws() {
             DRAWING_RULE
         } else {
             NO_DRAWING_RULE
@@ -3861,7 +3869,9 @@ impl Engine {
         (user, chat, asked, drawn, made): (&str, &str, &str, &[String], &[String]),
         lang: Lang,
     ) -> Outcome {
-        if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
+        if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) && !self.draws() {
+            Outcome::Image(Err("drawing pictures is switched off".into()))
+        } else if matches!(call.name.as_str(), GENERATE_IMAGE | EDIT_IMAGE) {
             Outcome::Image(self.image_tool(call, user, chat, drawn).await)
         } else if call.name == PLAN_RESEARCH {
             Outcome::Project(research_plan(call))
