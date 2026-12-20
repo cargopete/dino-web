@@ -2417,6 +2417,12 @@ impl Engine {
             prompt.push_str("\n\n");
             prompt.push_str(hint);
         }
+        let title_lang = crate::lang::instruction_language(&ask.content)
+            .unwrap_or_else(|| reply_text::written_in(&ask.content, ask.lang));
+        prompt.push_str(match title_lang {
+            Lang::En => "\n\nFor an English message, use an English title like <topic>Daily calories</topic>.",
+            Lang::Bg => "\n\nFor a Bulgarian message, use a Bulgarian title like <topic>Калории за деня</topic>.",
+        });
         // Last of all, after the search, panel and research rules (#410, #412).
         if let Some(agent) = &agent {
             prompt.push_str(&crate::agents::tail(agent));
@@ -7240,8 +7246,8 @@ fn system_rules(
          otherwise.\n\n\
          When the person's latest message is the first in this chat, or starts a subject \
          unrelated to everything earlier in it, end the reply, after any suggestions, with a \
-         title for the chat of at most six words in their language, like \
-         <topic>Калории за деня</topic>. Leave it out when the subject goes on.\n\n\
+         title of at most six words in <topic> tags. Use the language of the person's message, ignoring \
+         the language of tool results. Leave it out when the subject goes on.\n\n\
          {remembering}",
         lang.reply_rule()
     )

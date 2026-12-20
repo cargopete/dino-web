@@ -7653,6 +7653,33 @@ async fn a_range_request_preflight_is_cached() {
 }
 
 #[tokio::test]
+async fn first_turn_title_follows_the_message_even_with_tools() {
+    let en = "<topic>Daily calories</topic>";
+    let bg = "<topic>Калории за деня</topic>";
+    for (question, ui, example, clock) in [
+        ("Note my walk today.", "bg", en, false),
+        ("What time is it in Tokyo?", "bg", en, true),
+        ("Запиши разходката ми.", "en", bg, false),
+    ] {
+        let mut turn = Vec::new();
+        if clock {
+            let args = json!({ "zones": ["Asia/Tokyo"] });
+            turn.push(calling("c1", "current_time", args));
+        }
+        turn.push(saying("OK"));
+        let factory = scripted(vec![turn]);
+        let pool = db::open(&temp_db()).await.unwrap();
+        let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()));
+        let id = new_chat(&app).await;
+        let uri = format!("/api/chats/{id}/messages");
+        let body = json!({"content": question, "lang": ui});
+        send(&app, "POST", &uri, Some(body)).await;
+        let prompt = factory.prompt.lock().unwrap();
+        assert!(prompt.contains(example), "{question}");
+    }
+}
+
+#[tokio::test]
 async fn the_first_reply_names_the_chat_without_calling_it_a_new_subject() {
     let factory = scripted(vec![vec![saying(
         "Oak, by the look of it.\n<topic>Дъбов скрин</topic>",
