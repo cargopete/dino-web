@@ -3,21 +3,19 @@
 import { useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { MemoryMode, Model, Project } from "@/lib/types";
+import type { MemoryMode, Project } from "@/lib/types";
 
 const DESCRIPTION_LIMIT = 300;
 const MEMORY_LIMIT = 4000;
 
 type Props = {
   project: Project;
-  models: Model[];
   onSaved: (project: Project) => void;
 };
 
-export function ProjectSettings({ project, models, onSaved }: Props) {
+export function ProjectSettings({ project, onSaved }: Props) {
   const { t } = useI18n();
   const [description, setDescription] = useState(project.description);
-  const [model, setModel] = useState(project.default_model ?? "");
   const [web, setWeb] = useState(project.web_search);
   const [strict, setStrict] = useState(project.strict_grounding);
   const [starters, setStarters] = useState(project.starters.join("\n"));
@@ -28,7 +26,6 @@ export function ProjectSettings({ project, models, onSaved }: Props) {
 
   const changed =
     description !== project.description ||
-    model !== (project.default_model ?? "") ||
     web !== project.web_search ||
     strict !== project.strict_grounding ||
     starters !== project.starters.join("\n") ||
@@ -41,7 +38,6 @@ export function ProjectSettings({ project, models, onSaved }: Props) {
     try {
       const next = await api.projects.update(project.id, {
         description,
-        default_model: model,
         web_search: web,
         strict_grounding: strict,
         starters: starters.split("\n"),
@@ -79,19 +75,6 @@ export function ProjectSettings({ project, models, onSaved }: Props) {
             className={field}
           />
         </label>
-        {models.length > 0 && (
-          <label className="block text-sm text-muted">
-            {t.projectModel}
-            <select value={model} onChange={(e) => setModel(e.target.value)} className={field}>
-              <option value="">{t.projectModelAny}</option>
-              {models.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
         <label className={check}>
           <input type="checkbox" checked={web && !strict} disabled={strict} onChange={(e) => setWeb(e.target.checked)} className="mt-0.5 accent-accent" />
           <span>

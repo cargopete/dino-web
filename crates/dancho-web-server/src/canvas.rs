@@ -995,7 +995,7 @@ async fn reply_model(engine: &Engine, message: Option<&str>) -> ApiResult<String
         None => None,
     };
     Ok(model
-        .filter(|m| crate::models::is_offered(m, &engine.default_model, engine.offer))
+        .filter(|m| crate::models::routable(m, engine.offer))
         .unwrap_or_else(|| engine.default_model.clone()))
 }
 

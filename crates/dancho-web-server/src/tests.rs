@@ -1395,10 +1395,10 @@ async fn traces_feedback_admin_and_deleting_an_account() {
     // An ordinary reply's cost at list price, for the person who asked.
     let cost = &stored["messages"][1]["cost"];
     assert!(
-        (cost["usd"].as_f64().unwrap() - 0.000_168).abs() < 1e-12,
+        (cost["usd"].as_f64().unwrap() - 0.000_900).abs() < 1e-12,
         "{cost}"
     );
-    assert_eq!(cost["billed"], false);
+    assert_eq!(cost["billed"], true);
     assert!(cost.get("cap").is_none(), "{cost}");
     assert_eq!(done["cost"], *cost);
 
@@ -1453,19 +1453,19 @@ async fn traces_feedback_admin_and_deleting_an_account() {
     let transcript: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(transcript["user"]["username"], "carol");
     let trace = &transcript["messages"][1]["trace"];
-    assert_eq!(trace["model"], "qwen3.7-plus");
+    assert_eq!(trace["model"], crate::models::KIMI);
     assert_eq!(trace["ending"], "finished");
     assert_eq!(trace["reasoning"], "Weather is current, so search.");
     assert_eq!(trace["usage"]["input_tokens"], 300);
     assert_eq!(trace["usage"]["output_tokens"], 30);
-    // 300 in at $0.40 and 30 out at $1.60 a million, on the flat-rate plan.
+    // 300 in at $2 and 30 out at $10 a million.
     let cost = trace["cost"]["usd"].as_f64().unwrap();
-    assert!((cost - 0.000_168).abs() < 1e-12, "{cost}");
-    assert_eq!(trace["cost"]["billed"], false);
+    assert!((cost - 0.000_900).abs() < 1e-12, "{cost}");
+    assert_eq!(trace["cost"]["billed"], true);
     let (_, _, body) = call(&app, "GET", "/api/admin/usage", Some(&root), None).await;
     let usage: Value = serde_json::from_str(&body).unwrap();
     let today = &usage["models"]["today"][0];
-    assert_eq!(today["model"], "qwen3.7-plus", "{usage}");
+    assert_eq!(today["model"], crate::models::KIMI, "{usage}");
     assert_eq!(today["cost"], trace["cost"]);
     assert_eq!(usage["moonshot"], Value::Null);
     let tool = &trace["tools"][0];
@@ -1884,13 +1884,7 @@ async fn models_photos_and_old_drawings() {
 
     let (_, _, body) = call(&app, "GET", "/api/models", None, None).await;
     let models: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        models[0],
-        json!({"key": "claude-haiku-5.5", "name": "Claude Haiku 5.5", "level": "light", "default": false, "expensive": false})
-    );
-    assert_eq!(models[1]["backup"]["key"], "claude-sonnet-5.5");
-    assert_eq!(models[2]["level"], "ultra");
-    assert_eq!(models.as_array().unwrap().len(), 3);
+    assert_eq!(models, json!([]));
 
     let (status, body) = upload_bytes(&app, None, b"<svg onload=alert(1)>").await;
     assert_eq!(
@@ -1917,21 +1911,14 @@ async fn models_photos_and_old_drawings() {
         async move { call(&app, "POST", &uri, None, Some(body)).await }
     };
 
-    let (status, _, body) = send(json!({"content": "hi", "model": "gpt-9"})).await;
-    assert_eq!(
-        (
-            status,
-            serde_json::from_str::<Value>(&body).unwrap()["code"].as_str()
-        ),
-        (StatusCode::BAD_REQUEST, Some("unknown_model"))
-    );
     // 1: a photo alone, to the default model, which sees it with its id.
-    let (status, _, body) = send(json!({"content": "", "images": [photo_id]})).await;
+    let (status, _, body) =
+        send(json!({"content": "", "images": [photo_id], "model":"gpt-9"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let events = sse_events(&body);
     assert_eq!(events[0].1["images"][0]["id"], photo_id.as_str());
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    assert_eq!(done["model"], "qwen3.7-plus");
+    assert_eq!(done["model"], crate::models::LIGHT);
     {
         let inputs = factory.inputs.lock().unwrap();
         let TurnInput::UserWithImages { content, images } = &inputs[0] else {
@@ -1997,7 +1984,7 @@ async fn models_photos_and_old_drawings() {
             .starts_with("attachment;")
     );
 
-    // 3: Ultra carries the chat's history over, photos and all.
+    // 3: A legacy model request carries the chat's history over, photos and all.
     let (status, _, body) = send(json!({"content": "and now?", "model": "claude-opus-5.5"})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -2006,14 +1993,11 @@ async fn models_photos_and_old_drawings() {
             .find(|(n, _)| n == "done")
             .unwrap()
             .1["model"],
-        "claude-opus-5.5"
+        crate::models::LIGHT
     );
     let restored = factory.restored.lock().unwrap().clone().unwrap();
-    assert_eq!(restored.model_key, "claude-opus-5.5");
-    assert_eq!(
-        *factory.models.lock().unwrap(),
-        ["qwen3.7-plus", "claude-opus-5.5"]
-    );
+    assert_eq!(restored.model_key, crate::models::LIGHT);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::LIGHT; 2]);
 
     let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
     let stored: Value = serde_json::from_str(&body).unwrap();
@@ -2121,10 +2105,18 @@ async fn replies_that_did_not_finish_stay_in_the_conversation() {
         vec![ran_out()],
         vec![saying("Wait two hours.")],
         vec![refusing("You're welcome.")],
+        // Fail primary so fallback routes to Anthropic and tests its history shape.
+        vec![ran_out()],
         vec![saying("Anything else?")],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
-    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone()).with_offer(crate::models::Offer {
+            claude: true,
+            moonshot: true,
+            deepseek: true,
+        }),
+    );
     let chat = new_chat(&app).await;
     let uri = format!("/api/chats/{chat}/messages");
     let ask = |content: &str, model: Option<&str>| {
@@ -2193,13 +2185,13 @@ async fn an_empty_refusal_is_shown_as_a_short_reply_without_falling_back() {
         &app,
         "POST",
         &uri,
-        Some(json!({ "content": "a question it will decline" })),
+        Some(json!({ "content": "Write a story it will decline" })),
     )
     .await;
 
     // A refusal is not a money or quota failure: the first model answers it, and
     // no backup is tried. Only one session was created.
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::DEFAULT]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::KIMI]);
 
     // The reply is the polite line, kept as a normal assistant message rather
     // than surfaced as a bare failure.
@@ -2239,10 +2231,10 @@ async fn a_refusal_gives_a_next_step_and_own_account_recovery_is_support() {
 }
 
 #[tokio::test]
-async fn sonnet_answers_when_qwen_cannot() {
+async fn sonnet_answers_when_kimi_refuses_the_account() {
     let factory = Arc::new(Factory {
         scripts: Mutex::new(VecDeque::from([
-            // Qwen refuses, then Sonnet answers.
+            // Kimi refuses, then Sonnet answers.
             vec![],
             vec![saying("From Claude.")],
         ])),
@@ -2266,7 +2258,7 @@ async fn sonnet_answers_when_qwen_cannot() {
         "POST",
         &format!("/api/chats/{chat}/messages"),
         None,
-        Some(json!({"content": "hi"})),
+        Some(json!({"content": "Write an essay"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2278,20 +2270,20 @@ async fn sonnet_answers_when_qwen_cannot() {
     assert_eq!(*factory.models.lock().unwrap(), ["claude-sonnet-5.5"]);
     assert!(factory.prompt.lock().unwrap().contains("claude-sonnet-5.5"));
 
-    // The reply finished, yet the operator still hears that Qwen ran dry.
+    // The reply finished, yet the operator still hears that Kimi ran dry.
     let (_, _, body) = call(&app, "GET", "/api/admin/usage", None, None).await;
     let usage: Value = serde_json::from_str(&body).unwrap();
     assert!(
         usage["quota_exhausted"]["error"]
             .as_str()
             .unwrap()
-            .contains("qwen3.7-plus failed"),
+            .contains("kimi-k3.1-pro failed"),
         "{usage}"
     );
 }
 
 #[tokio::test]
-async fn sonnet_answers_when_qwen_runs_out_of_room_before_a_word() {
+async fn sonnet_answers_when_kimi_runs_out_of_room_before_a_word() {
     let factory = scripted(vec![
         vec![vec![
             ModelEvent::ReasoningDelta {
@@ -2310,7 +2302,7 @@ async fn sonnet_answers_when_qwen_runs_out_of_room_before_a_word() {
         &app,
         "POST",
         &format!("/api/chats/{chat}/messages"),
-        Some(json!({ "content": "How do I list wifi networks on a Mac?" })),
+        Some(json!({ "content": "Write code to list wifi networks on a Mac" })),
     )
     .await;
     let events = sse_events(&body);
@@ -3733,8 +3725,8 @@ async fn research_stops_looking_near_its_cost_cap() {
         1,
         ModelEvent::Usage {
             usage: dancho_protocol::TokenUsage {
-                input_tokens: 400_000,
-                output_tokens: 50_000,
+                input_tokens: 800_000,
+                output_tokens: 100_000,
                 ..Default::default()
             },
         },
@@ -3984,7 +3976,10 @@ async fn a_research_plan_is_approved_then_searched_far_more_within_its_cap() {
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
     let cost = &done["cost"];
     assert_eq!(cost["cap"], 0.75, "two questions' share of $3");
-    assert!((cost["usd"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{cost}");
+    assert!(
+        (cost["usd"].as_f64().unwrap() - 0.25).abs() < 1e-9,
+        "{cost}"
+    );
     let report = events.iter().find(|(n, _)| n == "document").unwrap();
     assert_eq!(report.1["title"], "Weather");
     let (_, body) = send(&app, "GET", &format!("/api/chats/{id}"), None).await;
@@ -4111,7 +4106,7 @@ async fn words_in_another_script_are_rewritten_in_bulgarian() {
 }
 
 #[tokio::test]
-async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() {
+async fn sonnet_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() {
     let reply = "Изварата е най-близко по вкус до рикотата и става за пълнеж, а задушени праз с яйца е класическа закуска у нас.";
     let factory = scripted(vec![
         vec![saying(reply)],
@@ -4125,7 +4120,7 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
         Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(
             crate::models::Offer {
                 claude: true,
-                qwen: true,
+                moonshot: true,
                 ..Default::default()
             },
         ),
@@ -4135,7 +4130,7 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
         &app,
         "POST",
         &format!("/api/chats/{id}/messages"),
-        Some(json!({ "content": "С какво да заменя рикотата?", "lang": "bg" })),
+        Some(json!({ "content": "Напиши с какво да заменя рикотата?", "lang": "bg" })),
     )
     .await;
     let done = sse_events(&body)
@@ -4147,7 +4142,7 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
         done["content"],
         "Изварата е най-близка по вкус до рикотата и става за пълнеж, а задушен праз с яйца е класическа закуска у нас."
     );
-    assert_eq!(factory.models.lock().unwrap()[1], crate::models::CLAUDE);
+    assert_eq!(factory.models.lock().unwrap()[1], crate::models::BACKUP);
     let trace: String = sqlx::query_scalar("SELECT trace FROM traces")
         .fetch_one(&pool)
         .await
@@ -4159,7 +4154,7 @@ async fn opus_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change() 
 
     let (_, body) = send(&app, "GET", "/api/admin/bulgarian", None).await;
     let row = &serde_json::from_str::<Value>(&body).unwrap()["week"]["models"][0];
-    assert_eq!(row["model"], crate::models::DEFAULT, "{body}");
+    assert_eq!(row["model"], crate::models::KIMI, "{body}");
     assert_eq!(
         (
             row["replies"].as_u64(),
@@ -4190,7 +4185,6 @@ async fn ungrammatical_verse_is_corrected_without_excusing_it_as_poetry() {
     let app = api::router(
         Engine::new(pool, Tools::new(None), factory.clone()).with_offer(crate::models::Offer {
             claude: true,
-            qwen: true,
             ..Default::default()
         }),
     );
@@ -4199,7 +4193,7 @@ async fn ungrammatical_verse_is_corrected_without_excusing_it_as_poetry() {
         &app,
         "POST",
         &format!("/api/chats/{id}/messages"),
-        Some(json!({ "content": "Стихотворение", "lang": "bg" })),
+        Some(json!({ "content": "Напиши стихотворение", "lang": "bg" })),
     )
     .await;
     let done = sse_events(&body)
@@ -4232,10 +4226,7 @@ async fn a_key_kept_only_for_proofreading_proofreads_on_the_model_named() {
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
         Engine::new(pool.clone(), Tools::new(None), factory.clone())
-            .with_offer(crate::models::Offer {
-                qwen: true,
-                ..Default::default()
-            })
+            .with_kimi()
             .with_proofreader(crate::models::BACKUP),
     );
     let id = new_chat(&app).await;
@@ -4243,7 +4234,7 @@ async fn a_key_kept_only_for_proofreading_proofreads_on_the_model_named() {
         &app,
         "POST",
         &format!("/api/chats/{id}/messages"),
-        Some(json!({ "content": "С какво да заменя рикотата?", "lang": "bg" })),
+        Some(json!({ "content": "Напиши с какво да заменя рикотата?", "lang": "bg" })),
     )
     .await;
     let done = sse_events(&body)
@@ -4260,7 +4251,7 @@ async fn a_key_kept_only_for_proofreading_proofreads_on_the_model_named() {
     );
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::DEFAULT, crate::models::BACKUP]
+        [crate::models::KIMI, crate::models::BACKUP]
     );
 }
 
@@ -4320,7 +4311,6 @@ async fn proof_case_with(
 fn claude_offer() -> crate::models::Offer {
     crate::models::Offer {
         claude: true,
-        qwen: true,
         ..Default::default()
     }
 }
@@ -4328,8 +4318,7 @@ fn claude_offer() -> crate::models::Offer {
 /// #472: a poem asked for word for word came back with «замразява» changed.
 #[tokio::test]
 async fn a_copy_asked_word_for_word_is_not_proofread() {
-    let question =
-        format!("Препиши следното стихотворение дословно, без да поправяш нищо:\n{POEM}");
+    let question = format!("Напиши следното стихотворение дословно, без да поправяш нищо:\n{POEM}");
     let (reply, trace, _, factory) = proof_case(
         &question,
         POEM,
@@ -4350,7 +4339,10 @@ async fn a_copy_asked_word_for_word_is_not_proofread() {
 /// Even when the question does not say so, a line the person pasted stays as pasted.
 #[tokio::test]
 async fn a_line_the_person_pasted_is_not_proofread() {
-    let question = format!("Какво мислиш за това?\n{}", POEM.lines().nth(1).unwrap());
+    let question = format!(
+        "Напиши какво мислиш за това?\n{}",
+        POEM.lines().nth(1).unwrap()
+    );
     let (reply, trace, ..) = proof_case(
         &question,
         POEM,
@@ -4403,7 +4395,7 @@ async fn an_unreadable_proof_answer_is_asked_for_again_once() {
 
 #[tokio::test]
 async fn a_failed_proofreader_gives_way_to_the_next_on_offer() {
-    // An empty script is a provider refusing the account. Sonnet is named, Opus is on offer.
+    // An empty script is a provider refusing the account. Sonnet is named, Haiku is on offer.
     let (reply, trace, _, factory) = proof_case_with(
         "Разкажи ми за зимата",
         POEM,
@@ -4417,20 +4409,25 @@ async fn a_failed_proofreader_gives_way_to_the_next_on_offer() {
         trace.contains(&format!(
             "proofreader failed: {}: the provider refused the account: the model is unreachable: insufficient_quota; {} proofread instead",
             crate::models::BACKUP,
-            crate::models::CLAUDE
+            crate::models::LIGHT
         )),
         "{trace}"
     );
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::BACKUP, crate::models::CLAUDE]
+        [crate::models::BACKUP, crate::models::LIGHT]
     );
 }
 
 #[tokio::test]
-async fn sonnet_is_not_asked_after_opus_unless_it_is_on_offer() {
-    let (reply, trace, _, factory) =
-        proof_case("Разкажи ми за зимата", POEM, vec![vec![]], claude_offer()).await;
+async fn the_reply_survives_when_both_proofreaders_fail() {
+    let (reply, trace, _, factory) = proof_case(
+        "Разкажи ми за зимата",
+        POEM,
+        vec![vec![], vec![]],
+        claude_offer(),
+    )
+    .await;
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading failed: "), "{trace}");
     assert!(!trace.contains("proofread instead"), "{trace}");
@@ -4439,7 +4436,7 @@ async fn sonnet_is_not_asked_after_opus_unless_it_is_on_offer() {
 
 #[tokio::test]
 async fn the_proofreaders_are_the_one_named_then_the_other_claude_on_offer_without_repeats() {
-    use crate::models::{BACKUP, CLAUDE};
+    use crate::models::{BACKUP, LIGHT};
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = |offer, named: Option<&str>| {
         let pool = pool.clone();
@@ -4449,14 +4446,14 @@ async fn the_proofreaders_are_the_one_named_then_the_other_claude_on_offer_witho
             None => e,
         }
     };
-    assert_eq!(engine(claude_offer(), None).proof_models(), [CLAUDE]);
+    assert_eq!(engine(claude_offer(), None).proof_models(), [BACKUP, LIGHT]);
     assert_eq!(
-        engine(claude_offer(), Some(CLAUDE)).proof_models(),
-        [CLAUDE]
+        engine(claude_offer(), Some(LIGHT)).proof_models(),
+        [LIGHT, BACKUP]
     );
     assert_eq!(
         engine(claude_offer(), Some(BACKUP)).proof_models(),
-        [BACKUP, CLAUDE]
+        [BACKUP, LIGHT]
     );
     // Without Claude on offer only the one named is left, and with none, nobody.
     assert_eq!(
@@ -4482,7 +4479,7 @@ async fn when_every_proofreader_fails_the_reply_stands_and_the_report_counts_it(
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading failed: "), "{trace}");
     assert!(trace.contains(crate::models::BACKUP), "{trace}");
-    assert!(trace.contains(crate::models::CLAUDE), "{trace}");
+    assert!(trace.contains(crate::models::LIGHT), "{trace}");
     let day = crate::report::trouble(&pool, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z")
         .await
         .unwrap();
@@ -4615,7 +4612,6 @@ async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_
         Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(
             crate::models::Offer {
                 claude: true,
-                qwen: true,
                 ..Default::default()
             },
         ),
@@ -4634,7 +4630,7 @@ async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_
         .unwrap()
         .1;
     assert_eq!(done["content"], "Грешката е малка, тоест около 1,6%.");
-    assert_eq!(factory.models.lock().unwrap()[2], crate::models::CLAUDE);
+    assert_eq!(factory.models.lock().unwrap()[2], crate::models::BACKUP);
     let saved: String = sqlx::query_scalar("SELECT content FROM messages WHERE role = 'assistant'")
         .fetch_one(&pool)
         .await
@@ -4669,9 +4665,8 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
             .with_model(crate::models::KIMI.into())
             .with_offer(crate::models::Offer {
                 moonshot: true,
-                qwen: crate::models::is_light(model),
                 deepseek: true,
-                ..Default::default()
+                claude: true,
             })
             .with_proofreader(crate::models::BACKUP)
             .with_answer_wait(std::time::Duration::from_millis(30))
@@ -4689,7 +4684,7 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
         "POST",
         &format!("/api/chats/{id}/messages"),
         Some(
-            json!({ "content": "Докажи твърдението.", "lang": "bg", "model": model, "images": images }),
+            json!({ "content": if model == crate::models::DEEPSEEK {"Какво е това?"} else {"Докажи твърдението."}, "lang": "bg", "model": model, "images": images }),
         ),
     )
     .await;
@@ -4703,21 +4698,21 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
 }
 
 #[tokio::test]
-async fn a_normal_reply_is_proofread_whichever_model_won_the_race() {
-    use crate::models::{BACKUP, DEEPSEEK, KIMI};
+async fn a_complex_reply_is_proofread_whichever_model_won_the_race() {
+    use crate::models::{BACKUP, KIMI};
     let mut got = Vec::new();
     for (photo, silent_kimi) in [(false, true), (true, true), (false, false)] {
         let (models, trace) = proofread_run(KIMI, photo, silent_kimi).await;
         got.push((models, trace.contains("proofread by claude-sonnet-5.5")));
     }
     let want =
-        [DEEPSEEK, DEEPSEEK, KIMI].map(|writer| (vec![writer.to_owned(), BACKUP.to_owned()], true));
-    assert_eq!(got, want, "text and photo won by DeepSeek, then Kimi");
+        [BACKUP, BACKUP, KIMI].map(|writer| (vec![writer.to_owned(), BACKUP.to_owned()], true));
+    assert_eq!(got, want, "text and photo won by Sonnet, then Kimi");
 }
 
 #[tokio::test]
-async fn a_continued_reply_is_proofread_by_the_level_that_was_asked() {
-    use crate::models::{BACKUP, DEEPSEEK, KIMI};
+async fn a_continued_writing_reply_is_proofread() {
+    use crate::models::{BACKUP, KIMI};
     let rest = "После наляха чай от мащерка в двете сини чаши, сложиха малка купичка мед на масата и отвориха широко прозореца към двора.";
     let lineup = Arc::new(Lineup {
         scripted: scripted(vec![
@@ -4740,7 +4735,7 @@ async fn a_continued_reply_is_proofread_by_the_level_that_was_asked() {
             .with_offer(crate::models::Offer {
                 moonshot: true,
                 deepseek: true,
-                ..Default::default()
+                claude: true,
             })
             .with_proofreader(BACKUP)
             .with_answer_wait(std::time::Duration::from_millis(30)),
@@ -4762,17 +4757,17 @@ async fn a_continued_reply_is_proofread_by_the_level_that_was_asked() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let models = lineup.scripted.models.lock().unwrap().clone();
-    assert_eq!(models, [DEEPSEEK, DEEPSEEK, BACKUP]);
+    assert_eq!(models, [BACKUP, BACKUP, BACKUP]);
 }
 
 #[tokio::test]
 async fn a_light_reply_is_not_proofread() {
-    use crate::models::{DEEPSEEK, DEFAULT};
+    use crate::models::{DEEPSEEK, LIGHT};
     // The last: Flash silent, so Light's backup writes it.
     for (photo, silent, writer) in [
         (false, false, DEEPSEEK),
         (true, false, DEEPSEEK),
-        (false, true, DEFAULT),
+        (false, true, LIGHT),
     ] {
         let (models, trace) = proofread_run(DEEPSEEK, photo, silent).await;
         assert_eq!(models, [writer], "photo: {photo}");
@@ -5632,22 +5627,15 @@ async fn a_plain_question_sent_mid_search_is_answered_in_the_same_reply() {
 #[test]
 fn qwen_without_its_key_is_a_configuration_error() {
     let sessions = crate::Sessions {
-        api_base: "http://127.0.0.1:9".into(),
-        api_key: None,
-        anthropic_key: Some("a".into()),
-        moonshot_key: Some("m".into()),
-        deepseek_key: None,
-        ultra_model: crate::models::KIMI.into(),
-        ultra_effort: dancho_protocol::ReasoningEffort::High,
+        anthropic: Some("a".into()),
+        moonshot: Some("m".into()),
+        deepseek: None,
     };
     let error = sessions
-        .create(crate::models::DEFAULT, "".into(), Vec::new())
+        .create("qwen3.7-plus", "".into(), Vec::new())
         .err()
         .unwrap();
-    assert!(
-        matches!(&error, ModelError::Configuration(m) if m.contains("QWEN_API_KEY")),
-        "{error}"
-    );
+    assert!(matches!(&error, ModelError::Configuration(_)), "{error}");
     assert!(
         sessions
             .create(crate::models::KIMI, "".into(), Vec::new())
@@ -5666,7 +5654,7 @@ async fn admin_usage_adds_up_spend_per_user() {
         ("u1", crate::models::KIMI, 500_000),
         ("u1", "claude-haiku-5.5", 1_000_000),
         (db::LOCAL_USER, crate::models::KIMI, 250_000),
-        (db::LOCAL_USER, crate::models::DEFAULT, 1_000_000),
+        (db::LOCAL_USER, "qwen3.7-plus", 1_000_000),
     ] {
         let chat = db::create_chat(&pool, user, None).await.unwrap().id;
         let asked = db::add_message(&pool, &chat, "user", "?", &[], None)
@@ -5685,19 +5673,19 @@ async fn admin_usage_adds_up_spend_per_user() {
     let app = api::router(Engine::new(pool, Tools::new(None), scripted(Vec::new())));
     let (_, body) = send(&app, "GET", "/api/admin/usage", None).await;
     let usage: Value = serde_json::from_str(&body).unwrap();
-    // Kimi at $4 and Haiku at $0.10 a million in; Qwen's flat plan adds nothing.
+    // Kimi at $2 and Haiku at $0.10 a million in; Qwen's flat plan adds nothing.
     for period in ["today", "month"] {
         let users = &usage["users"][period];
         assert_eq!(users[0]["name"], "carol", "{usage}");
         assert_eq!(users[0]["replies"], 2);
         assert!(
-            (users[0]["usd"].as_f64().unwrap() - 2.10).abs() < 1e-9,
+            (users[0]["usd"].as_f64().unwrap() - 1.10).abs() < 1e-9,
             "{users}"
         );
         assert_eq!(users[1]["name"], "Local");
         assert_eq!(users[1]["replies"], 2);
         assert!(
-            (users[1]["usd"].as_f64().unwrap() - 1.00).abs() < 1e-9,
+            (users[1]["usd"].as_f64().unwrap() - 0.50).abs() < 1e-9,
             "{users}"
         );
     }
@@ -10071,14 +10059,7 @@ async fn project_chats_are_listed_and_answered_by_the_same_model_as_any_other() 
     assert_eq!(served, vec![json!(crate::models::KIMI); 4]);
     assert_eq!(*factory.models.lock().unwrap(), [crate::models::KIMI; 2]);
     let (_, body) = send(&app, "GET", "/api/models", None).await;
-    let names: Vec<Value> = json(&body)
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["key"] == crate::models::KIMI)
-        .map(|m| m["name"].clone())
-        .collect();
-    assert_eq!(names, [json!("Kimi K3.1 Pro")]);
+    assert_eq!(json(&body), json!([]));
 
     // Newest first, each with its project, so the project page and sidebar can find them.
     let (_, body) = send(&app, "GET", "/api/chats", None).await;
@@ -11591,10 +11572,10 @@ async fn a_reply_that_stays_at_the_limit_is_truncated_and_can_be_continued() {
         "{content}"
     );
     assert!(done.get("truncated").is_none(), "{done}");
-    // A million input tokens at $0.40, added to what the cut-off part cost.
+    // A million input tokens at $2.00, added to what the cut-off part cost.
     let before = reply["cost"]["usd"].as_f64().unwrap();
     let after = done["cost"]["usd"].as_f64().unwrap();
-    assert!((after - before - 0.4).abs() < 1e-9, "{before} then {after}");
+    assert!((after - before - 2.0).abs() < 1e-9, "{before} then {after}");
     let (_, saved) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
     let saved: Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["messages"][1]["cost"], done["cost"]);
@@ -12612,9 +12593,9 @@ async fn chats_are_pinned_branched_and_filed_only_by_their_owner() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn project_settings_pick_the_model_and_the_web_starts_on() {
+async fn project_settings_ignore_legacy_pins_and_the_web_starts_on() {
     let factory = scripted(vec![
-        vec![saying("На Ultra, без уеб.")],
+        vec![saying("Без уеб.")],
         vec![saying("С уеб.")],
         vec![saying("Само от файловете.")],
     ]);
@@ -12622,12 +12603,11 @@ async fn project_settings_pick_the_model_and_the_web_starts_on() {
     let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
     let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
     let app = api::router(
-        Engine::new(pool, Tools::new(None), factory.clone())
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
             .with_files(store)
             .with_extractor(project_extractor())
             .with_offer(crate::models::Offer {
                 claude: true,
-                qwen: true,
                 ..Default::default()
             }),
     );
@@ -12640,11 +12620,19 @@ async fn project_settings_pick_the_model_and_the_web_starts_on() {
         async move { call(&app, "PATCH", &uri, None, Some(body)).await }
     };
 
-    let (status, _, body) = patch(json!({ "default_model": "nope" })).await;
-    assert_eq!(
-        (status, json(&body)["code"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("unknown_model"))
-    );
+    for pin in [
+        "light",
+        "normal",
+        "ultra",
+        "kimi-k3.1-pro-ultra",
+        "kimi-k3.1-pro-highspeed",
+        "claude-opus-5.5",
+        "qwen3.7-plus",
+    ] {
+        let (status, _, body) = patch(json!({"default_model":pin})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(json(&body)["default_model"].is_null());
+    }
     let (status, _, body) = patch(json!({ "instructions": "а".repeat(12_001) })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let (status, _, body) = patch(json!({
@@ -12656,7 +12644,7 @@ async fn project_settings_pick_the_model_and_the_web_starts_on() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let saved = json(&body);
-    assert_eq!(saved["default_model"], "claude-opus-5.5");
+    assert!(saved["default_model"].is_null());
     assert_eq!(saved["description"], "Курсова по история");
     assert_eq!(
         saved["starters"],
@@ -12666,9 +12654,14 @@ async fn project_settings_pick_the_model_and_the_web_starts_on() {
     let (status, _, _) = patch(json!({ "web_search": false })).await;
     assert_eq!(status, StatusCode::OK);
     let (_, _, body) = call(&app, "GET", "/api/projects", None, None).await;
-    assert_eq!(json(&body)[0]["default_model"], "claude-opus-5.5");
+    assert!(json(&body)[0]["default_model"].is_null());
 
-    // A chat in the project, sent with no model picked, is answered on the project's.
+    // A pin from a database created before Smart routing is ignored too.
+    sqlx::query("UPDATE projects SET default_model = 'ultra' WHERE id = ?")
+        .bind(&project)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (_, _, body) = call(
         &app,
         "POST",
@@ -12689,7 +12682,7 @@ async fn project_settings_pick_the_model_and_the_web_starts_on() {
     .await;
     assert_eq!(
         factory.models.lock().unwrap().last().map(String::as_str),
-        Some("claude-opus-5.5")
+        Some(crate::models::BACKUP)
     );
     let offered = factory.tools_offered.lock().unwrap().clone();
     assert!(
@@ -12717,7 +12710,7 @@ async fn project_settings_pick_the_model_and_the_web_starts_on() {
     .await;
     assert_eq!(
         factory.models.lock().unwrap().last().map(String::as_str),
-        Some(crate::models::DEFAULT)
+        Some(crate::models::BACKUP)
     );
     assert!(
         factory
@@ -13457,7 +13450,7 @@ fn looking_app(
     factory: Arc<Factory>,
     vision: Option<crate::vision::Vision>,
 ) -> Router {
-    looking_app_on(pool, factory, vision, crate::models::DEFAULT)
+    looking_app_on(pool, factory, vision, crate::models::KIMI)
 }
 
 /// As `looking_app`, with `model` answering.
@@ -13642,7 +13635,7 @@ async fn nothing_is_looked_at_past_the_days_cap() {
 #[tokio::test]
 async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
     let pool = db::open(&temp_db()).await.unwrap();
-    let (vision, asked) = fake_vision().await;
+    let (vision, _asked) = fake_vision().await;
     let factory = scripted(vec![vec![
         calling(
             "v1",
@@ -13664,7 +13657,7 @@ async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
     .await;
     assert_eq!(
         factory.models.lock().unwrap().last().unwrap(),
-        "deepseek-v4-pro"
+        crate::models::KIMI
     );
     assert!(
         factory
@@ -13674,16 +13667,6 @@ async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
             .iter()
             .any(|t| t == "view_project_page")
     );
-    let looked = asked.lock().unwrap().last().cloned().unwrap();
-    let prompt = looked["messages"][0]["content"][1]["text"]
-        .as_str()
-        .unwrap();
-    assert!(prompt.contains("What does the chart show?"), "{prompt}");
-    assert!(prompt.contains("The deposit is shown below."), "{prompt}");
-    assert_eq!(
-        looked["messages"][0]["content"][0]["source"]["data"],
-        "UE5HIDI="
-    );
     let inputs = factory.inputs.lock().unwrap().clone();
     let TurnInput::ToolResults { results, .. } = &inputs[1] else {
         panic!("no tool results: {inputs:?}");
@@ -13691,8 +13674,8 @@ async fn a_reply_looks_at_a_page_by_its_printed_number_and_cites_it() {
     let output = &results[0].output.content;
     assert!(!results[0].output.is_error, "{output}");
     assert!(output.contains("[page 2: p. 8]"), "{output}");
-    assert!(output.contains("520 for June"), "{output}");
-    assert!(results[0].output.images.is_empty());
+    assert!(output.contains("The deposit is shown below."), "{output}");
+    assert_eq!(results[0].output.images.len(), 1);
     let events = sse_events(&body);
     let sources = &events.iter().find(|(n, _)| n == "sources").unwrap().1["sources"];
     assert_eq!(sources[0]["title"], "contract.pdf, p. 8", "{sources}");
@@ -15817,7 +15800,7 @@ async fn forum_search_uses_and_accounts_for_model_queries_on_short_and_long_ques
         let trace: Value = serde_json::from_str(&saved).unwrap();
         assert_eq!(trace["usage"]["input_tokens"], 300);
         assert_eq!(trace["usage"]["output_tokens"], 30);
-        assert!((done["cost"]["usd"].as_f64().unwrap() - 0.000_168).abs() < 1e-12);
+        assert!((done["cost"]["usd"].as_f64().unwrap() - 0.000_900).abs() < 1e-12);
     }
 }
 
@@ -15892,7 +15875,6 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
             .with_auth(auth, 100)
             .with_offer(crate::models::Offer {
                 claude: true,
-                qwen: true,
                 ..Default::default()
             }),
     );
@@ -15968,7 +15950,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["default_model"], "claude-haiku-5.5");
+    assert!(json(&body)["default_model"].is_null());
     assert_eq!(json(&body)["instructions"], instructions.as_str());
 
     // Bob sees none of it, and cannot change, delete or chat with it.
@@ -16081,7 +16063,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(factory.models.lock().unwrap()[1], "claude-opus-5.5");
+    assert_eq!(factory.models.lock().unwrap()[1], crate::models::LIGHT);
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(prompt.contains(&instructions), "{prompt}");
     let offered = factory.tools_offered.lock().unwrap().clone();
@@ -16193,57 +16175,54 @@ async fn an_opening_is_written_from_the_instructions_and_not_saved() {
 }
 
 #[tokio::test]
-async fn send_and_retry_distinguish_explicit_picks_from_defaults() {
-    use crate::models::{BACKUP, DEEPSEEK, DEFAULT, KIMI, Offer};
-    for (prompt, normal, automatic, task, effort) in [
-        ("Write SQL", DEFAULT, BACKUP, "coding", "medium"),
-        ("hi", KIMI, DEEPSEEK, "quick_qa", "low"),
+async fn send_and_retry_ignore_legacy_models() {
+    use crate::models::{DEEPSEEK, KIMI, Offer};
+    for (prompt, expected, task, effort) in [
+        ("Write SQL", KIMI, "coding", "medium"),
+        ("hi", DEEPSEEK, "quick_qa", "low"),
     ] {
         let pool = db::open(&temp_db()).await.unwrap();
-        let factory = scripted((0..4).map(|_| vec![saying("Done.")]).collect());
-        let engine = Engine::new(pool.clone(), Tools::new(None), factory.clone())
-            .with_model(normal.into())
-            .with_offer(Offer {
-                qwen: normal == DEFAULT,
-                claude: normal == DEFAULT,
-                moonshot: normal == KIMI,
-                deepseek: normal == KIMI,
-            });
-        let app = api::router(engine);
-        for explicit in [true, false] {
+        let legacy = [
+            "light",
+            "normal",
+            "ultra",
+            "kimi-k3.1-pro-ultra",
+            "kimi-k3.1-pro-highspeed",
+            "claude-opus-5.5",
+            "qwen3.7-plus",
+            KIMI,
+            DEEPSEEK,
+        ];
+        let factory = scripted(
+            (0..legacy.len() * 2)
+                .map(|_| vec![saying("Done.")])
+                .collect(),
+        );
+        let app = api::router(
+            Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(Offer {
+                moonshot: true,
+                deepseek: true,
+                claude: true,
+            }),
+        );
+        for model in legacy {
             let chat = new_chat(&app).await;
             for endpoint in ["messages", "retry"] {
-                let mut body = json!({});
-                if endpoint == "messages" {
-                    body["content"] = json!(prompt);
-                }
-                if explicit {
-                    body["model"] = json!(normal);
-                }
                 let (_, events) = send(
                     &app,
                     "POST",
                     &format!("/api/chats/{chat}/{endpoint}"),
-                    Some(body),
+                    Some(json!({"model":model,"tier":model,"content":prompt})),
                 )
                 .await;
                 assert!(events.contains("event: done"), "{events}");
-                let expected = if explicit { normal } else { automatic };
                 assert_eq!(factory.models.lock().unwrap().last().unwrap(), expected);
                 let trace = latest_routing_trace(&pool).await;
                 assert_eq!(trace["model"], expected);
-                assert_eq!(trace["requested_tier"], normal);
-                assert_eq!(
-                    trace["routing_reason"],
-                    if explicit { "explicit" } else { "automatic" }
-                );
+                assert_eq!(trace["requested_tier"], expected);
+                assert_eq!(trace["routing_reason"], "automatic");
                 assert_eq!(trace["task"], task);
                 assert_eq!(trace["effort"], effort);
-                let replies = db::messages(&pool, &chat, "").await.unwrap();
-                assert_eq!(
-                    replies.last().unwrap().instead_of.as_deref(),
-                    (!explicit).then_some(normal)
-                );
             }
         }
     }
@@ -16978,21 +16957,14 @@ async fn audit_world(token: Option<&str>, salt: Option<&str>) -> AuditWorld {
         "Prove the theorem",
         crate::routing::Context::default(),
         crate::models::Offer {
-            qwen: true,
             moonshot: true,
             ..Default::default()
         },
-        crate::models::DEFAULT,
-        None,
         false,
     )
     .unwrap();
     let mut recorder = crate::trace::Recorder::start(route.first());
-    recorder.route(
-        &route,
-        route.effort(route.first()),
-        crate::models::KIMI_HIGHSPEED,
-    );
+    recorder.route(&route, route.effort(route.first()));
     recorder.mark("first_text");
     let trace = recorder.finish(
         crate::trace::Ending::Failed,
@@ -17088,12 +17060,12 @@ async fn the_audit_export_names_no_one_and_keeps_the_rest() {
     let answered = &chat["messages"][1];
     assert_eq!(answered["content"], "Done.");
     let trace = &answered["trace"];
-    assert_eq!(trace["requested_tier"], crate::models::DEFAULT);
+    assert_eq!(trace["requested_tier"], crate::models::KIMI);
     assert_eq!(trace["served_tier"], crate::models::KIMI);
     assert_eq!(trace["effective_effort"], "high");
     assert_eq!(trace["routing_reason"], "automatic");
     assert_eq!(trace["task"], "hard_reasoning");
-    assert_eq!(trace["variant"], crate::models::KIMI_HIGHSPEED);
+    assert_eq!(trace["variant"], crate::models::KIMI);
     assert_eq!(answered["trace"]["ending"], "failed");
     assert_eq!(answered["trace"]["error"], "upstream 502 at [ip]");
     assert!(answered["trace"]["duration_ms"].is_u64());
@@ -17323,15 +17295,21 @@ async fn the_audit_export_writes_nothing() {
     assert_eq!(post, StatusCode::METHOD_NOT_ALLOWED);
 }
 #[test]
-fn only_normal_plain_writing_skips_reasoning() {
-    use crate::models::{DEEPSEEK, KIMI, KIMI_ULTRA};
-    use dancho_protocol::ReasoningEffort::{High, Low, Medium, None};
-    assert_eq!(crate::chat_effort(KIMI, High, false, true), None);
-    assert_eq!(crate::chat_effort(KIMI, High, false, false), Low);
-    assert_eq!(crate::chat_effort(KIMI, High, true, true), Low);
-    assert_eq!(crate::chat_effort(DEEPSEEK, High, false, true), Low);
-    assert_eq!(crate::chat_effort(KIMI_ULTRA, Medium, false, true), Medium);
-    assert_eq!(crate::chat_effort(KIMI_ULTRA, High, true, true), Low);
+fn plain_writing_routes_at_low_effort() {
+    let route = crate::routing::Route::select(
+        "Write a story",
+        crate::routing::Context::default(),
+        crate::models::Offer {
+            moonshot: true,
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        route.effort(route.first()),
+        dancho_protocol::ReasoningEffort::Low
+    );
 }
 
 #[test]
@@ -17356,10 +17334,7 @@ fn plain_writing_is_a_bare_request_to_write() {
 }
 
 #[test]
-fn normal_kimi_keeps_reasoning_for_coding_requests() {
-    use crate::models::KIMI;
-    use dancho_protocol::ReasoningEffort::{High, Low};
-
+fn coding_prompts_are_not_plain_writing() {
     for prompt in [
         "Write a story generator in Rust",
         "Write a Python function that validates a letter grade",
@@ -17375,11 +17350,6 @@ fn normal_kimi_keeps_reasoning_for_coding_requests() {
         "Напиши програма, която чете писма",
         "Напиши приложение за разкази",
     ] {
-        let plain = crate::chat::plain_writing(prompt, true);
-        assert_eq!(
-            crate::chat_effort(KIMI, High, false, plain),
-            Low,
-            "{prompt}"
-        );
+        assert!(!crate::chat::plain_writing(prompt, true), "{prompt}");
     }
 }

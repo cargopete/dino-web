@@ -18,7 +18,7 @@ pub struct Config {
     pub database: String,
     pub model: String,
     pub api_base: String,
-    /// Absent means Qwen is not available, so Normal needs Kimi.
+    /// Optional explicit embedding provider.
     /// Also embeds and reranks project passages.
     pub qwen_api_key: Option<String>,
     /// What embeds project passages; absent means that search is keyword-only.
@@ -31,14 +31,10 @@ pub struct Config {
     pub rerank: Option<crate::rerank::Choice>,
     /// Absent means Claude is not offered.
     pub anthropic_api_key: Option<String>,
-    /// Absent means Normal is Qwen instead of Kimi.
+    /// Standard Kimi for complex tasks.
     pub moonshot_api_key: Option<String>,
-    /// Light, Normal's backup and calls when there is no Anthropic key.
+    /// Quick answers and calls.
     pub deepseek_api_key: Option<String>,
-    /// `DANCHO_WEB_ULTRA_MODEL`: the Moonshot model Ultra runs on without Claude.
-    pub ultra_model: String,
-    /// `DANCHO_WEB_ULTRA_EFFORT`: how hard that Ultra thinks.
-    pub ultra_effort: dancho_protocol::ReasoningEffort,
     /// A Discord webhook told when every model is out of allowance.
     pub alert_webhook: Option<String>,
     /// USD below which the webhook hears that Moonshot or DeepSeek needs topping up.
@@ -140,19 +136,14 @@ impl Config {
         let qwen_api_key = non_empty("QWEN_API_KEY");
         let addr = non_empty("DANCHO_WEB_ADDR").unwrap_or_else(|| DEFAULT_ADDR.into());
         let moonshot_api_key = non_empty("MOONSHOT_API_KEY");
-        let normal = if moonshot_api_key.is_some() {
+        let model = if moonshot_api_key.is_some() {
             crate::models::KIMI
+        } else if non_empty("ANTHROPIC_API_KEY").is_some() && !claude_only_proofreads() {
+            crate::models::BACKUP
         } else {
-            crate::models::DEFAULT
-        };
-        let model = non_empty("DANCHO_WEB_MODEL").unwrap_or_else(|| normal.into());
-        if crate::models::profile(&model).is_none() {
-            bail!("DANCHO_WEB_MODEL={model} is not a known dancho model profile");
+            crate::models::DEEPSEEK
         }
-        if model == crate::models::DEFAULT && qwen_api_key.is_none() {
-            bail!("{model} needs QWEN_API_KEY; set it, or MOONSHOT_API_KEY to run Normal on Kimi");
-        }
-        let (ultra_model, ultra_effort) = ultra_from_env()?;
+        .to_owned();
         let daily_images = match non_empty("DANCHO_WEB_DAILY_IMAGES") {
             Some(raw) => raw
                 .parse()
@@ -205,8 +196,6 @@ impl Config {
             anthropic_api_key,
             moonshot_api_key,
             deepseek_api_key: non_empty("DEEPSEEK_API_KEY"),
-            ultra_model,
-            ultra_effort,
             alert_webhook: non_empty("DANCHO_WEB_ALERT_WEBHOOK"),
             moonshot_low_balance,
             serper_api_key: non_empty("SERPER_API_KEY"),
@@ -288,7 +277,7 @@ fn research_cap() -> Result<f64> {
 pub struct Proofread {
     /// `DANCHO_WEB_CLAUDE=proofread`: no Claude level, backup, call, vision or rerank.
     pub only: bool,
-    /// `DANCHO_WEB_PROOFREAD_MODEL`, Opus unless set.
+    /// `DANCHO_WEB_PROOFREAD_MODEL`, Sonnet unless set.
     pub model: String,
 }
 
@@ -312,7 +301,7 @@ fn proofread_from_env() -> Result<Proofread> {
         bail!("DANCHO_WEB_CLAUDE={other} is not proofread");
     }
     let model =
-        non_empty("DANCHO_WEB_PROOFREAD_MODEL").unwrap_or_else(|| crate::models::CLAUDE.into());
+        non_empty("DANCHO_WEB_PROOFREAD_MODEL").unwrap_or_else(|| crate::models::BACKUP.into());
     if !crate::models::profile(&model)
         .is_some_and(|p| p.provider == dancho_protocol::ProviderKind::Anthropic)
     {
@@ -405,14 +394,6 @@ fn google_from_env(auth: &Auth) -> Result<Option<crate::google::Google>> {
         app_url,
         endpoints: crate::google::Endpoints::default(),
     }))
-}
-
-fn ultra_from_env() -> Result<(String, dancho_protocol::ReasoningEffort)> {
-    crate::models::ultra_settings(
-        non_empty("DANCHO_WEB_ULTRA_MODEL").as_deref(),
-        non_empty("DANCHO_WEB_ULTRA_EFFORT").as_deref(),
-    )
-    .map_err(anyhow::Error::msg)
 }
 
 fn non_empty(name: &str) -> Option<String> {

@@ -4,7 +4,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { Models } from "@/lib/models";
 import { sortPicked } from "@/lib/attach";
 import { isZip } from "@/lib/dropped";
 import { DOCUMENT_ACCEPT, kindOf, MAX_FILE_BYTES, type FileKind } from "@/lib/files";
@@ -17,7 +16,6 @@ import type { FileRef, ImageRef } from "@/lib/types";
 import { CameraDialog } from "./CameraDialog";
 import { IconArrowUp, IconCamera, IconClose, IconImage, IconMic, IconPhone, IconStop } from "./Icons";
 import { Badge, label } from "./Images";
-import { ModelPicker } from "./ModelPicker";
 
 const MAX_PHOTOS = 4;
 const MAX_FILES = 3;
@@ -36,7 +34,6 @@ type Props = {
   onSend: (text: string, images: ImageRef[], files: FileRef[], local: File[], research: boolean, bgmamma: boolean) => void;
   onStop: () => void;
   autoFocusKey: string;
-  models: Models;
   // Uploads for a ghost chat go to its own store, so they are deleted with it.
   mode: Mode;
   onCall?: () => void;
@@ -47,7 +44,7 @@ type Props = {
   placeholder?: string;
 };
 
-export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onCall, socratic, onProjectFiles, placeholder }: Props) {
+export function Composer({ busy, onSend, onStop, autoFocusKey, mode, onCall, socratic, onProjectFiles, placeholder }: Props) {
   const ghost = mode !== "kept";
   const sensitive = mode === "sensitive";
   const [text, setText] = useState("");
@@ -408,13 +405,6 @@ export function Composer({ busy, onSend, onStop, autoFocusKey, models, mode, onC
               >
                 {t.socraticShort}
               </button>
-            )}
-            {models.current && (
-              <ModelPicker
-                models={models.list}
-                current={models.current}
-                onPick={models.choose}
-              />
             )}
           </div>
           {busy && !filled ? (

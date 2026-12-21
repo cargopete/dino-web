@@ -218,10 +218,6 @@ impl From<&str> for SystemPrompt {
 }
 
 pub trait SessionFactory: Send + Sync {
-    fn ultra_settings(&self) -> (&str, dancho_protocol::ReasoningEffort) {
-        (crate::models::KIMI, dancho_protocol::ReasoningEffort::High)
-    }
-
     fn create(
         &self,
         model: &str,
@@ -1167,10 +1163,10 @@ impl Engine {
             limiter: Arc::default(),
             admins: Arc::default(),
             audit: Arc::default(),
-            default_model: crate::models::DEFAULT.into(),
+            default_model: crate::models::KIMI.into(),
             research_cap: RESEARCH_CAP_USD,
             offer: crate::models::Offer {
-                qwen: true,
+                moonshot: true,
                 ..Default::default()
             },
             files: None,
@@ -2314,10 +2310,9 @@ impl Engine {
         if !ask.bgmamma || ask.content.trim().is_empty() {
             return (None, usage);
         }
-        let ultra = ask.model == crate::models::CLAUDE;
         let budget = tools::bgmamma::Budget {
-            topics: if ultra { 8 } else { 5 },
-            time: std::time::Duration::from_secs(if ultra || ask.research { 40 } else { 25 }),
+            topics: 5,
+            time: std::time::Duration::from_secs(if ask.research { 40 } else { 25 }),
         };
         let _ = tx
             .send(Event::Tool {
@@ -2575,12 +2570,8 @@ impl Engine {
             held: Vec::new(),
             recorder: Recorder::start(model),
         };
-        let (variant, configured) = self.sessions.ultra_settings();
-        let mut effort = ask.route.effort(model);
-        if model == crate::models::KIMI_ULTRA && effort == dancho_protocol::ReasoningEffort::High {
-            effort = configured;
-        }
-        draft.recorder.route(&ask.route, effort, variant);
+        let effort = ask.route.effort(model);
+        draft.recorder.route(&ask.route, effort);
         let memory = self.memory(&ask.user).await?;
         let account = match &memory {
             Some(_) => db::account_name(&self.accounts, &ask.user).await?,
@@ -3076,20 +3067,15 @@ impl Engine {
         text
     }
 
-    /// The models that may proofread, in order: the one named (or Opus where it is
-    /// offered), then the other Claude proofreader if it is on offer. Never twice.
+    /// A dedicated proofreader can be configured independently of chat.
     pub(crate) fn proof_models(&self) -> Vec<&str> {
-        use crate::models::{BACKUP, CLAUDE, is_offered};
-        let offered = |m| is_offered(m, &self.default_model, self.offer);
-        let mut models: Vec<&str> = Vec::new();
-        match &self.proofreader {
-            Some(model) => models.push(model.as_ref()),
-            None if offered(CLAUDE) => models.push(CLAUDE),
-            None => {}
-        }
-        for model in [CLAUDE, BACKUP] {
-            if offered(model) && !models.contains(&model) {
-                models.push(model);
+        use crate::models::{BACKUP, LIGHT};
+        let mut models: Vec<&str> = self.proofreader.as_deref().into_iter().collect();
+        if self.offer.claude {
+            for model in [BACKUP, LIGHT] {
+                if !models.contains(&model) {
+                    models.push(model);
+                }
             }
         }
         models
@@ -4983,7 +4969,7 @@ impl Engine {
 
     fn map_model(&self, reply: &str) -> String {
         let cheap = crate::models::cheap(self.offer);
-        if crate::models::is_offered(cheap, &self.default_model, self.offer) {
+        if crate::models::routable(cheap, self.offer) {
             cheap.to_owned()
         } else {
             reply.to_owned()
@@ -8652,27 +8638,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_answer_what_was_asked_rule_is_in_every_level_and_language() {
-        let offer = crate::models::Offer {
-            claude: true,
-            qwen: true,
-            moonshot: true,
-            deepseek: true,
-        };
-        let mut levels = Vec::new();
-        for claude in [true, false] {
-            for choice in crate::models::offered("kimi", crate::models::Offer { claude, ..offer }) {
-                levels.push((choice.level, choice.key));
-            }
-        }
-        for level in [
-            crate::models::Level::Light,
-            crate::models::Level::Normal,
-            crate::models::Level::Ultra,
-        ] {
-            assert!(levels.iter().any(|l| l.0 == level), "{level:?}");
-        }
-        for (level, key) in levels {
+    fn the_answer_what_was_asked_rule_is_in_every_model_and_language() {
+        use crate::models::{BACKUP, DEEPSEEK, KIMI, LIGHT};
+        for key in [KIMI, BACKUP, LIGHT, DEEPSEEK] {
             for lang in [Lang::Bg, Lang::En] {
                 for voiced in [false, true] {
                     let prompt = system_rules(lang, key, (None, None), false, None, voiced);
@@ -8680,7 +8648,7 @@ pub(crate) mod tests {
                         "Answer the question that was asked. Never silently change the subject",
                         "If it cannot be done as asked, say so and ask",
                     ] {
-                        assert!(prompt.contains(rule), "{level:?} {key} {rule}");
+                        assert!(prompt.contains(rule), "{key} {rule}");
                     }
                 }
             }
