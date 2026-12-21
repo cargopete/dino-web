@@ -7525,6 +7525,125 @@ async fn project_limits_are_files_and_characters() {
     );
 }
 
+/// A chat made in a project, its first message sent, and the system prompt the
+/// model was given for it (#494).
+async fn first_prompt_in_project(files: &[(&'static str, &'static [u8])], off: &[&str]) -> String {
+    let factory = scripted(vec![vec![saying("Ok.")]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(dir, pool.clone(), None).unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(project_extractor()),
+    );
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Наем" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (name, bytes) in files {
+        let (_, upload) = upload_named(&app, name, bytes).await;
+        let file = upload["id"].as_str().unwrap().to_owned();
+        let (status, _, body) = call(
+            &app,
+            "POST",
+            &format!("/api/projects/{project}/files"),
+            None,
+            Some(json!({ "file": file })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        await_file(&app, &project, &file).await;
+        if off.contains(name) {
+            let (status, _, body) = call(
+                &app,
+                "PATCH",
+                &format!("/api/projects/{project}/files/{file}"),
+                None,
+                Some(json!({ "enabled": false })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats?project={project}"),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какво пише в документа на проекта?" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    factory.prompt.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn the_first_message_of_a_project_chat_carries_the_uploaded_file() {
+    let prompt = first_prompt_in_project(&[("contract.pdf", b"%PDF-1.7 contract")], &[]).await;
+    assert!(
+        prompt.contains("name=\"contract.pdf\">\nДоговор за наем. Наем: 500 лв.\n</file id=\""),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("not ready"), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_project_file_that_failed_to_read_is_named_with_the_reason() {
+    let prompt = first_prompt_in_project(
+        &[
+            ("contract.pdf", b"%PDF-1.7 contract"),
+            ("bad.pdf", b"%PDF-1.7 bad"),
+        ],
+        &[],
+    )
+    .await;
+    assert!(prompt.contains("Наем: 500 лв."), "{prompt}");
+    assert!(
+        prompt.contains("bad.pdf (could not be read: ") && prompt.contains("damaged"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("name=\"bad.pdf\""),
+        "an unread file was given as text: {prompt}"
+    );
+}
+
+#[tokio::test]
+async fn a_project_file_switched_off_is_named_as_switched_off() {
+    let prompt = first_prompt_in_project(
+        &[
+            ("contract.pdf", b"%PDF-1.7 contract"),
+            ("annex.pdf", b"%PDF-1.7 annex"),
+        ],
+        &["annex.pdf"],
+    )
+    .await;
+    assert!(prompt.contains("switched off"), "{prompt}");
+    assert!(prompt.contains("annex.pdf"), "{prompt}");
+    assert!(prompt.contains("Наем: 500 лв."), "{prompt}");
+}
+
 fn ocr_stack_ready() -> bool {
     let listed = std::process::Command::new("tesseract")
         .arg("--list-langs")
