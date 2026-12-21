@@ -481,6 +481,43 @@ def check_mislabelled_spreadsheets(tmp):
     assert "1 | Месец | Сума" in text, text
 
 
+def check_bnb_spreadsheet_shapes(tmp):
+    """Excel 2003 XML declared as windows-1251, and an .xlsx whose styles openpyxl
+    rejects, are read instead of failing or turning into mojibake (#491)."""
+    import zipfile
+
+    from openpyxl import Workbook
+
+    xlsx_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    xml = (
+        '<?xml version="1.0" encoding="windows-1251"?>\n'
+        '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+        'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Курсове"><Table>'
+        '<Row><Cell><Data ss:Type="String">Валута</Data></Cell><Cell><Data ss:Type="String">Курс</Data></Cell></Row>'
+        '<Row><Cell><Data ss:Type="String">USD</Data></Cell><Cell><Data ss:Type="Number">1.7</Data></Cell></Row>'
+        "</Table></Worksheet></Workbook>"
+    )
+    (tmp / "rates.xlsx").write_bytes(xml.encode("cp1251"))
+    text = run_extract(tmp / "rates.xlsx", xlsx_type, ocr=False)
+    assert "Курсове" in text and "1 | Валута | Курс" in text and "2 | USD | 1.7" in text, text
+
+    book = Workbook()
+    book.active.append(["Валута", "Курс"])
+    book.active.append(["USD", 1.7])
+    book.save(tmp / "good.xlsx")
+    with zipfile.ZipFile(tmp / "good.xlsx") as src, zipfile.ZipFile(tmp / "strict.xlsx", "w") as out:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "xl/styles.xml":
+                data = (
+                    b'<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    b'<cellXfs count="1"><xf numFmtId="x" fontId="9"/></cellXfs></styleSheet>'
+                )
+            out.writestr(name, data)
+    text = run_extract(tmp / "strict.xlsx", xlsx_type, ocr=False)
+    assert "Валута | Курс" in text and "USD | 1.7" in text, text
+
+
 def check_empty_columns(tmp):
     """A column empty all the way down is left out, and the letters still name the rest."""
     from openpyxl import Workbook
@@ -621,6 +658,7 @@ def check():
         check_structure(tmp)
         check_bare_names(tmp)
         check_mislabelled_spreadsheets(tmp)
+        check_bnb_spreadsheet_shapes(tmp)
         check_empty_columns(tmp)
         check_look(tmp)
         check_docx_pictures(tmp)
