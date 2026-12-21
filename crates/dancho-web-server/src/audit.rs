@@ -305,6 +305,8 @@ fn message_value(index: usize, row: &MessageRow, trace: Option<&Value>) -> Value
             "ending": trace["ending"],
             "error": trace["error"].as_str().map(redact),
             "starts_ms": trace["starts_ms"],
+            "first_text_ms": trace["marks_ms"]["first_text"],
+            "first_reasoning_ms": trace["marks_ms"]["first_reasoning"],
             "usage": {
                 "input_tokens": usage["input_tokens"],
                 "cached_input_tokens": usage["cached_input_tokens"],
