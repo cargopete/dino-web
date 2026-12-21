@@ -172,6 +172,12 @@ fn spell_out(text: &str, recorder: &mut Recorder) -> String {
     spelled
 }
 
+const FORUM_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+
+const FORUM_QUERY_PROMPT: &str = "Write a search query of at most 8 words for a parents' forum, in \
+     the language of the question, with the key topic words only. Reply with the query on one line \
+     and nothing else.";
+
 const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word written partly or \
      wholly in the wrong letters or language by mistake, such as \"Изbral\" for \"Избрал\", \
      \"Данail\" for \"Данаил\", \"锁定\" for \"запазиш\", the Russian \"то есть\" for \"тоест\" \
@@ -609,6 +615,8 @@ struct Found {
 struct Before {
     project: Option<Found>,
     forum: Option<tools::bgmamma::Found>,
+    /// What the model-written forum query cost, charged to the reply.
+    query_usage: dancho_protocol::TokenUsage,
 }
 
 const FORUM_CALL: &str = "bg-mamma";
@@ -1744,9 +1752,12 @@ impl Engine {
                 .await;
         }
 
+        let project = self.search_first(ask).await;
+        let (forum, query_usage) = self.forum_first(ask, tx).await;
         let before = Before {
-            project: self.search_first(ask).await,
-            forum: self.forum_first(ask, tx).await,
+            project,
+            forum,
+            query_usage,
         };
         let found = &before;
         let (mut tried, mut notes) = self.first_attempt(ask, &asked_id, tx, found).await?;
@@ -2268,9 +2279,10 @@ impl Engine {
         &self,
         ask: &Ask,
         tx: &mpsc::Sender<Event>,
-    ) -> Option<tools::bgmamma::Found> {
+    ) -> (Option<tools::bgmamma::Found>, dancho_protocol::TokenUsage) {
+        let mut usage = dancho_protocol::TokenUsage::default();
         if !ask.bgmamma || ask.content.trim().is_empty() {
-            return None;
+            return (None, usage);
         }
         let ultra = ask.model == crate::models::CLAUDE;
         let budget = tools::bgmamma::Budget {
@@ -2284,7 +2296,11 @@ impl Engine {
                 input: json!({}),
             })
             .await;
-        let found = self.tools.bg_mamma(ask.content.trim(), budget).await;
+        let query = self.forum_query(ask, &mut usage).await;
+        let found = self
+            .tools
+            .bg_mamma(ask.content.trim(), query.as_deref(), budget)
+            .await;
         let _ = tx
             .send(Event::ToolDone {
                 id: FORUM_CALL.into(),
@@ -2292,7 +2308,50 @@ impl Engine {
                 summary: forum_summary(&found, ask.lang),
             })
             .await;
-        Some(found)
+        (Some(found), usage)
+    }
+
+    /// A short search query for the question, written by the cheap model; what
+    /// it used is added to `spent`. A model that fails, is slow or writes
+    /// nothing leaves the question itself to search with.
+    async fn forum_query(
+        &self,
+        ask: &Ask,
+        spent: &mut dancho_protocol::TokenUsage,
+    ) -> Option<String> {
+        let question = ask.content.trim();
+        let model = self.map_model(&ask.model);
+        let write = async {
+            let mut session = self
+                .sessions
+                .create(&model, FORUM_QUERY_PROMPT.into(), Vec::new())
+                .ok()?;
+            let mut stream = session
+                .next(TurnInput::User {
+                    content: question.to_owned(),
+                })
+                .await
+                .ok()?;
+            let mut out = String::new();
+            while let Some(event) = stream.next().await {
+                match event.ok()? {
+                    ModelEvent::TextDelta { text } => out.push_str(&text),
+                    ModelEvent::Usage { usage } => {
+                        spent.input_tokens += usage.input_tokens;
+                        spent.cached_input_tokens += usage.cached_input_tokens;
+                        spent.output_tokens += usage.output_tokens;
+                        spent.reasoning_tokens += usage.reasoning_tokens;
+                    }
+                    _ => {}
+                }
+            }
+            Some(out)
+        };
+        let out = tokio::time::timeout(FORUM_QUERY_TIMEOUT, write)
+            .await
+            .ok()??;
+        let line = out.lines().map(str::trim).find(|l| !l.is_empty())?;
+        Some(line.to_owned())
     }
 
     /// Numbers the posts the БГ-мама pass kept as sources of their own origin,
@@ -2623,6 +2682,7 @@ impl Engine {
             notes.push(Self::give_found(project, ask, &mut draft));
         }
         if let Some(forum) = &found.forum {
+            draft.recorder.usage(&found.query_usage);
             notes.push(Self::give_forum(forum, ask, &mut draft));
         }
         if !notes.is_empty() {

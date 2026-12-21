@@ -98,9 +98,14 @@ impl Tools {
     }
 
     /// The БГ-мама pass, beside whatever the model searches for itself.
-    pub async fn bg_mamma(&self, question: &str, budget: bgmamma::Budget) -> bgmamma::Found {
+    pub async fn bg_mamma(
+        &self,
+        question: &str,
+        query: Option<&str>,
+        budget: bgmamma::Budget,
+    ) -> bgmamma::Found {
         self.forum
-            .pass(self.serper.as_ref(), question, budget)
+            .pass(self.serper.as_ref(), question, query, budget)
             .await
     }
 
