@@ -47,6 +47,12 @@ pub struct ToolTrace {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Trace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::routing::Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<dancho_protocol::ReasoningEffort>,
     pub model: String,
     pub started_at: String,
     pub duration_ms: u64,
@@ -91,13 +97,31 @@ pub struct Recorder {
     started: Instant,
 }
 
+impl Trace {
+    pub fn price(&self) -> Option<crate::prices::Cost> {
+        let key = if self.variant.as_deref() == Some(crate::models::KIMI_HIGHSPEED) {
+            crate::models::KIMI_HIGHSPEED
+        } else {
+            &self.model
+        };
+        crate::prices::cost(key, &self.usage)
+    }
+}
+
 impl Recorder {
+    pub fn cost(&self) -> Option<crate::prices::Cost> {
+        self.trace.price()
+    }
+
     pub fn start(model: &str) -> Self {
         let started_at = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap_or_default();
         Self {
             trace: Trace {
+                variant: None,
+                task: None,
+                effort: None,
                 model: model.to_owned(),
                 started_at,
                 duration_ms: 0,
@@ -115,6 +139,21 @@ impl Recorder {
             },
             started: Instant::now(),
         }
+    }
+
+    pub fn route(
+        &mut self,
+        task: crate::routing::Task,
+        effort: dancho_protocol::ReasoningEffort,
+        ultra: &str,
+    ) {
+        self.trace.variant = match self.trace.model.as_str() {
+            crate::models::KIMI => Some(crate::models::KIMI_HIGHSPEED.into()),
+            crate::models::KIMI_ULTRA => Some(ultra.into()),
+            _ => None,
+        };
+        self.trace.task = Some(task);
+        self.trace.effort = Some(effort);
     }
 
     pub fn reasoning(&mut self, text: &str) {
@@ -162,10 +201,6 @@ impl Recorder {
         &self.trace.tools
     }
 
-    pub fn usage_so_far(&self) -> &Usage {
-        &self.trace.usage
-    }
-
     pub fn has_tools(&self) -> bool {
         !self.trace.tools.is_empty()
     }
@@ -174,7 +209,7 @@ impl Recorder {
         self.trace.ending = ending;
         self.trace.error = error;
         self.trace.duration_ms = millis(self.started.elapsed());
-        self.trace.cost = crate::prices::cost(&self.trace.model, &self.trace.usage);
+        self.trace.cost = self.trace.price();
         self.trace
     }
 }

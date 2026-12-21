@@ -29,8 +29,9 @@ const fn billed(input: f64, cached_input: f64, output: f64) -> Price {
     }
 }
 
-const PRICES: [(&str, Price); 7] = [
+const PRICES: [(&str, Price); 8] = [
     // Normal runs the highspeed variant, at twice the standard rates.
+    (crate::models::KIMI_HIGHSPEED, billed(4.00, 0.20, 20.00)),
     ("kimi-k3.1-pro", billed(4.00, 0.20, 20.00)),
     ("kimi-k3.1-pro-ultra", billed(2.00, 0.20, 10.00)),
     // api-docs.deepseek.com/quick_start/pricing, 2026-12-02: the peak rate; off-peak is half.
@@ -61,6 +62,14 @@ pub struct Cost {
 /// None for a model with no price here.
 #[allow(clippy::cast_precision_loss)]
 pub fn cost(model: &str, usage: &Usage) -> Option<Cost> {
+    // Optional plan overrides have zero marginal spend. No list estimate
+    // is published here for these models.
+    if model != crate::models::DEFAULT && crate::models::on_plan(model) {
+        return Some(Cost {
+            usd: 0.0,
+            billed: false,
+        });
+    }
     let (_, price) = PRICES.iter().find(|(key, _)| *key == model)?;
     let cached = usage.cached_input_tokens.min(usage.input_tokens);
     let usd = ((usage.input_tokens - cached) as f64 * price.input
@@ -97,6 +106,7 @@ mod tests {
     fn every_offered_model_has_a_price() {
         for model in [
             crate::models::KIMI,
+            crate::models::KIMI_HIGHSPEED,
             crate::models::DEFAULT,
             crate::models::CLAUDE,
             crate::models::BACKUP,

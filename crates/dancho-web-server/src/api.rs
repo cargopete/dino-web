@@ -581,18 +581,33 @@ async fn send_message(
         Some(agent) => crate::agents::find(&engine.pool, &user, agent).await?,
         None => None,
     };
-    let model = match (&chat.project_id, &agent) {
+    let pin = match (&chat.project_id, &agent) {
         (Some(project), _) if body.model.is_none() && !body.call => {
-            project_model(&engine, project).await?.unwrap_or(model)
+            project_model(&engine, project).await?
         }
         (_, Some(agent)) if body.model.is_none() && !body.call => agent
             .default_model
             .clone()
-            .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer))
-            .unwrap_or(model),
-        _ => model,
+            .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer)),
+        _ => None,
     };
     let bgmamma = body.bgmamma || agent.as_ref().is_some_and(|a| a.bgmamma);
+    let route = crate::routing::Route::select(
+        &content,
+        crate::routing::Context {
+            images: !images.is_empty(),
+            documents: chat.project_id.is_some()
+                || !documents.is_empty()
+                || !body.texts.is_empty()
+                || body.document.is_some(),
+            research: body.research || bgmamma || body.plan.is_some(),
+        },
+        engine.offer,
+        &model,
+        pin.as_deref(),
+        body.call,
+    )
+    .ok_or_else(no_route)?;
     if !auth::consented(&accounts, &user).await? {
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
@@ -626,7 +641,8 @@ async fn send_message(
         chat,
         content,
         lang: body.lang,
-        model,
+        model: route.first().to_owned(),
+        route,
         images,
         documents,
         texts: body.texts,
@@ -647,6 +663,10 @@ async fn send_message(
     let (out, rx) = mpsc::unbounded_channel();
     tokio::spawn(take_turn(engine, ask, ticket, folded, out));
     Ok(Sse::new(UnboundedReceiverStream::new(rx).map(Ok)).keep_alive(KeepAlive::default()))
+}
+
+fn no_route() -> ApiError {
+    ApiError::bad_request("no available model supports this input")
 }
 
 #[derive(Deserialize)]
@@ -711,7 +731,7 @@ async fn continue_reply(
     let model = message
         .model
         .clone()
-        .filter(|model| crate::models::is_offered(model, &engine.default_model, engine.offer))
+        .filter(|model| crate::models::routable(model, engine.offer))
         .unwrap_or_else(|| engine.default_model.clone());
     let job = crate::chat::Resume {
         user,
@@ -818,6 +838,34 @@ async fn retry_reply(
     let file_ids: Vec<String> = asked.files.iter().map(|f| f.id.clone()).collect();
     let images = attachments(&engine, &user, &image_ids).await?;
     let documents = documents(&engine, &user, &file_ids).await?;
+    let agent = match &chat.agent_id {
+        Some(agent) => crate::agents::find(&engine.pool, &user, agent).await?,
+        None => None,
+    };
+    let bgmamma = agent.as_ref().is_some_and(|a| a.bgmamma) && !body.sensitive && !engine.ghost;
+    let pin = if body.model.is_some() {
+        None
+    } else if let Some(project) = &chat.project_id {
+        project_model(&engine, project).await?
+    } else {
+        agent
+            .as_ref()
+            .and_then(|a| a.default_model.clone())
+            .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer))
+    };
+    let route = crate::routing::Route::select(
+        &asked.content,
+        crate::routing::Context {
+            images: !images.is_empty(),
+            documents: chat.project_id.is_some() || !documents.is_empty(),
+            research: bgmamma,
+        },
+        engine.offer,
+        &model,
+        pin.as_deref(),
+        false,
+    )
+    .ok_or_else(no_route)?;
     if replaced.is_some()
         && !auth::take_message(&engine.accounts, &user, engine.daily_limit).await?
     {
@@ -830,17 +878,13 @@ async fn retry_reply(
             ),
         ));
     }
-    let agent = match &chat.agent_id {
-        Some(agent) => crate::agents::find(&engine.pool, &user, agent).await?,
-        None => None,
-    };
-    let bgmamma = agent.as_ref().is_some_and(|a| a.bgmamma) && !body.sensitive && !engine.ghost;
     let ask = Ask {
         user,
         chat,
         content: asked.content.clone(),
         lang: body.lang,
-        model,
+        model: route.first().to_owned(),
+        route,
         images,
         documents,
         texts: Vec::new(),

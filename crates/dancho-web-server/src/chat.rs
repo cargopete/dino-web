@@ -194,6 +194,8 @@ const REPAIR_PROMPT: &str = "You correct lines of an answer that contain a word 
 /// A system prompt whose first `stable` bytes, the project's files, change far
 /// less often than the date and memory after them, so they are cached apart.
 pub struct SystemPrompt {
+    pub effort: Option<dancho_protocol::ReasoningEffort>,
+    pub long: bool,
     pub text: String,
     pub stable: usize,
 }
@@ -209,11 +211,17 @@ impl From<&str> for SystemPrompt {
         Self {
             text: text.to_owned(),
             stable: 0,
+            effort: None,
+            long: false,
         }
     }
 }
 
 pub trait SessionFactory: Send + Sync {
+    fn ultra_settings(&self) -> (&str, dancho_protocol::ReasoningEffort) {
+        (crate::models::KIMI, dancho_protocol::ReasoningEffort::High)
+    }
+
     fn create(
         &self,
         model: &str,
@@ -546,8 +554,7 @@ impl Research {
 impl Draft {
     /// What this reply has cost so far, at list price.
     fn spent(&self) -> f64 {
-        let main =
-            crate::prices::cost(&self.model, self.recorder.usage_so_far()).map_or(0.0, |c| c.usd);
+        let main = self.recorder.cost().map_or(0.0, |c| c.usd);
         main + self.research.side_usd
     }
     /// Something this reply made is on screen to be downloaded.
@@ -669,6 +676,7 @@ pub struct DocumentIn {
 /// One message to answer, and who asked it.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Ask {
+    pub route: crate::routing::Route,
     pub user: String,
     pub chat: db::Chat,
     pub content: String,
@@ -1257,6 +1265,15 @@ impl Engine {
     }
 
     #[cfg(test)]
+    pub fn with_kimi(self) -> Self {
+        self.with_model(crate::models::KIMI.into())
+            .with_offer(crate::models::Offer {
+                moonshot: true,
+                ..Default::default()
+            })
+    }
+
+    #[cfg(test)]
     pub fn with_claude(mut self, claude: bool) -> Self {
         self.offer.claude = claude;
         self
@@ -1707,7 +1724,7 @@ impl Engine {
     }
 
     pub async fn reply(self, ask: Ask, tx: mpsc::Sender<Event>, _busy: Busy) {
-        if let Err(error) = self.reply_inner(&ask, &tx).await {
+        if let Err(error) = Box::pin(self.reply_inner(&ask, &tx)).await {
             tracing::error!(chat = %ask.chat.id, "reply failed: {error:#}");
             let _ = tx
                 .send(Event::Error {
@@ -1775,7 +1792,7 @@ impl Engine {
         let found = &before;
         let (mut tried, mut notes) = self.first_attempt(ask, &asked_id, tx, found).await?;
         while let Ending::Failed(reason) = &tried.ending
-            && let Some(backup) = crate::models::backup(&tried.model, self.offer)
+            && let Some(backup) = ask.route.next(&tried.model)
             && tried.draft.untouched()
         {
             tracing::warn!(chat = %chat.id, "{} failed, trying {backup}: {reason}", tried.model);
@@ -2193,7 +2210,7 @@ impl Engine {
         if extra.error.is_some() {
             previous.error.clone_from(&extra.error);
         }
-        previous.cost = crate::prices::cost(&previous.model, &previous.usage);
+        previous.cost = previous.price();
         db::update_trace(&self.pool, id, &previous).await
     }
 
@@ -2428,7 +2445,7 @@ impl Engine {
         tx: &mpsc::Sender<Event>,
         found: &Before,
     ) -> anyhow::Result<(Attempt, Vec<String>)> {
-        let Some(backup) = crate::models::backup(&ask.model, self.offer) else {
+        let Some(backup) = ask.route.next(&ask.model) else {
             let tried = self
                 .attempt(ask, asked, &ask.model, tx, (None, found))
                 .await?;
@@ -2554,6 +2571,12 @@ impl Engine {
             held: Vec::new(),
             recorder: Recorder::start(model),
         };
+        let (variant, configured) = self.sessions.ultra_settings();
+        let mut effort = ask.route.effort(model);
+        if model == crate::models::KIMI_ULTRA && effort == dancho_protocol::ReasoningEffort::High {
+            effort = configured;
+        }
+        draft.recorder.route(ask.route.task, effort, variant);
         let memory = self.memory(&ask.user).await?;
         let account = match &memory {
             Some(_) => db::account_name(&self.accounts, &ask.user).await?,
@@ -2651,6 +2674,8 @@ impl Engine {
         if let Some(agent) = &agent {
             prompt.push_str(&crate::agents::tail(agent));
         }
+        prompt.effort = Some(effort);
+        prompt.long = ask.route.long;
         let made = if ask.call {
             self.sessions.create_for_call(model, prompt, tools)
         } else if plain_writing(
@@ -2727,7 +2752,7 @@ impl Engine {
                 draft.recorder.note("could not cover the file");
             }
         }
-        let wait = crate::models::backup(model, self.offer).map(|_| self.answer_wait);
+        let wait = ask.route.next(model).map(|_| self.answer_wait);
         let ending = self
             .run_turns(
                 session.as_mut(),
@@ -7406,6 +7431,8 @@ fn system_prompt(
     );
     SystemPrompt {
         stable: head.len(),
+        effort: None,
+        long: false,
         text: head + &rest,
     }
 }
