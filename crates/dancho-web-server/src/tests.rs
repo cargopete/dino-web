@@ -16960,6 +16960,11 @@ fn normal_kimi_keeps_reasoning_for_coding_requests() {
         "Напиши функция за проверка на писмо",
         "Напишете генератор на приказки",
         "Напиши SQL заявка за всички писма",
+        "Write a program that prints every poem title",
+        "Write a Swift class for a letter",
+        "Write a query that lists each story in the database",
+        "Напиши програма, която чете писма",
+        "Напиши приложение за разкази",
     ] {
         let plain = crate::chat::plain_writing(prompt, true);
         assert_eq!(
