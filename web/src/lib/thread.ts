@@ -88,10 +88,33 @@ export function withoutCites(text: string): string {
 const imageParts = (images: ImageRef[]): Part[] => images.map((i) => ({ kind: "image", id: i.id, url: i.url }));
 const fileParts = (files: FileRef[]): Part[] => files.map((f) => ({ kind: "file", ...f }));
 
+// Older saved replies and interrupted streams can bypass server-side parsing.
+function recoverSuggestions(turn: Turn, interrupted = false): Turn {
+  if (turn.role !== "assistant") return turn;
+  if (!turn.parts.some((p) => p.kind === "text" && p.text.includes(interrupted ? "<" : TAGS[0]))) return turn;
+  const chips = new Set(turn.suggestions);
+  const parts = turn.parts.map((part) => {
+    if (part.kind !== "text") return part;
+    const text = part.text.replace(/<suggestions>([\s\S]*?)(?:<\/suggestions>|(?=<suggestions>|$))/g, (_, body: string) => {
+      const end = body.lastIndexOf("<");
+      if (end >= 0 && "</suggestions>".startsWith(body.slice(end))) body = body.slice(0, end);
+      for (const item of body.split(/[|\n]/)) {
+        const chip = item.trim().replace(/^[-*]+/, "").trim();
+        if (chip && [...chip].length <= 80) chips.add(chip);
+      }
+      return "";
+    });
+    const end = text.lastIndexOf("<");
+    const visible = interrupted && end >= 0 && TAGS[0].startsWith(text.slice(end)) ? text.slice(0, end) : text;
+    return visible === part.text ? part : { ...part, text: visible.trimEnd() };
+  });
+  return { ...turn, parts, suggestions: [...chips].slice(0, 4) };
+}
+
 export function fromMessage(m: Message): Turn {
   const images = m.images ?? [];
   const user = m.role === "user";
-  return {
+  return recoverSuggestions({
     key: m.id,
     role: m.role,
     parts: user ? [{ kind: "text", text: m.content }] : [...imageParts(images), { kind: "text", text: m.content }, ...fileParts(m.files ?? [])],
@@ -105,7 +128,7 @@ export function fromMessage(m: Message): Turn {
     suggestions: m.suggestions ?? [],
     truncated: m.truncated === true,
     cost: m.cost,
-  };
+  });
 }
 
 // A branch's turns as this page already has them, shown until its own are loaded.
@@ -196,7 +219,7 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
         ...kept,
         ...fileParts((final.files ?? []).filter((f) => !shown.has(f.id))),
       ];
-      return {
+      return recoverSuggestions({
         ...turn,
         parts,
         model: final.model ?? turn.model,
@@ -209,21 +232,21 @@ export function applyEvent(turn: Turn, ev: StreamEvent): Turn {
         truncated: final.truncated === true,
         cost: final.cost,
         offerResearch: final.offer_research === true,
-      };
+      });
     }
     case "error":
-      return { ...turn, error: ev.data.message, spent: ev.data.code === "allowance_spent", streaming: false };
+      return recoverSuggestions({ ...turn, error: ev.data.message, spent: ev.data.code === "allowance_spent", streaming: false }, true);
     default:
       return turn;
   }
 }
 
 export function settle(turn: Turn): Turn {
-  return {
+  return recoverSuggestions({
     ...turn,
     streaming: false,
     parts: turn.parts.map((p) => (p.kind === "tool" && p.status === "running" ? { ...p, status: "failed", summary: "interrupted" } : p)),
-  };
+  }, true);
 }
 
 // A question the running reply took in goes above that reply, where the saved

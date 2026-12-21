@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyEvent, copiedUpTo, copyableText, fromMessage, spaceBefore, type Turn, wholeWords, withoutCites } from "./thread.ts";
+import { applyEvent, copiedUpTo, copyableText, fromMessage, settle, spaceBefore, textOf, type Turn, wholeWords, withoutCites } from "./thread.ts";
 import type { Message } from "./types.ts";
 
 test("a stored reply remembers that it was cut off", () => {
@@ -72,4 +72,21 @@ test("a branch shows the turns up to its reply, without the original's ids", () 
   assert.deepEqual(copied.map((t) => t.key), ["q1", "a1"]);
   assert.ok(copied.every((t) => t.messageId === undefined && !t.suggestions?.length));
   assert.deepEqual(copiedUpTo(turns, "gone"), []);
+});
+
+test("raw suggestion blocks become chips on reload, completion and interruption", () => {
+  const content = "Избери.\n<suggestions>Аз съм майстор</suggestions> <suggestions>Продавам жилище</suggestions>";
+  const message: Message = {
+    id: "m", role: "assistant", content, sources: [], created_at: "", feedback: null, model: null, images: [],
+    suggestions: ["Аз съм майстор"],
+  };
+  const draft: Turn = {
+    key: "a", role: "assistant", sources: [], streaming: true,
+    parts: [{ kind: "text", text: content.slice(0, -6) }],
+  };
+  for (const turn of [fromMessage(message), applyEvent(draft, { event: "done", data: message }), settle(draft)]) {
+    assert.equal(textOf(turn), "Избери.");
+    assert.deepEqual(turn.suggestions, ["Аз съм майстор", "Продавам жилище"]);
+  }
+  assert.equal(textOf(fromMessage({ ...message, role: "user" })), content);
 });
