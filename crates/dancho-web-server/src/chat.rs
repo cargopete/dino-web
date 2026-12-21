@@ -6066,7 +6066,7 @@ fn model_input(
                 );
             }
             Err(error) => {
-                content.push_str(&unreadable_note(&name, &error.to_string()));
+                content.push_str(&unreadable_note(name, error));
             }
         }
     }
