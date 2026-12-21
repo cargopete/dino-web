@@ -5203,6 +5203,86 @@ async fn a_model_that_goes_quiet_mid_reply_is_given_up_with_what_it_wrote() {
     assert_eq!(saved["answering"], false, "the chat is free again");
 }
 
+/// Says a word of thinking every few milliseconds and never answers.
+struct Rambling;
+
+impl SessionFactory for Rambling {
+    fn create(
+        &self,
+        model: &str,
+        _: SystemPrompt,
+        _: Vec<ToolDefinition>,
+    ) -> Result<Box<dyn ModelSession>, ModelError> {
+        Ok(Box::new(RamblingSession(
+            crate::models::profile(model).unwrap(),
+        )))
+    }
+}
+
+struct RamblingSession(ModelProfile);
+
+impl ModelSession for RamblingSession {
+    fn profile(&self) -> &ModelProfile {
+        &self.0
+    }
+
+    fn next(&mut self, _: TurnInput) -> ModelFuture<'_, ModelEventStream> {
+        Box::pin(async {
+            let ticks = futures_util::stream::unfold((), |()| async {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                Some((
+                    Ok::<_, ModelError>(ModelEvent::ReasoningDelta {
+                        text: "hmm ".into(),
+                    }),
+                    (),
+                ))
+            });
+            let stream: ModelEventStream = Box::pin(ticks);
+            Ok(stream)
+        })
+    }
+
+    fn export_state(&self) -> Result<SessionState, ModelError> {
+        Err(ModelError::Configuration("not kept".into()))
+    }
+
+    fn restore_state(&mut self, _: &SessionState) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_only_reasons_is_given_up_though_it_never_goes_quiet() {
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), Arc::new(Rambling))
+            .with_stream_idle(std::time::Duration::from_secs(30))
+            .with_thinking_limit(std::time::Duration::from_millis(300)),
+    );
+    let chat = new_chat(&app).await;
+    let started = std::time::Instant::now();
+    let (_, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "hi" })),
+    )
+    .await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let events = sse_events(&body);
+    let error = events.iter().find(|(n, _)| n == "error").unwrap();
+    assert!(
+        error.1["message"]
+            .as_str()
+            .unwrap()
+            .contains("without answering"),
+        "{error:?}"
+    );
+    let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(saved["answering"], false, "the chat is free again");
+}
+
 /// The scripted model, except that its request after the first search never
 /// says a word, as Kimi's did for 23 minutes.
 struct SilentAfterSearch(Arc<Factory>, Arc<Mutex<Vec<TurnInput>>>);
@@ -16792,7 +16872,8 @@ async fn audit_world(token: Option<&str>, salt: Option<&str>) -> AuditWorld {
     let answered = db::add_message(&pool, &chat_id, "assistant", "Done.", &[], None)
         .await
         .unwrap();
-    let recorder = crate::trace::Recorder::start("claude-haiku-5.5");
+    let mut recorder = crate::trace::Recorder::start("claude-haiku-5.5");
+    recorder.mark("first_text");
     let trace = recorder.finish(
         crate::trace::Ending::Failed,
         Some("upstream 502 at 198.51.100.7".into()),
@@ -16889,6 +16970,8 @@ async fn the_audit_export_names_no_one_and_keeps_the_rest() {
     assert_eq!(answered["trace"]["ending"], "failed");
     assert_eq!(answered["trace"]["error"], "upstream 502 at [ip]");
     assert!(answered["trace"]["duration_ms"].is_u64());
+    assert!(answered["trace"]["first_text_ms"].is_u64(), "{answered}");
+    assert!(answered["trace"]["first_reasoning_ms"].is_null());
     assert!(answered["trace"].get("reasoning").is_none());
 }
 

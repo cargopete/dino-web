@@ -107,6 +107,10 @@ const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long a model may go without sending anything, mid-reply, before the reply
 /// is given up: a research reply once hung twenty minutes on a stalled stream.
 const STREAM_IDLE: std::time::Duration = std::time::Duration::from_mins(5);
+/// How long a request may think aloud without saying a word of the answer or
+/// starting a tool call. Chunks keep the idle timer from firing, so a model
+/// looping in its reasoning would otherwise run on for as long as it liked.
+const THINKING_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// How long any request to the model may go without its first word before it
 /// is sent again: Kimi once sat 23 minutes on the request after a search, and
 /// the same question asked again began in seconds.
@@ -396,6 +400,7 @@ pub struct Engine {
     research_budget: std::time::Duration,
     answer_wait: std::time::Duration,
     stream_idle: std::time::Duration,
+    thinking_limit: std::time::Duration,
     first_event_wait: std::time::Duration,
     busy: Arc<Mutex<HashSet<String>>>,
     pub live: Arc<crate::live::Live>,
@@ -1170,6 +1175,7 @@ impl Engine {
             research_budget: RESEARCH_BUDGET,
             answer_wait: ANSWER_WAIT,
             stream_idle: STREAM_IDLE,
+            thinking_limit: THINKING_LIMIT,
             first_event_wait: FIRST_EVENT_WAIT,
             busy: Arc::default(),
             live: Arc::default(),
@@ -1331,6 +1337,13 @@ impl Engine {
     #[must_use]
     pub fn with_stream_idle(mut self, idle: std::time::Duration) -> Self {
         self.stream_idle = idle;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_thinking_limit(mut self, limit: std::time::Duration) -> Self {
+        self.thinking_limit = limit;
         self
     }
 
@@ -3422,6 +3435,8 @@ impl Engine {
             // Text from before a tool call and the answer after it are separate paragraphs.
             // A continuation carries on the same paragraph instead of opening a new one.
             let mut needs_break = !draft.text.is_empty() && !continuing;
+            // When this request began to think without yet answering.
+            let mut thinking_since: Option<Instant> = None;
             loop {
                 let event = match first.take() {
                     Some(Some(event)) => event,
@@ -3433,6 +3448,12 @@ impl Engine {
                         },
                         () = tx.closed() => return Ending::Cancelled,
                         () = tokio::time::sleep(self.stream_idle) => return self.went_quiet(),
+                        () = async {
+                            match thinking_since {
+                                Some(since) => tokio::time::sleep_until((since + self.thinking_limit).into()).await,
+                                None => std::future::pending().await,
+                            }
+                        } => return self.overthought(),
                     },
                 };
                 let event = match event {
@@ -3454,11 +3475,13 @@ impl Engine {
                         }
                         draft.text.push_str(&delta);
                         draft.recorder.mark("first_text");
+                        thinking_since = None;
                         tx.send(Event::Text { text: delta }).await
                     }
                     ModelEvent::ReasoningDelta { text } => {
                         draft.recorder.reasoning(&text);
                         draft.recorder.mark("first_reasoning");
+                        thinking_since.get_or_insert_with(Instant::now);
                         tx.send(Event::Reasoning { text }).await
                     }
                     ModelEvent::Usage { usage } => {
@@ -3469,6 +3492,7 @@ impl Engine {
                     // two of arguments, and a call speaks its filler on this.
                     ModelEvent::ToolCallStarted { id, name } => {
                         draft.recorder.mark("tool_started");
+                        thinking_since = None;
                         announced.push(id.clone());
                         let input = json!({});
                         tx.send(Event::Tool { id, name, input }).await
@@ -3610,6 +3634,13 @@ impl Engine {
             };
             round += 1;
         }
+    }
+
+    fn overthought(&self) -> Ending {
+        Ending::Failed(format!(
+            "the model thought for {} s without answering",
+            self.thinking_limit.as_secs()
+        ))
     }
 
     fn went_quiet(&self) -> Ending {
