@@ -13,7 +13,7 @@ pub const DEFAULT: &str = "qwen3.7-plus";
 /// Paid per token on Moonshot's API. The Kimi Code subscription is licensed
 /// only for coding agents, so it cannot serve this.
 pub const KIMI: &str = "kimi-k3.1-pro";
-/// What Normal asks Moonshot for: the same model served two to four times
+/// What Normal and Ultra ask Moonshot for by default: the same model served two to four times
 /// faster, at twice the price (measured 2026-10-31: 10 s to the first word
 /// instead of 41 s on a long Bulgarian answer).
 pub const KIMI_HIGHSPEED: &str = "kimi-k3.1-pro-highspeed";
@@ -31,7 +31,7 @@ const LIGHT: &str = "claude-haiku-5.5";
 pub const DEEPSEEK: &str = "deepseek-flash";
 pub const DEEPSEEK_API_BASE: &str = "https://api.deepseek.com/v1";
 
-/// Ultra without Claude: Kimi at high effort, on the standard model, not highspeed.
+/// Ultra without Claude: Kimi at high effort, on highspeed by default.
 pub const KIMI_ULTRA: &str = "kimi-k3.1-pro-ultra";
 
 const NAMES: [(&str, &str); 7] = [
@@ -54,8 +54,8 @@ const PLAN: [(&str, &str); 4] = [
 ];
 
 /// What Ultra asks Moonshot for when there is no Claude: the provider model and
-/// the reasoning effort. Defaults are the standard model at high effort;
-/// `DANCHO_WEB_ULTRA_MODEL=kimi-k3.1-pro-highspeed` turns on the faster, dearer one.
+/// the reasoning effort. Defaults are highspeed at high effort;
+/// `DANCHO_WEB_ULTRA_MODEL=kimi-k3.1-pro` selects the cheaper standard model.
 pub fn ultra_settings(
     model: Option<&str>,
     effort: Option<&str>,
@@ -63,7 +63,7 @@ pub fn ultra_settings(
     let model = model
         .map(str::trim)
         .filter(|m| !m.is_empty())
-        .unwrap_or(KIMI);
+        .unwrap_or(KIMI_HIGHSPEED);
     if model != KIMI && model != KIMI_HIGHSPEED {
         return Err(format!(
             "DANCHO_WEB_ULTRA_MODEL={model} is neither {KIMI} nor {KIMI_HIGHSPEED}"
@@ -342,19 +342,19 @@ mod tests {
     }
 
     #[test]
-    fn ultra_settings_default_to_standard_kimi_at_high_effort_and_honour_overrides() {
+    fn ultra_settings_default_to_highspeed_at_high_effort_and_honour_overrides() {
         use dancho_protocol::ReasoningEffort;
         assert_eq!(
             ultra_settings(None, None),
-            Ok((KIMI.into(), ReasoningEffort::High))
+            Ok((KIMI_HIGHSPEED.into(), ReasoningEffort::High))
         );
         assert_eq!(
             ultra_settings(Some(" "), Some("")),
-            Ok((KIMI.into(), ReasoningEffort::High))
+            Ok((KIMI_HIGHSPEED.into(), ReasoningEffort::High))
         );
         assert_eq!(
-            ultra_settings(Some(KIMI_HIGHSPEED), Some("medium")),
-            Ok((KIMI_HIGHSPEED.into(), ReasoningEffort::Medium))
+            ultra_settings(Some(KIMI), Some("medium")),
+            Ok((KIMI.into(), ReasoningEffort::Medium))
         );
         assert!(ultra_settings(Some("gpt-9"), None).is_err());
         assert!(ultra_settings(None, Some("loud")).is_err());
