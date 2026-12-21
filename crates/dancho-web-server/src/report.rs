@@ -458,7 +458,7 @@ mod tests {
             replies,
             cost: Some(Cost {
                 usd,
-                billed: model != crate::models::DEFAULT,
+                billed: model != "qwen3.7-plus",
             }),
         }
     }
@@ -620,17 +620,17 @@ mod tests {
 
         let posts = posts.lock().unwrap();
         assert_eq!(posts.len(), 2);
-        // 500K input at $4 a million on the 29th; the month runs from the 1st.
+        // 500K input at $2 a million on the 29th; the month runs from the 1st.
         assert!(
             posts[0].starts_with(
-                "**Dino spend, Thu 29 Oct**: $2.00 over 2 replies (2 paid, $1.00 each)\n\
-                 Models: kimi-k3.1-pro $2.00\nUsers: carol $2.00\nOctober to date: $6.00\n"
+                "**Dino spend, Thu 29 Oct**: $1.00 over 2 replies (2 paid, $0.50 each)\n\
+                 Models: kimi-k3.1-pro $1.00\nUsers: carol $1.00\nOctober to date: $3.00\n"
             ),
             "{}",
             posts[0]
         );
         assert!(
-            posts[1].contains("Fri 30 Oct**: $4.00 over 1 reply"),
+            posts[1].contains("Fri 30 Oct**: $2.00 over 1 reply"),
             "{}",
             posts[1]
         );

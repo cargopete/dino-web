@@ -412,8 +412,6 @@ struct NewMessage {
     #[serde(default)]
     lang: Lang,
     #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
     images: Vec<String>,
     #[serde(default)]
     files: Vec<String>,
@@ -421,7 +419,7 @@ struct NewMessage {
     sensitive: bool,
     #[serde(default)]
     texts: Vec<crate::chat::TextIn>,
-    /// Spoken in a call: answered by `models::call`, whatever was picked.
+    /// Spoken in a call: use the voice route.
     #[serde(default)]
     call: bool,
     /// The Research switch, in a kept chat only.
@@ -508,14 +506,6 @@ async fn stop_and_wait(engine: &Engine, chat: &str) {
     }
 }
 
-/// The model a project's chats start on, for a message that picks none.
-async fn project_model(engine: &Engine, project: &str) -> anyhow::Result<Option<String>> {
-    Ok(crate::projects::settings(&engine.pool, project)
-        .await?
-        .and_then(|settings| settings.default_model)
-        .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer)))
-}
-
 #[allow(clippy::too_many_lines)]
 async fn send_message(
     State(engine): State<Engine>,
@@ -530,25 +520,11 @@ async fn send_message(
         return Err(ApiError::bad_request("the message is empty"));
     }
     let content = body.content.trim().to_owned();
-    let model = if body.call {
-        if !engine.can_call() {
-            return Err(ApiError::coded(
-                StatusCode::BAD_REQUEST,
-                "call_unavailable",
-                "calls are not set up",
-            ));
-        }
-        crate::models::call(engine.offer, &engine.default_model).to_owned()
-    } else {
-        body.model
-            .clone()
-            .unwrap_or_else(|| engine.default_model.clone())
-    };
-    if !body.call && !crate::models::is_offered(&model, &engine.default_model, engine.offer) {
+    if body.call && !engine.can_call() {
         return Err(ApiError::coded(
             StatusCode::BAD_REQUEST,
-            "unknown_model",
-            format!("{model} is not offered"),
+            "call_unavailable",
+            "calls are not set up",
         ));
     }
     if body.images.len() > MAX_IMAGES {
@@ -581,21 +557,10 @@ async fn send_message(
         Some(agent) => crate::agents::find(&engine.pool, &user, agent).await?,
         None => None,
     };
-    let pin = match (&chat.project_id, &agent) {
-        (Some(project), _) if body.model.is_none() && !body.call => {
-            project_model(&engine, project).await?
-        }
-        (_, Some(agent)) if body.model.is_none() && !body.call => agent
-            .default_model
-            .clone()
-            .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer)),
-        _ => None,
-    };
     let bgmamma = body.bgmamma || agent.as_ref().is_some_and(|a| a.bgmamma);
     let route = crate::routing::Route::select(
         &content,
         crate::routing::Context {
-            explicit: body.model.as_deref(),
             previous: db::previous_task(&engine.pool, &id, None).await?,
             images: !images.is_empty(),
             documents: chat.project_id.is_some()
@@ -605,8 +570,6 @@ async fn send_message(
             research: body.research || bgmamma || body.plan.is_some(),
         },
         engine.offer,
-        &model,
-        pin.as_deref(),
         body.call,
     )
     .ok_or_else(no_route)?;
@@ -771,8 +734,6 @@ struct RetryBody {
     #[serde(default)]
     lang: Lang,
     #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
     sensitive: bool,
 }
 
@@ -831,11 +792,6 @@ async fn retry_reply(
         .pop()
         .filter(|m| m.role == "user")
         .ok_or_else(nothing)?;
-    let model = body
-        .model
-        .clone()
-        .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer))
-        .unwrap_or_else(|| engine.default_model.clone());
     let image_ids: Vec<String> = asked.images.iter().map(|i| i.id.clone()).collect();
     let file_ids: Vec<String> = asked.files.iter().map(|f| f.id.clone()).collect();
     let images = attachments(&engine, &user, &image_ids).await?;
@@ -845,28 +801,15 @@ async fn retry_reply(
         None => None,
     };
     let bgmamma = agent.as_ref().is_some_and(|a| a.bgmamma) && !body.sensitive && !engine.ghost;
-    let pin = if body.model.is_some() {
-        None
-    } else if let Some(project) = &chat.project_id {
-        project_model(&engine, project).await?
-    } else {
-        agent
-            .as_ref()
-            .and_then(|a| a.default_model.clone())
-            .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer))
-    };
     let route = crate::routing::Route::select(
         &asked.content,
         crate::routing::Context {
-            explicit: body.model.as_deref().filter(|key| *key == model),
             previous: db::previous_task(&engine.pool, &id, replaced.as_deref()).await?,
             images: !images.is_empty(),
             documents: chat.project_id.is_some() || !documents.is_empty(),
             research: bgmamma,
         },
         engine.offer,
-        &model,
-        pin.as_deref(),
         false,
     )
     .ok_or_else(no_route)?;
@@ -1268,8 +1211,9 @@ async fn feedback(
     }))
 }
 
-async fn models(State(engine): State<Engine>, _: CurrentUser) -> Json<Vec<crate::models::Choice>> {
-    Json(crate::models::offered(&engine.default_model, engine.offer))
+// Older clients still fetch the picker catalogue.
+async fn models(_: CurrentUser) -> Json<Vec<serde_json::Value>> {
+    Json(Vec::new())
 }
 
 /// Photos the sender uploaded, read back from disk in the order given.

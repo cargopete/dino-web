@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { Agent, Model } from "@/lib/types";
+import type { Agent } from "@/lib/types";
 import { IconClose } from "./Icons";
 
 const INSTRUCTIONS_LIMIT = 32000;
@@ -12,14 +12,13 @@ const OPENING_LIMIT = 4000;
 // `agent` null makes a new one.
 type Props = {
   agent: Agent | null;
-  models: Model[];
   onSaved: (agent: Agent) => void;
   onDeleted: (id: string) => void;
   onStart: (agent: Agent) => void;
   onClose: () => void;
 };
 
-export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClose }: Props) {
+export function AgentEditor({ agent, onSaved, onDeleted, onStart, onClose }: Props) {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   // The saved agent once there is one, so a second save edits it instead of making another (#408).
@@ -32,7 +31,6 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
   const [description, setDescription] = useState(agent?.description ?? "");
   const [instructions, setInstructions] = useState(agent?.instructions ?? "");
   const [opening, setOpening] = useState(agent?.opening ?? "");
-  const [model, setModel] = useState(agent?.default_model ?? "");
   const [web, setWeb] = useState(agent?.web_search ?? true);
   const [bgmamma, setBgmamma] = useState(agent?.bgmamma ?? false);
   const [note, setNote] = useState<string | null>(null);
@@ -49,7 +47,7 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
     busy.current = true;
     setSaving(true);
     setNote(null);
-    const fields = { name, avatar, description, instructions, opening, default_model: model, web_search: web, bgmamma };
+    const fields = { name, avatar, description, instructions, opening, web_search: web, bgmamma };
     try {
       const saved = current ? await api.agents.update(current.id, fields) : await api.agents.create(fields);
       setCurrent(saved);
@@ -70,7 +68,7 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
     setWriting(true);
     setNote(null);
     try {
-      const { opening } = await api.agents.writeOpening({ name, instructions, model: model || undefined });
+      const { opening } = await api.agents.writeOpening({ name, instructions });
       setOpening(opening);
     } catch {
       setNote(t.agentOpeningFailed);
@@ -176,19 +174,6 @@ export function AgentEditor({ agent, models, onSaved, onDeleted, onStart, onClos
             className={`${field} resize-y leading-relaxed`}
           />
         </label>
-        {models.length > 0 && (
-          <label className="block text-sm text-muted">
-            {t.agentModel}
-            <select value={model} onChange={(e) => setModel(e.target.value)} className={field}>
-              <option value="">{t.projectModelAny}</option>
-              {models.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
         <label className={check}>
           <input type="checkbox" checked={web} onChange={(e) => setWeb(e.target.checked)} className="mt-0.5 accent-accent" />
           <span>

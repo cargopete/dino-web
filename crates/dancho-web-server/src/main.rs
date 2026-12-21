@@ -80,50 +80,29 @@ use crate::tools::Tools;
 use crate::tools::search::Serper;
 
 struct Sessions {
-    api_base: String,
-    api_key: Option<String>,
-    anthropic_key: Option<String>,
-    moonshot_key: Option<String>,
-    deepseek_key: Option<String>,
-    ultra_model: String,
-    ultra_effort: ReasoningEffort,
+    anthropic: Option<String>,
+    moonshot: Option<String>,
+    deepseek: Option<String>,
 }
 
 impl Sessions {
     fn new(config: &Config) -> Self {
         Self {
-            api_base: config.api_base.clone(),
-            api_key: config.qwen_api_key.clone(),
-            anthropic_key: config.anthropic_api_key.clone(),
-            moonshot_key: config.moonshot_api_key.clone(),
-            deepseek_key: config.deepseek_api_key.clone(),
-            ultra_model: config.ultra_model.clone(),
-            ultra_effort: config.ultra_effort,
+            anthropic: config.anthropic_api_key.clone(),
+            moonshot: config.moonshot_api_key.clone(),
+            deepseek: config.deepseek_api_key.clone(),
         }
     }
 }
 
 impl SessionFactory for Sessions {
-    fn ultra_settings(&self) -> (&str, ReasoningEffort) {
-        (&self.ultra_model, self.ultra_effort)
-    }
-
     fn create(
         &self,
         model: &str,
         system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
-        self.open(model, system_prompt, tools, (false, false))
-    }
-
-    fn create_plain(
-        &self,
-        model: &str,
-        system_prompt: SystemPrompt,
-        tools: Vec<ToolDefinition>,
-    ) -> Result<Box<dyn ModelSession>, ModelError> {
-        self.open(model, system_prompt, tools, (false, true))
+        self.open(model, system_prompt, tools, false)
     }
 
     fn create_for_call(
@@ -132,25 +111,7 @@ impl SessionFactory for Sessions {
         system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
-        self.open(model, system_prompt, tools, (true, false))
-    }
-}
-
-/// Reasoning for the Kimi chat models. Ultra thinks as configured; Normal
-/// writing that needs no tools skips thinking, which otherwise ran to minutes
-/// before the first word (#455); every other turn keeps Low.
-fn chat_effort(
-    model: &str,
-    ultra_effort: ReasoningEffort,
-    quick: bool,
-    plain: bool,
-) -> ReasoningEffort {
-    if model == models::KIMI_ULTRA && !quick {
-        ultra_effort
-    } else if model == models::KIMI && !quick && plain {
-        ReasoningEffort::None
-    } else {
-        ReasoningEffort::Low
+        self.open(model, system_prompt, tools, true)
     }
 }
 
@@ -160,13 +121,13 @@ impl Sessions {
         model: &str,
         system_prompt: SystemPrompt,
         tools: Vec<ToolDefinition>,
-        (quick, plain): (bool, bool),
+        quick: bool,
     ) -> Result<Box<dyn ModelSession>, ModelError> {
         let profile = models::profile(model)
             .ok_or_else(|| ModelError::Configuration(format!("unknown model {model}")))?;
         if profile.provider == ProviderKind::Anthropic {
             let key = self
-                .anthropic_key
+                .anthropic
                 .clone()
                 .ok_or_else(|| ModelError::Configuration("ANTHROPIC_API_KEY is not set".into()))?;
             let mut config = AnthropicConfig::new(key, profile);
@@ -200,24 +161,16 @@ impl Sessions {
             return Ok(Box::new(AnthropicSession::new(config)?));
         }
         let mut config =
-            if model == models::KIMI || model == models::KIMI_ULTRA {
-                let key = self.moonshot_key.clone().ok_or_else(|| {
+            if model == models::KIMI {
+                let key = self.moonshot.clone().ok_or_else(|| {
                     ModelError::Configuration("MOONSHOT_API_KEY is not set".into())
                 })?;
-                let ultra = model == models::KIMI_ULTRA;
-                let mut profile = profile;
-                profile.provider_model = if ultra {
-                    self.ultra_model.clone()
-                } else {
-                    models::KIMI_HIGHSPEED.into()
-                };
                 let mut config = QwenConfig::new(models::MOONSHOT_API_BASE, profile);
                 config.api_key = Some(key);
-                // Low halves a reply (15 s against 28-34 s measured); chat rarely needs more.
-                config.reasoning_effort = Some(chat_effort(model, self.ultra_effort, quick, plain));
+                config.reasoning_effort = Some(ReasoningEffort::Low);
                 config
             } else if model == models::DEEPSEEK {
-                let key = self.deepseek_key.clone().ok_or_else(|| {
+                let key = self.deepseek.clone().ok_or_else(|| {
                     ModelError::Configuration("DEEPSEEK_API_KEY is not set".into())
                 })?;
                 let mut config = QwenConfig::new(models::DEEPSEEK_API_BASE, profile);
@@ -225,13 +178,7 @@ impl Sessions {
                 config.reasoning_effort = Some(ReasoningEffort::Low);
                 config
             } else {
-                let key = self
-                    .api_key
-                    .clone()
-                    .ok_or_else(|| ModelError::Configuration("QWEN_API_KEY is not set".into()))?;
-                let mut config = QwenConfig::new(&self.api_base, profile);
-                config.api_key = Some(key);
-                config
+                return Err(ModelError::Configuration("unsupported chat model".into()));
             };
         if let Some(effort) = system_prompt.effort {
             config.reasoning_effort = Some(effort);
@@ -261,11 +208,10 @@ async fn main() -> anyhow::Result<()> {
     let tools = tools_from(&config);
     let offer = models::Offer {
         claude: config.anthropic_api_key.is_some() && !config.proofread.only,
-        qwen: config.qwen_api_key.is_some(),
         moonshot: config.moonshot_api_key.is_some(),
         deepseek: config.deepseek_api_key.is_some(),
     };
-    if !models::is_offered(&config.model, &config.model, offer) {
+    if !models::routable(&config.model, offer) {
         anyhow::bail!(
             "DANCHO_WEB_MODEL={} is not one of the offered models",
             config.model

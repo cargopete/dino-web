@@ -108,7 +108,7 @@ struct Clean {
     default_model: Option<String>,
 }
 
-fn clean(engine: &Engine, body: &Change) -> ApiResult<Clean> {
+fn clean(body: &Change) -> ApiResult<Clean> {
     let name = body
         .name
         .as_deref()
@@ -118,16 +118,6 @@ fn clean(engine: &Engine, body: &Change) -> ApiResult<Clean> {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             format!("a name is 1 to {MAX_NAME_CHARS} characters"),
-        ));
-    }
-    let default_model = body.default_model.as_deref().map(str::trim);
-    if let Some(model) = default_model.filter(|m| !m.is_empty())
-        && !crate::models::is_offered(model, &engine.default_model, engine.offer)
-    {
-        return Err(ApiError::coded(
-            StatusCode::BAD_REQUEST,
-            "unknown_model",
-            format!("{model} is not offered"),
         ));
     }
     Ok(Clean {
@@ -152,7 +142,7 @@ fn clean(engine: &Engine, body: &Change) -> ApiResult<Clean> {
             .as_deref()
             .map(|o| clean_text(o, MAX_OPENING_CHARS, "an opening message"))
             .transpose()?,
-        default_model: default_model.map(str::to_owned),
+        default_model: body.default_model.as_ref().map(|_| String::new()),
     })
 }
 
@@ -204,7 +194,7 @@ async fn create(
             "an agent needs a name",
         ));
     }
-    let clean = clean(&engine, &body)?;
+    let clean = clean(&body)?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM agents WHERE user_id = ?")
         .bind(&user)
         .fetch_one(&engine.pool)
@@ -248,7 +238,7 @@ async fn update(
     Json(body): Json<Change>,
 ) -> ApiResult<Json<Agent>> {
     no_ghost(&engine)?;
-    let clean = clean(&engine, &body)?;
+    let clean = clean(&body)?;
     let done = sqlx::query(
         "UPDATE agents SET name = coalesce(?, name), description = coalesce(?, description), \
          avatar = coalesce(?, avatar), instructions = coalesce(?, instructions), \
@@ -382,7 +372,6 @@ struct Draft {
     name: String,
     #[serde(default)]
     instructions: String,
-    model: Option<String>,
 }
 
 /// An opening message written from the agent's instructions, for the person to
@@ -420,10 +409,7 @@ async fn write_opening(
             ),
         ));
     }
-    let model = body
-        .model
-        .filter(|key| crate::models::is_offered(key, &engine.default_model, engine.offer))
-        .unwrap_or_else(|| engine.default_model.clone());
+    let model = engine.default_model.clone();
     let unwritten = || {
         ApiError::coded(
             StatusCode::BAD_GATEWAY,

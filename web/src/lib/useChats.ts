@@ -13,7 +13,7 @@ export type ListError = { kind: "load" | "start" | "rename" | "delete" | "split"
 // `local` are files a sensitive chat reads in the browser instead of uploading.
 // A call hears the reply as it streams; `restart` means it is being followed again from the start.
 export type Listener = { event: (ev: StreamEvent) => void; restart: () => void };
-export type SendExtras = { model?: string; images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener; research?: boolean; bgmamma?: boolean; socratic?: boolean; document?: string; plan?: string[] };
+export type SendExtras = { images?: ImageRef[]; files?: FileRef[]; local?: File[]; call?: boolean; listen?: Listener; research?: boolean; bgmamma?: boolean; socratic?: boolean; document?: string; plan?: string[] };
 // A sensitive chat is a ghost chat whose private details are masked in the tab.
 export type Mode = "kept" | "ghost" | "sensitive";
 
@@ -341,7 +341,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
   }, [route, refresh]);
 
   const send = useCallback(
-    async (content: string, { model, images = [], files = [], local = [], call, listen, research, bgmamma, socratic, document: openDocument, plan }: SendExtras = {}) => {
+    async (content: string, { images = [], files = [], local = [], call, listen, research, bgmamma, socratic, document: openDocument, plan }: SendExtras = {}) => {
       let id = activeId;
       if (!id) {
         id = await joinOrStart(making, async () => {
@@ -390,7 +390,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       const replyKey = `a-${stamp}`;
       // A question sent mid-reply waits its turn, and the running reply may take it in.
       const queued = !!controllers.current.get(chatId)?.length;
-      const replyTurn: Turn = { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true };
+      const replyTurn: Turn = { key: replyKey, role: "assistant", parts: [], sources: [], streaming: true };
       setThreads((all) => ({
         ...all,
         [chatId]: {
@@ -421,8 +421,8 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       setStreaming((s) => ({ ...s, [chatId]: true }));
       try {
         const outgoing = masker
-          ? { content: sent, model, sensitive: true, texts, call }
-          : { content, model, images: images.map((i) => i.id), files: files.map((f) => f.id), call, research, bgmamma, socratic, document: openDocument, plan };
+          ? { content: sent, sensitive: true, texts, call }
+          : { content, images: images.map((i) => i.id), files: files.map((f) => f.id), call, research, bgmamma, socratic, document: openDocument, plan };
         let finished = false;
         let asked = false;
         for await (const ev of sendMessage(chatId, outgoing, lang, ctl.signal)) {
@@ -540,13 +540,13 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
 
   // Asks the last question again, in place of its reply or of one that never came.
   const retry = useCallback(
-    async (model?: string) => {
+    async () => {
       if (!activeId || streaming[activeId]) return;
       const chatId = activeId;
       const before = threads[chatId]?.turns ?? [];
       if (before.at(-1)?.role !== "assistant") return;
       const replyKey = `a-${Date.now().toString(36)}`;
-      const replyTurn: Turn = { key: replyKey, role: "assistant", parts: [], sources: [], model, streaming: true };
+      const replyTurn: Turn = { key: replyKey, role: "assistant", parts: [], sources: [], streaming: true };
       setThreads((all) => (all[chatId] ? { ...all, [chatId]: { ...all[chatId], turns: [...before.slice(0, -1), replyTurn] } } : all));
       const ctl = new AbortController();
       hold(controllers.current, chatId, ctl);
@@ -554,7 +554,7 @@ export function useChats(onSettled?: () => void, limit = 0, onMemory?: (memory: 
       let finished = false;
       let started = false;
       try {
-        for await (const ev of retryReply(chatId, { model, sensitive: maskers.current.has(chatId) }, lang, ctl.signal)) {
+        for await (const ev of retryReply(chatId, { sensitive: maskers.current.has(chatId) }, lang, ctl.signal)) {
           started = true;
           if (ev.event === "done" || ev.event === "error") finished = true;
           if (ev.event === "user") {

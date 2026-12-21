@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from "react";
 import { unlockAudio } from "@/lib/call";
 import { useCallOffered } from "@/lib/speech";
 import { useI18n } from "@/lib/i18n";
-import { useModels } from "@/lib/models";
 import { useProjects } from "@/lib/projects";
 import { useAgents } from "@/lib/agents";
 import { type DocumentWritten, useChats } from "@/lib/useChats";
@@ -66,24 +65,18 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
     } catch {}
   };
   const c = useChats(onUsage, me.usage.limit, setMemory, (chat, w) => void written(chat, w));
-  const allModels = useModels();
-  const { fresh } = allModels;
-  useEffect(() => {
-    if (!c.activeId) fresh();
-  }, [c.activeId, fresh]);
-  const names = Object.fromEntries(allModels.list.flatMap((m) => [[m.key, m.name], ...(m.backup ? [[m.backup.key, m.backup.name]] : [])]));
   const [socraticNext, setSocraticNext] = useState(false);
   const send = (text: string, images: ImageRef[] = [], files: FileRef[] = [], local: File[] = [], research = false, bgmamma = false) => {
     // A new chat has no row to keep the switch on until its first message makes one.
     const fresh = !c.activeId && socraticNext;
     if (fresh) setSocraticNext(false);
-    void c.send(text, { model: models.current?.key, images, files, local, research, bgmamma, socratic: fresh || undefined, document: openDoc?.id });
+    void c.send(text, { images, files, local, research, bgmamma, socratic: fresh || undefined, document: openDoc?.id });
   };
   const { t, chatTitle } = useI18n();
   // The plan as the person left it; the notice question must come from this tap.
   const startResearch = (plan: string[]) => {
     void notifyWhenDone();
-    void c.send(t.researchStartAsk(plan), { model: models.current?.key, research: true, plan, document: openDoc?.id });
+    void c.send(t.researchStartAsk(plan), { research: true, plan, document: openDoc?.id });
   };
   const [drawer, setDrawer] = useState(false);
   const projects = useProjects();
@@ -118,26 +111,12 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   const activeProject = c.projectNext ?? found?.project_id ?? null;
   // The project page takes its own drops; a chat in a project offers them to it.
   const dropTarget = c.activeId && c.mode === "kept" ? (found?.project_id ?? null) : null;
-  // A project's own model is shown in its chats until the person picks another there.
-  const [pickedIn, setPickedIn] = useState<string | null>(null);
-  // An agent's model likewise, in its chats.
   const agents = useAgents();
   const [editing, setEditing] = useState<Agent | null | undefined>(undefined);
   const activeAgent = c.activeId ? (found?.agent_id ?? null) : (c.agentNext?.id ?? null);
   const agentName = found?.agent_name ?? c.agentNext?.name;
   const agentAvatar = found ? found.agent_avatar : c.agentNext?.avatar;
   const agentOf = agents.agents.find((a) => a.id === activeAgent);
-  const ownModel = activeAgent ? agentOf?.default_model : projects.projects.find((p) => p.id === activeProject)?.default_model;
-  const pickedKey = activeAgent ?? activeProject;
-  const projectModel = allModels.list.find((m) => m.key === ownModel);
-  const models = {
-    ...allModels,
-    current: projectModel && pickedIn !== pickedKey ? projectModel : allModels.current,
-    choose: (key: string) => {
-      setPickedIn(pickedKey);
-      allModels.choose(key);
-    },
-  };
   const socratic = activeProject && c.mode === "kept" ? (c.activeId ? !!c.thread?.socratic : socraticNext) : null;
   const toggleSocratic = () => (c.activeId ? c.setSocratic(c.activeId, !socratic) : setSocraticNext(!socratic));
   const projectName = projects.projects.find((p) => p.id === activeProject)?.name ?? t.project;
@@ -216,7 +195,6 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
       {editing !== undefined && (
         <AgentEditor
           agent={editing}
-          models={allModels.list}
           onSaved={(a) => {
             agents.saved(a);
             void c.refreshChats().catch(() => {});
@@ -356,7 +334,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <p className="text-muted">{c.thread.error}</p>
           </div>
         ) : turns.length ? (
-          <Thread turns={turns} names={names} busy={c.busy} ghost={c.mode !== "kept"} project={activeProject} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onRetry={() => void c.retry(models.current?.key)} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} onOpenDocument={(turn) => void openReply(turn)} onResearch={startResearch} onResearchAgain={(question) => send(question, [], [], [], true)} />
+          <Thread turns={turns} busy={c.busy} ghost={c.mode !== "kept"} project={activeProject} restore={c.restore} onSend={(text) => void send(text)} onContinue={() => void c.carryOn()} onRetry={() => void c.retry()} onSplit={(reply) => c.activeId && void c.split(c.activeId, reply)} onBranch={(reply) => c.activeId && void c.branch(c.activeId, reply)} onOpenDocument={(turn) => void openReply(turn)} onResearch={startResearch} onResearchAgain={(question) => send(question, [], [], [], true)} />
         ) : c.activeId && !c.thread ? (
           <div className="flex-1" aria-busy="true" />
         ) : c.projectNext ? (
@@ -371,7 +349,6 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             onMoveChat={(id, project) => void c.move(id, project)}
             onPinChat={(id, pinned) => void c.pin(id, pinned)}
             onChanged={projects.changed}
-            models={allModels.list}
             onStart={(prompt) => void send(prompt)}
             revision={projectRevision}
             onDeleted={(kept) => {
@@ -403,7 +380,6 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
           onSend={send}
           onStop={c.stop}
           autoFocusKey={c.activeId ?? "new"}
-          models={models}
           mode={c.mode}
           socratic={socratic === null ? undefined : { on: socratic, toggle: toggleSocratic }}
           onProjectFiles={offerTo ? (files) => setDropOffer(offerFor(offerTo, picked(files))) : undefined}

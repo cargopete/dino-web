@@ -103,8 +103,8 @@ pub struct Recorder {
 
 impl Trace {
     pub fn price(&self) -> Option<crate::prices::Cost> {
-        let key = if self.variant.as_deref() == Some(crate::models::KIMI_HIGHSPEED) {
-            crate::models::KIMI_HIGHSPEED
+        let key = if self.variant.as_deref() == Some("kimi-k3.1-pro-highspeed") {
+            "kimi-k3.1-pro-highspeed"
         } else {
             &self.model
         };
@@ -151,13 +151,9 @@ impl Recorder {
         &mut self,
         route: &crate::routing::Route,
         effort: dancho_protocol::ReasoningEffort,
-        ultra: &str,
     ) {
-        self.trace.variant = match self.trace.model.as_str() {
-            crate::models::KIMI => Some(crate::models::KIMI_HIGHSPEED.into()),
-            crate::models::KIMI_ULTRA => Some(ultra.into()),
-            _ => None,
-        };
+        self.trace.variant =
+            (self.trace.model == crate::models::KIMI).then(|| self.trace.model.clone());
         self.trace.requested_tier = Some(route.requested.clone());
         self.trace.routing_reason = Some(if self.trace.model == route.first() {
             route.reason

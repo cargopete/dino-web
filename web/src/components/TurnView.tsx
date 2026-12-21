@@ -15,7 +15,6 @@ import { ToolRow } from "./ToolRow";
 
 type Props = {
   turn: Turn;
-  names: Record<string, string>;
   latest?: boolean;
   // A ghost chat's replies are not kept, so there is nothing to rate.
   ghost?: boolean;
@@ -41,11 +40,11 @@ type Props = {
   report?: Turn;
 };
 
-export function TurnView({ turn, names, latest, ghost, project, restore, onSend, onContinue, onRetry, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
+export function TurnView({ turn, latest, ghost, project, restore, onSend, onContinue, onRetry, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
   if (turn.role === "user") return <UserTurn turn={turn} />;
   const shown = restore ? restored(turn, restore) : turn;
   const file = report === turn ? shown : report && restore ? restored(report, restore) : report;
-  return <AssistantTurn turn={shown} names={names} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onRetry={onRetry} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} onResearchAgain={onResearchAgain} asked={asked} report={file} />;
+  return <AssistantTurn turn={shown} latest={latest} ghost={ghost} project={project} onSend={onSend} onContinue={onContinue} onRetry={onRetry} onSplit={onSplit} onBranch={onBranch} onOpenDocument={onOpenDocument} onResearch={onResearch} onResearchAgain={onResearchAgain} asked={asked} report={file} />;
 }
 
 function restored(turn: Turn, restore: (text: string) => string): Turn {
@@ -80,7 +79,7 @@ function UserTurn({ turn }: { turn: Turn }) {
   );
 }
 
-function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue, onRetry, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
+function AssistantTurn({ turn, latest, ghost, project, onSend, onContinue, onRetry, onSplit, onBranch, onOpenDocument, onResearch, onResearchAgain, asked, report }: Props) {
   const { t } = useI18n();
   const article = useRef<HTMLElement>(null);
   const actions = !!turn.messageId && !turn.streaming && turn.parts.some((p) => p.kind === "text" || p.kind === "image");
@@ -95,12 +94,7 @@ function AssistantTurn({ turn, names, latest, ghost, project, onSend, onContinue
   return (
     <StudyContext value={study}>
     <article ref={article} className="turn min-w-0">
-      {turn.model && (
-        <p className="label mb-2 text-faint">
-          {names[turn.model] ?? (turn.model === "chorus" ? t.chorus : turn.model)}
-          {turn.insteadOf && ` · ${t.insteadOf(names[turn.insteadOf] ?? turn.insteadOf)}`}
-        </p>
-      )}
+      {turn.model === "chorus" && <p className="label mb-2 text-faint">{t.chorus}</p>}
       {turn.parts.map((p, i) => {
         if (p.kind === "text") return <Markdown key={i} text={turn.streaming ? wholeWords(withoutCites(withoutSuggestions(p.text))) : p.text} streaming={turn.streaming} />;
         if (p.kind === "reasoning") return <Thinking key={i} text={p.text} live={!!turn.streaming && p === last} />;

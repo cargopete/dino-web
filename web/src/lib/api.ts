@@ -1,5 +1,5 @@
 import { readSse } from "./sse";
-import type { AdminChat, AdminChatSummary, AdminUser, Agent, AgentChange, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, GoogleStatus, Grade, Me, MemoryMode, Model, NewCard, PasswordRequest, PlanUsage, Project, ProjectFile, ProjectFolder, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
+import type { AdminChat, AdminChatSummary, AdminUser, Agent, AgentChange, Chat, ChatDocument, ChatHit, ChatSummary, DocumentSummary, Feedback, FilePreview, FileRef, GoogleStatus, Grade, Me, MemoryMode, NewCard, PasswordRequest, PlanUsage, Project, ProjectFile, ProjectFolder, ProjectFound, ProjectRole, ProjectSettings, ProjectSummary, Rating, StreamEvent, StudyCard, StudyOverview, Upload } from "./types";
 import type { Lang } from "./i18n";
 import type { HelpPage, HelpProgress, HelpResults, HelpValue } from "./help";
 
@@ -84,7 +84,6 @@ export const api = {
   deleteAccount: () => call<void>("/me", { method: "DELETE" }),
   feedback: (messageId: string, rating: Rating, comment?: string) =>
     call<Feedback>(`/messages/${messageId}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment: comment || undefined }) }),
-  models: () => call<Model[]>("/models"),
   voice: () => call<{ available: boolean; call: boolean }>("/voice"),
   // One sentence of a spoken answer, as MP3.
   speak: async (text: string, lang: Lang, signal: AbortSignal, previous?: string) => {
@@ -146,7 +145,7 @@ export const api = {
     create: (agent: AgentChange & { name: string }) => call<Agent>("/agents", { method: "POST", body: JSON.stringify(agent) }),
     update: (id: string, patch: AgentChange) => call<Agent>(`/agents/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
     remove: (id: string) => call<void>(`/agents/${id}`, { method: "DELETE" }),
-    writeOpening: (draft: { name: string; instructions: string; model?: string }) =>
+    writeOpening: (draft: { name: string; instructions: string }) =>
       call<{ opening: string }>("/agents/opening", { method: "POST", body: JSON.stringify(draft) }),
   },
   projects: {
@@ -248,7 +247,6 @@ const uploads = (ghost: boolean) => (ghost ? "/uploads?ghost=true" : "/uploads")
 
 export type Outgoing = {
   content: string;
-  model?: string;
   images?: string[];
   files?: string[];
   sensitive?: boolean;
@@ -298,7 +296,7 @@ export async function* continueReply(id: string, lang: Lang, signal: AbortSignal
 }
 
 // Answers the chat's last question again, in place of its reply or of one that never came.
-export async function* retryReply(id: string, body: { model?: string; sensitive?: boolean }, lang: Lang, signal: AbortSignal): AsyncGenerator<StreamEvent> {
+export async function* retryReply(id: string, body: { sensitive?: boolean }, lang: Lang, signal: AbortSignal): AsyncGenerator<StreamEvent> {
   const res = await fetch(`${BASE}/api/chats/${id}/retry`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "text/event-stream" },
@@ -312,7 +310,7 @@ export async function* retryReply(id: string, body: { model?: string; sensitive?
 
 export async function* sendMessage(
   id: string,
-  { content, model, images, files, sensitive, texts, call, research, bgmamma, socratic, document, plan }: Outgoing,
+  { content, images, files, sensitive, texts, call, research, bgmamma, socratic, document, plan }: Outgoing,
   lang: Lang,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
@@ -322,7 +320,6 @@ export async function* sendMessage(
     body: JSON.stringify({
       content,
       lang,
-      model,
       images: images?.length ? images : undefined,
       files: files?.length ? files : undefined,
       sensitive: sensitive || undefined,

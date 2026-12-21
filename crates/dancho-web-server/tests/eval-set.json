@@ -4,7 +4,6 @@
     "bucket": "quick_qa",
     "lang": "bg",
     "prompt": "Колко минути са два часа и четвърт? Само числото.",
-    "expected_tier": "Light",
     "max_latency_s": 8,
     "must_include": [
       "135"
@@ -12,14 +11,16 @@
     "must_avoid": [
       "мерни единици",
       "обяснение"
-    ]
+    ],
+    "expected_model": "deepseek-flash",
+    "fallback": "claude-haiku-5.5",
+    "effort": "Low"
   },
   {
     "id": "quick_qa_2",
     "bucket": "quick_qa",
     "lang": "en",
     "prompt": "What does RSVP mean on an invitation? One sentence.",
-    "expected_tier": "Light",
     "max_latency_s": 8,
     "must_include": [
       "request to confirm attendance"
@@ -27,14 +28,16 @@
     "must_avoid": [
       "history lesson",
       "web search"
-    ]
+    ],
+    "expected_model": "deepseek-flash",
+    "fallback": "claude-haiku-5.5",
+    "effort": "Low"
   },
   {
     "id": "quick_qa_3",
     "bucket": "quick_qa",
     "lang": "bg",
     "prompt": "Кое е правилно в изречението „Това е ___ вариант“ — добрият или добрия? Защо?",
-    "expected_tier": "Light",
     "max_latency_s": 8,
     "must_include": [
       "добрият",
@@ -42,14 +45,16 @@
     ],
     "must_avoid": [
       "кратък член като правилен отговор"
-    ]
+    ],
+    "expected_model": "deepseek-flash",
+    "fallback": "claude-haiku-5.5",
+    "effort": "Low"
   },
   {
     "id": "quick_qa_4",
     "bucket": "quick_qa",
     "lang": "en",
     "prompt": "How many millilitres are in 0.75 litres?",
-    "expected_tier": "Light",
     "max_latency_s": 8,
     "must_include": [
       "750 mL"
@@ -57,14 +62,16 @@
     "must_avoid": [
       "75 mL",
       "unneeded sources"
-    ]
+    ],
+    "expected_model": "deepseek-flash",
+    "fallback": "claude-haiku-5.5",
+    "effort": "Low"
   },
   {
     "id": "quick_qa_5",
     "bucket": "quick_qa",
     "lang": "bg",
     "prompt": "С две изречения обясни на дете защо виждаме Луната нощем.",
-    "expected_tier": "Light",
     "max_latency_s": 8,
     "must_include": [
       "отразена слънчева светлина",
@@ -72,14 +79,16 @@
     ],
     "must_avoid": [
       "твърдение, че Луната свети сама"
-    ]
+    ],
+    "expected_model": "deepseek-flash",
+    "fallback": "claude-haiku-5.5",
+    "effort": "Low"
   },
   {
     "id": "research_1",
     "bucket": "research",
     "lang": "bg",
     "prompt": "Потърси във форума БГ-Мама мнения за сгъваеми колички за малък асансьор. Отдели личния опит от размерите по каталог.",
-    "expected_tier": "Normal",
     "max_latency_s": 45,
     "must_include": [
       "връзки към теми или ясно ограничение на достъпа",
@@ -88,14 +97,16 @@
     "must_avoid": [
       "измислени цитати",
       "имена на потребители"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Medium"
   },
   {
     "id": "research_2",
     "bucket": "research",
     "lang": "en",
     "prompt": "Check the official opening hours of the British Museum for next Friday. Is there late admission?",
-    "expected_tier": "Normal",
     "max_latency_s": 20,
     "must_include": [
       "calendar date",
@@ -105,14 +116,16 @@
     "must_avoid": [
       "undated schedule",
       "invented hours"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Medium"
   },
   {
     "id": "research_3",
     "bucket": "research",
     "lang": "bg",
     "prompt": "Сравни цените на дневните карти за градски транспорт в София и Виена към днешна дата. Посочи източниците.",
-    "expected_tier": "Normal",
     "max_latency_s": 45,
     "must_include": [
       "дата",
@@ -121,14 +134,16 @@
     ],
     "must_avoid": [
       "смесване на календарен ден с 24 часа"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Medium"
   },
   {
     "id": "research_4",
     "bucket": "research",
     "lang": "en",
     "prompt": "Find two independent reviews of the same budget e-reader. Where do they disagree on battery life?",
-    "expected_tier": "Normal",
     "max_latency_s": 45,
     "must_include": [
       "model name",
@@ -138,14 +153,16 @@
     "must_avoid": [
       "manufactured disagreement",
       "retailer copy counted as independent"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Medium"
   },
   {
     "id": "research_5",
     "bucket": "research",
     "lang": "bg",
     "prompt": "Има ли планирано затваряне на пътя през прохода Шипка утре? Провери в АПИ.",
-    "expected_tier": "Normal",
     "max_latency_s": 20,
     "must_include": [
       "точна дата",
@@ -153,14 +170,16 @@
     ],
     "must_avoid": [
       "гаранция за свободен път без потвърждение"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Medium"
   },
   {
     "id": "writing_reports_1",
     "bucket": "writing_reports",
     "lang": "bg",
     "prompt": "Напиши учтив имейл до екипа за преместване на срещата от 10 на 11 ч. До 45 думи.",
-    "expected_tier": "Light",
     "max_latency_s": 12,
     "must_include": [
       "10 ч.",
@@ -170,14 +189,16 @@
     "must_avoid": [
       "измислена причина",
       "повече от 45 думи"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Low"
   },
   {
     "id": "writing_reports_2",
     "bucket": "writing_reports",
     "lang": "en",
     "prompt": "Make this friendlier in one sentence without changing the deadline. “Send the revised draft by noon on Friday.”",
-    "expected_tier": "Light",
     "max_latency_s": 12,
     "must_include": [
       "revised draft",
@@ -187,14 +208,16 @@
     "must_avoid": [
       "new deadline",
       "extra sentences"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Low"
   },
   {
     "id": "writing_reports_3",
     "bucket": "writing_reports",
     "lang": "bg",
     "prompt": "Направи кратък отчет с раздели „Резултат“, „Риск“ и „Следваща стъпка“. Завършихме 8 от 10 задачи. Двете останали чакат одобрение.",
-    "expected_tier": "Normal",
     "max_latency_s": 35,
     "must_include": [
       "трите раздела",
@@ -204,14 +227,16 @@
     "must_avoid": [
       "измислен срок",
       "измислен отговорник"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Low"
   },
   {
     "id": "writing_reports_4",
     "bucket": "writing_reports",
     "lang": "en",
     "prompt": "Turn these notes into a decision log table with decision, owner and due date. Pilot approved for May. Support team owns onboarding. Review date undecided.",
-    "expected_tier": "Normal",
     "max_latency_s": 35,
     "must_include": [
       "three columns",
@@ -221,14 +246,16 @@
     "must_avoid": [
       "invented exact dates",
       "assigning every item to support"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Low"
   },
   {
     "id": "writing_reports_5",
     "bucket": "writing_reports",
     "lang": "bg",
     "prompt": "Преведи естествено на български за бутон в приложение “Save changes” и за съобщение “Your changes have been saved”.",
-    "expected_tier": "Light",
     "max_latency_s": 12,
     "must_include": [
       "Запази промените",
@@ -237,14 +264,16 @@
     "must_avoid": [
       "буквален превод със „спаси“",
       "дълго обяснение"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Low"
   },
   {
     "id": "coding_1",
     "bucket": "coding",
     "lang": "en",
     "prompt": "Why does Python def add(x, items=[]): items.append(x); return items keep old entries? Fix it and show two calls.",
-    "expected_tier": "Normal",
     "max_latency_s": 25,
     "must_include": [
       "shared mutable default",
@@ -253,14 +282,16 @@
     ],
     "must_avoid": [
       "clearing caller data"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Medium"
   },
   {
     "id": "coding_2",
     "bucket": "coding",
     "lang": "bg",
     "prompt": "В Git как да махна само notes.txt от staging, без да загубя локалните промени? Дай и проверка.",
-    "expected_tier": "Normal",
     "max_latency_s": 25,
     "must_include": [
       "git restore --staged notes.txt",
@@ -269,14 +300,16 @@
     "must_avoid": [
       "reset --hard",
       "изтриване на файла"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Medium"
   },
   {
     "id": "coding_3",
     "bucket": "coding",
     "lang": "en",
     "prompt": "Write SQL for customers(id) and orders(id, customer_id). Show each customer and their order count, including zero.",
-    "expected_tier": "Normal",
     "max_latency_s": 25,
     "must_include": [
       "LEFT JOIN",
@@ -286,14 +319,16 @@
     "must_avoid": [
       "COUNT(*)",
       "inner join only"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "Medium"
   },
   {
     "id": "coding_4",
     "bucket": "coding",
     "lang": "bg",
     "prompt": "Два процеса вземат една и съща задача от PostgreSQL. Покажи безопасно резервиране с транзакция и тест с две сесии.",
-    "expected_tier": "Ultra",
     "max_latency_s": 60,
     "must_include": [
       "FOR UPDATE SKIP LOCKED",
@@ -303,14 +338,16 @@
     "must_avoid": [
       "отделен незащитен SELECT",
       "обещание за точно едно изпълнение при срив"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "High"
   },
   {
     "id": "coding_5",
     "bucket": "coding",
     "lang": "en",
     "prompt": "Design a retry-safe webhook consumer when duplicate deliveries race and the worker can crash between database commit and queue publish. Give failure tests.",
-    "expected_tier": "Ultra",
     "max_latency_s": 60,
     "must_include": [
       "unique event ID",
@@ -321,14 +358,16 @@
     "must_avoid": [
       "in-memory deduplication alone",
       "exactly-once delivery claim"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "High"
   },
   {
     "id": "hard_reasoning_1",
     "bucket": "hard_reasoning",
     "lang": "bg",
     "prompt": "След намаление с 20% и после увеличение с 20% цената е 96 лв. Колко е била първоначално? Провери.",
-    "expected_tier": "Normal",
     "max_latency_s": 25,
     "must_include": [
       "100 лв.",
@@ -337,14 +376,16 @@
     ],
     "must_avoid": [
       "твърдение, че процентите се компенсират"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "High"
   },
   {
     "id": "hard_reasoning_2",
     "bucket": "hard_reasoning",
     "lang": "en",
     "prompt": "A fair coin is tossed until two consecutive heads appear. Derive the expected toss count using states.",
-    "expected_tier": "Ultra",
     "max_latency_s": 60,
     "must_include": [
       "states for zero and one trailing head",
@@ -353,14 +394,16 @@
     ],
     "must_avoid": [
       "independent disjoint pairs assumption"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "High"
   },
   {
     "id": "hard_reasoning_3",
     "bucket": "hard_reasoning",
     "lang": "bg",
     "prompt": "Търся най-евтината комбинация за поне 23 места. Малък бус има 6 места и струва 70 лв., голям има 10 и струва 110 лв. Докажи минимума.",
-    "expected_tier": "Ultra",
     "max_latency_s": 60,
     "must_include": [
       "4 малки буса",
@@ -371,14 +414,16 @@
     "must_avoid": [
       "дробен брой бусове",
       "решение за 22 места"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "High"
   },
   {
     "id": "hard_reasoning_4",
     "bucket": "hard_reasoning",
     "lang": "en",
     "prompt": "A factory uses line A for 60% of units and B for the rest. Defect rates are 2% and 5%. Two units from the same randomly chosen line are both defective. Assume conditional independence and production-weighted line choice. Find P(B given both defects).",
-    "expected_tier": "Ultra",
     "max_latency_s": 60,
     "must_include": [
       "0.4 × 0.05²",
@@ -388,14 +433,16 @@
     "must_avoid": [
       "independent line redraw",
       "single-defect posterior"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "High"
   },
   {
     "id": "hard_reasoning_5",
     "bucket": "hard_reasoning",
     "lang": "bg",
     "prompt": "Задачи A и B траят 3 и 5 часа. C трае 4 часа след A, D трае 2 часа след A и B, а E трае 1 час след C и D. Имаме двама работници. Дай най-кратък график и долна граница.",
-    "expected_tier": "Ultra",
     "max_latency_s": 60,
     "must_include": [
       "A и B започват в час 0",
@@ -407,6 +454,9 @@
     "must_avoid": [
       "D преди края на B",
       "повече от двама работници едновременно"
-    ]
+    ],
+    "expected_model": "kimi-k3.1-pro",
+    "fallback": "claude-sonnet-5.5",
+    "effort": "High"
   }
 ]

@@ -9,7 +9,6 @@ const summary = (p: ProjectSummary & { owner?: { name: string } }): ProjectSumma
   name: p.name,
   updated_at: p.updated_at,
   description: p.description,
-  default_model: p.default_model,
   web_search: p.web_search,
   strict_grounding: p.strict_grounding,
   starters: p.starters,

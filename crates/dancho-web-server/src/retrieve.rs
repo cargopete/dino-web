@@ -148,13 +148,7 @@ impl Backend {
     /// wins when its key is there, then Gemini, then nothing.
     pub fn choose(setting: Option<&str>, qwen: bool, gemini: bool) -> anyhow::Result<Option<Self>> {
         match setting.map(|s| s.trim().to_lowercase()).as_deref() {
-            None | Some("") => Ok(if qwen {
-                Some(Self::Qwen)
-            } else if gemini {
-                Some(Self::Gemini)
-            } else {
-                None
-            }),
+            None | Some("") => Ok(if gemini { Some(Self::Gemini) } else { None }),
             Some("off") => Ok(None),
             Some("qwen") if qwen => Ok(Some(Self::Qwen)),
             Some("qwen") => bail!("DANCHO_WEB_EMBED=qwen needs QWEN_API_KEY"),
@@ -1658,11 +1652,11 @@ mod tests {
     }
 
     #[test]
-    fn qwen_comes_first_then_gemini_then_nothing() {
+    fn qwen_requires_explicit_selection() {
         use Backend::{Gemini, Qwen};
-        assert_eq!(Backend::choose(None, true, true).unwrap(), Some(Qwen));
+        assert_eq!(Backend::choose(None, true, true).unwrap(), Some(Gemini));
         assert_eq!(Backend::choose(None, false, true).unwrap(), Some(Gemini));
-        assert_eq!(Backend::choose(Some(""), true, false).unwrap(), Some(Qwen));
+        assert_eq!(Backend::choose(Some(""), true, false).unwrap(), None);
         assert_eq!(Backend::choose(None, false, false).unwrap(), None);
         assert_eq!(
             Backend::choose(Some("Gemini"), true, true).unwrap(),

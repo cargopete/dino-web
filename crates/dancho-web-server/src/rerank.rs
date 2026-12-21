@@ -44,9 +44,7 @@ impl Choice {
         qwen: bool,
     ) -> anyhow::Result<Option<Self>> {
         match setting.map(|s| s.trim().to_lowercase()).as_deref() {
-            None | Some("") => Ok(if qwen {
-                Some(Self::Qwen)
-            } else if anthropic {
+            None | Some("") => Ok(if anthropic {
                 Some(Self::Anthropic)
             } else if deepseek {
                 Some(Self::DeepSeek)
@@ -477,7 +475,7 @@ mod tests {
         );
         assert_eq!(
             Choice::choose(None, true, true, true).unwrap(),
-            Some(Choice::Qwen)
+            Some(Choice::Anthropic)
         );
         assert_eq!(
             Choice::choose(None, false, true, false).unwrap(),

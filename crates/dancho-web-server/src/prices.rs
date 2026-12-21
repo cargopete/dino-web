@@ -30,9 +30,9 @@ const fn billed(input: f64, cached_input: f64, output: f64) -> Price {
 }
 
 const PRICES: [(&str, Price); 8] = [
-    // Normal runs the highspeed variant, at twice the standard rates.
-    (crate::models::KIMI_HIGHSPEED, billed(4.00, 0.20, 20.00)),
-    ("kimi-k3.1-pro", billed(4.00, 0.20, 20.00)),
+    // Keep historical variants priced for saved traces.
+    ("kimi-k3.1-pro-highspeed", billed(4.00, 0.20, 20.00)),
+    ("kimi-k3.1-pro", billed(2.00, 0.20, 10.00)),
     ("kimi-k3.1-pro-ultra", billed(2.00, 0.20, 10.00)),
     // api-docs.deepseek.com/quick_start/pricing, 2026-12-02: the peak rate; off-peak is half.
     ("deepseek-flash", billed(0.30, 0.006, 1.20)),
@@ -64,7 +64,10 @@ pub struct Cost {
 pub fn cost(model: &str, usage: &Usage) -> Option<Cost> {
     // Optional plan overrides have zero marginal spend. No list estimate
     // is published here for these models.
-    if model != crate::models::DEFAULT && crate::models::on_plan(model) {
+    if matches!(
+        model,
+        "qwen3.8-max" | "qwen3.7-max" | "deepseek-v4-pro" | "glm-5.3"
+    ) {
         return Some(Cost {
             usd: 0.0,
             billed: false,
@@ -95,9 +98,10 @@ mod tests {
             reasoning_tokens: 50_000,
         };
         let kimi = cost("kimi-k3.1-pro", &usage).unwrap();
-        // 0.4M at $4, 0.6M at $0.20, 0.1M at $20; reasoning is inside output.
-        assert!((kimi.usd - 3.72).abs() < 1e-9, "{}", kimi.usd);
+        // 0.4M at $2, 0.6M at $0.20, 0.1M at $10; reasoning is inside output.
+        assert!((kimi.usd - 1.92).abs() < 1e-9, "{}", kimi.usd);
         assert!(kimi.billed);
+        assert!((cost("kimi-k3.1-pro-highspeed", &usage).unwrap().usd - 3.72).abs() < 1e-9);
         assert!(!cost("qwen3.7-plus", &usage).unwrap().billed);
         assert_eq!(cost("", &usage), None);
     }
@@ -106,13 +110,13 @@ mod tests {
     fn every_offered_model_has_a_price() {
         for model in [
             crate::models::KIMI,
-            crate::models::KIMI_HIGHSPEED,
-            crate::models::DEFAULT,
-            crate::models::CLAUDE,
+            "kimi-k3.1-pro-highspeed",
+            "qwen3.7-plus",
+            "claude-opus-5.5",
             crate::models::BACKUP,
             "claude-haiku-5.5",
             crate::models::DEEPSEEK,
-            crate::models::KIMI_ULTRA,
+            "kimi-k3.1-pro-ultra",
         ] {
             assert!(cost(model, &Usage::default()).is_some(), "{model}");
         }

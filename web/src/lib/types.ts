@@ -33,9 +33,6 @@ export type ReplyCost = { usd: number; cap?: number; billed: boolean };
 // `pdf`: the same document or deck as a PDF, for a phone with no Office.
 export type FileRef = { id: string; url: string; name: string; media_type: string; pdf?: string };
 
-export type Level = "light" | "normal" | "ultra";
-export type Model = { key: string; name: string; level: Level; default: boolean; expensive?: boolean; backup?: { key: string; name: string } };
-
 export type Upload = { id: string; url: string; media_type: string };
 
 export type ToolInput = { prompt?: string; image?: string; query?: string; url?: string; title?: string; name?: string; part?: number; page?: number; line?: string; stop?: string; action?: string; day?: string; from?: string; to?: string; place?: string; deck?: string; questions?: string[]; about?: string; folder?: string };
@@ -47,7 +44,7 @@ export type Feedback = { rating: Rating; comment: string | null };
 // `agent_*`: the person's own agent the chat is with.
 export type ChatSummary = { id: string; title: string; updated_at: string; project_id?: string | null; pinned?: boolean; agent_id?: string | null; agent_name?: string | null; agent_avatar?: string | null };
 
-// A persona or task the person wrote, chatted with like a custom GPT. `default_model` null leaves their own pick.
+// A persona or task the person wrote, chatted with like a custom GPT.
 export type Agent = {
   id: string;
   name: string;
@@ -55,12 +52,11 @@ export type Agent = {
   avatar: string;
   instructions: string;
   opening: string;
-  default_model: string | null;
   web_search: boolean;
   bgmamma: boolean;
   updated_at: string;
 };
-export type AgentChange = Partial<Omit<Agent, "id" | "updated_at" | "default_model">> & { default_model?: string };
+export type AgentChange = Partial<Omit<Agent, "id" | "updated_at">>;
 
 // A chat a search found. `snippet` is the words round the match in a message, or the title when only that matched.
 export type SnippetPart = { text: string; hit: boolean };
@@ -69,8 +65,6 @@ export type ChatHit = ChatSummary & { matched: "title" | "message"; snippet: Sni
 // What a project sets for every chat in it.
 export type ProjectSettings = {
   description: string;
-  // The model its chats start on; null leaves the person's own pick.
-  default_model: string | null;
   web_search: boolean;
   strict_grounding: boolean;
   starters: string[];

@@ -734,16 +734,7 @@ async fn update(
             "a description is at most {MAX_DESCRIPTION_CHARS} characters"
         )));
     }
-    let model = body.default_model.map(|m| m.trim().to_owned());
-    if let Some(model) = model.as_deref().filter(|m| !m.is_empty())
-        && !crate::models::is_offered(model, &engine.default_model, engine.offer)
-    {
-        return Err(ApiError::coded(
-            StatusCode::BAD_REQUEST,
-            "unknown_model",
-            format!("{model} is not offered"),
-        ));
-    }
+    let model = body.default_model.map(|_| String::new());
     let starters = body.starters.as_deref().map(clean_starters).transpose()?;
     let memory = body.memory.map(|m| m.trim().to_owned());
     if memory
@@ -4009,8 +4000,8 @@ mod tests {
             [false, false]
         );
         assert_eq!(whole_budget("no such model"), 80_000);
-        assert_eq!(whole_budget(crate::models::CLAUDE), 200_000);
-        assert!(whole_budget(crate::models::DEFAULT) > 80_000);
+        assert_eq!(whole_budget(crate::models::BACKUP), 200_000);
+        assert!(whole_budget(crate::models::KIMI) > 80_000);
     }
 
     #[test]

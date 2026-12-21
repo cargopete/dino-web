@@ -1,8 +1,5 @@
-//! A recommendation controls effort within the selected level. Only the picker
-//! or a saved pin can authorize an Ultra model.
-use crate::models::{
-    self, BACKUP, CLAUDE, DEEPSEEK, DEFAULT, KIMI, KIMI_ULTRA, LIGHT, Level, Offer,
-};
+//! Classify each turn independently of legacy request fields and saved pins.
+use crate::models::{self, BACKUP, DEEPSEEK, KIMI, LIGHT, Offer};
 use dancho_protocol::ReasoningEffort::{self, High, Low, Medium};
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +15,7 @@ pub enum Task {
 
 use Task::{Coding, HardReasoning, QuickQa, Research, WritingReports};
 
-fn classify(text: &str, previous: Option<Task>) -> (Task, Level) {
+fn classify(text: &str, previous: Option<Task>) -> (Task, ReasoningEffort) {
     let lower = text.to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric())
@@ -28,7 +25,7 @@ fn classify(text: &str, previous: Option<Task>) -> (Task, Level) {
     let short = words.len() <= 45;
     if has("live today tomorrow news weather днес утре новини актуални прогноза")
     {
-        return (Research, Level::Normal);
+        return (Research, Medium);
     }
     let coding_topic = has(
         "java code function функция функцията кода кодът python rust typescript ts javascript sql git postgresql webhook compiler код програмиране конфигурация yaml nginx docker config",
@@ -42,48 +39,35 @@ fn classify(text: &str, previous: Option<Task>) -> (Task, Level) {
         || lower.contains("stack trace")
         || lower.contains("```");
     if !coding_task && has("latest current") {
-        return (Research, Level::Normal);
+        return (Research, Medium);
     }
     if coding_topic || coding_task {
-        let complex =
-            has("race concurrency deadlock concurrent транзакция паралелно конкурентност");
-        return (Coding, if complex { Level::Ultra } else { Level::Normal });
+        let complex = has(
+            "race concurrency deadlock architecture архитектура concurrent транзакция паралелно конкурентност",
+        );
+        return (Coding, if complex { High } else { Medium });
     }
     if has(
         "proof prove derive probability conditional optimization tradeoffs architecture logic логика доказателство докажи вероятност минимум минимума уравнение оптимизация архитектура",
     ) || lower.contains("долна граница")
         || lower.contains("step by step")
     {
-        return (HardReasoning, Level::Ultra);
+        return (HardReasoning, High);
     }
     if lower.matches('%').count() >= 2 || has("calculate изчисли пресметни") {
-        return (HardReasoning, Level::Normal);
+        return (HardReasoning, High);
     }
     if has(
         "search sources reviews research compare official prices citations потърси търси източници източниците форума форум цени сравни проучи",
     ) || lower.contains("://")
     {
-        return (Research, Level::Normal);
+        return (Research, Medium);
     }
     if has(
-        "report essay article story compose table proposal speech доклад отчет есе статия разказ таблица реч разкажи файл",
-    ) {
-        return (WritingReports, Level::Normal);
-    }
-    if has(
-        "email draft rewrite proofreading редакция правопис proofread friendlier edit имейл редактирай коригирай пренапиши писмо преведи",
-    ) {
-        return (
-            WritingReports,
-            if short && !has("long detailed подробен дълъг") {
-                Level::Light
-            } else {
-                Level::Normal
-            },
-        );
-    }
-    if has("write напиши състави") || !short {
-        return (WritingReports, Level::Normal);
+        "report essay article story compose table proposal speech доклад отчет есе статия разказ таблица реч разкажи файл email draft rewrite proofreading редакция правопис proofread friendlier edit имейл редактирай коригирай пренапиши писмо преведи write напиши състави",
+    ) || !short
+    {
+        return (WritingReports, Low);
     }
     if words.len() <= 12
         && matches!(
@@ -92,19 +76,25 @@ fn classify(text: &str, previous: Option<Task>) -> (Task, Level) {
         )
         && let Some(task) = previous.filter(|task| *task != QuickQa)
     {
-        return (task, Level::Normal);
+        return (
+            task,
+            match task {
+                HardReasoning => High,
+                WritingReports | QuickQa => Low,
+                Research | Coding => Medium,
+            },
+        );
     }
-    (QuickQa, Level::Light)
+    (QuickQa, Low)
 }
 
 pub struct Route {
     pub task: Task,
     pub requested: String,
     pub reason: Reason,
-    recommended: Level,
+    effort: ReasoningEffort,
     chain: Vec<String>,
     pub long: bool,
-    fast: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,8 +107,7 @@ pub enum Reason {
 }
 
 #[derive(Default, Copy, Clone)]
-pub struct Context<'a> {
-    pub explicit: Option<&'a str>,
+pub struct Context {
     pub previous: Option<Task>,
     pub images: bool,
     pub documents: bool,
@@ -126,87 +115,47 @@ pub struct Context<'a> {
 }
 
 impl Route {
-    pub fn select(
-        text: &str,
-        context: Context<'_>,
-        offer: Offer,
-        selected: &str,
-        pin: Option<&str>,
-        call: bool,
-    ) -> Option<Self> {
-        let (mut task, mut recommended) = classify(text, context.previous);
+    pub fn select(text: &str, context: Context, offer: Offer, call: bool) -> Option<Self> {
+        let (mut task, mut effort) = classify(text, context.previous);
         if context.research || (context.documents && task == QuickQa) {
-            (task, recommended) = (Research, Level::Normal);
-        } else if context.documents && recommended == Level::Light {
-            recommended = Level::Normal;
+            (task, effort) = (Research, Medium);
         }
-        let explicit = context.explicit.filter(|_| !call);
-        let pin = explicit.or(pin);
-        let picked = pin.unwrap_or(selected);
-        let light = models::is_light(picked);
-        let ultra = matches!(picked, CLAUDE | KIMI_ULTRA);
         let order: &[&str] = if call {
-            &[
-                models::call(offer, selected),
-                DEEPSEEK,
-                LIGHT,
-                DEFAULT,
-                KIMI,
-            ]
-        } else if light {
-            &[picked, LIGHT, DEEPSEEK, DEFAULT]
-        } else if ultra && matches!(task, QuickQa | WritingReports) {
-            &[picked, BACKUP, DEFAULT, DEEPSEEK, KIMI_ULTRA]
-        } else if ultra {
-            &[picked, BACKUP, KIMI_ULTRA, DEFAULT, DEEPSEEK]
-        } else if selected != KIMI && selected != DEFAULT {
-            // An operator-selected plan model may lack vision.
-            &[selected, BACKUP, DEFAULT, DEEPSEEK, KIMI]
-        } else if selected == DEFAULT
-            && offer.qwen
-            && !offer.moonshot
-            && matches!(task, QuickQa | Research)
-        {
-            &[DEFAULT, BACKUP, DEEPSEEK]
-        } else if recommended == Level::Light {
-            &[LIGHT, DEEPSEEK, DEFAULT, KIMI]
+            effort = Low;
+            &[BACKUP, DEEPSEEK, KIMI]
+        } else if task == QuickQa {
+            &[DEEPSEEK, LIGHT]
         } else {
-            match task {
-                HardReasoning => &[KIMI, BACKUP, DEFAULT, DEEPSEEK],
-                Coding => &[BACKUP, KIMI, DEFAULT, DEEPSEEK],
-                Research | WritingReports | QuickQa => &[BACKUP, DEFAULT, KIMI, DEEPSEEK],
-            }
+            &[KIMI, BACKUP]
         };
-        let mut chain = Vec::new();
-        for key in pin
-            .into_iter()
-            .filter(|_| !call)
-            .chain(order.iter().copied())
-        {
-            if models::routable(key, offer)
+        let available = |key: &&str| {
+            models::routable(key, offer)
                 && models::profile(key).is_some_and(|p| !context.images || p.image_input)
-                && !chain.iter().any(|k| k == key)
-            {
-                chain.push(key.to_owned());
-            }
+        };
+        let mut chain: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(available)
+            .map(str::to_owned)
+            .collect();
+        // Keep single-provider deployments usable when neither preferred provider exists.
+        if chain.is_empty() {
+            chain.push([KIMI, DEEPSEEK].into_iter().find(available)?.to_owned());
         }
-        if chain.is_empty() || explicit.is_some_and(|key| chain[0] != key) {
-            return None;
-        }
+        let reason = if chain[0] != order[0] {
+            Reason::Fallback
+        } else if call || context.research {
+            Reason::Override
+        } else {
+            Reason::Automatic
+        };
         Some(Self {
             task,
-            requested: picked.to_owned(),
-            reason: if explicit.is_some() {
-                Reason::Explicit
-            } else if call || pin.is_some() || context.research {
-                Reason::Override
-            } else {
-                Reason::Automatic
-            },
-            recommended,
+            requested: order[0].to_owned(),
+            reason,
+            effort,
             chain,
             long: !call && (context.documents || task == WritingReports),
-            fast: call || light,
         })
     }
 
@@ -219,14 +168,8 @@ impl Route {
         self.chain.get(index + 1).map(String::as_str)
     }
 
-    pub fn effort(&self, model: &str) -> ReasoningEffort {
-        if self.fast || models::is_light(model) || matches!(self.task, QuickQa | WritingReports) {
-            Low
-        } else if self.recommended == Level::Ultra {
-            High
-        } else {
-            Medium
-        }
+    pub fn effort(&self, _model: &str) -> ReasoningEffort {
+        self.effort
     }
 }
 
@@ -238,7 +181,6 @@ mod tests {
 
     const FULL: Offer = Offer {
         claude: true,
-        qwen: true,
         moonshot: true,
         deepseek: true,
     };
@@ -248,7 +190,9 @@ mod tests {
         id: String,
         bucket: Task,
         prompt: String,
-        expected_tier: String,
+        expected_model: String,
+        fallback: String,
+        effort: String,
     }
 
     fn cases() -> Vec<Case> {
@@ -268,27 +212,15 @@ mod tests {
             ..Usage::default()
         };
         for case in cases {
-            let route =
-                Route::select(&case.prompt, Context::default(), FULL, KIMI, None, false).unwrap();
+            let route = Route::select(&case.prompt, Context::default(), FULL, false).unwrap();
             assert_eq!(route.task, case.bucket, "{}", case.id);
             assert_eq!(
-                format!("{:?}", route.recommended),
-                case.expected_tier,
+                route.chain,
+                [case.expected_model, case.fallback],
                 "{}",
                 case.id
             );
-            let expected_model = match (case.bucket, case.expected_tier.as_str()) {
-                (_, "Light") => LIGHT,
-                (HardReasoning, _) => KIMI,
-                _ => BACKUP,
-            };
-            assert_eq!(route.first(), expected_model, "{}", case.id);
-            let expected = match (case.bucket, case.expected_tier.as_str()) {
-                (WritingReports, _) | (_, "Light") => Low,
-                (_, "Ultra") => High,
-                _ => Medium,
-            };
-            assert_eq!(route.effort(route.first()), expected, "{}", case.id);
+            assert_eq!(format!("{:?}", route.effort), case.effort, "{}", case.id);
             *counts.entry(route.first().to_owned()).or_insert(0) += 1;
             let bucket = serde_json::to_value(case.bucket).unwrap();
             let models = buckets
@@ -299,15 +231,12 @@ mod tests {
         }
         for (bucket, models) in buckets {
             let total = models.values().sum::<usize>();
-            println!(
-                "{bucket} {total}/{total} baseline {total} {} vs router {models:?}",
-                models::KIMI_HIGHSPEED
-            );
+            println!("{bucket} {total}/{total} {models:?}");
         }
+        let baseline = 25.0 * prices::cost("kimi-k3.1-pro-highspeed", &usage).unwrap().usd;
+        assert!(cost < baseline / 2.0);
         println!(
-            "25/25 task, tier, model and effort. 1k uncached input + 1k output each: baseline 25 {} ${:.4}, Normal {counts:?} ${cost:.4}",
-            models::KIMI_HIGHSPEED,
-            25.0 * prices::cost(KIMI, &usage).unwrap().usd
+            "25/25 task, chain and effort. 1k uncached input + 1k output each: baseline ${baseline:.4}, smart {counts:?} ${cost:.4}"
         );
     }
 
@@ -324,7 +253,7 @@ mod tests {
             ("latest Python release", Research),
             ("current Java version", Research),
         ] {
-            let route = Route::select(text, Context::default(), FULL, KIMI, None, false).unwrap();
+            let route = Route::select(text, Context::default(), FULL, false).unwrap();
             assert_eq!(route.task, task, "{text}");
             assert_ne!(route.effort(route.first()), Low, "{text}");
         }
@@ -337,7 +266,7 @@ mod tests {
             ("Debug a Python deadlock in the current thread", High),
             ("Refactor the current function", Medium),
         ] {
-            let route = Route::select(text, Context::default(), FULL, KIMI, None, false).unwrap();
+            let route = Route::select(text, Context::default(), FULL, false).unwrap();
             assert_eq!(route.task, Coding, "{text}");
             assert_eq!(route.effort(route.first()), effort, "{text}");
         }
@@ -347,12 +276,11 @@ mod tests {
 
     #[test]
     fn available_chains_are_finite_and_priced() {
-        for mask in 0..16 {
+        for mask in 0..8 {
             let offer = Offer {
                 claude: mask & 1 != 0,
-                qwen: mask & 2 != 0,
-                moonshot: mask & 4 != 0,
-                deepseek: mask & 8 != 0,
+                moonshot: mask & 2 != 0,
+                deepseek: mask & 4 != 0,
             };
             for case in cases() {
                 for images in [false, true] {
@@ -363,8 +291,6 @@ mod tests {
                             ..Context::default()
                         },
                         offer,
-                        KIMI,
-                        None,
                         false,
                     );
                     assert_eq!(route.is_some(), mask != 0);
@@ -375,7 +301,6 @@ mod tests {
                             assert!(match key.as_str() {
                                 KIMI => offer.moonshot,
                                 LIGHT | BACKUP => offer.claude,
-                                DEFAULT => offer.qwen,
                                 DEEPSEEK => offer.deepseek,
                                 _ => false,
                             });
@@ -392,19 +317,24 @@ mod tests {
 
     #[test]
     fn overrides_and_long_output() {
-        let pick = |text, selected, pin, call| {
-            Route::select(text, Context::default(), FULL, selected, pin, call).unwrap()
+        let claude = Offer {
+            claude: true,
+            ..Offer::default()
         };
-        let light = pick("prove", LIGHT, None, false);
-        assert_eq!(light.chain, [LIGHT, DEEPSEEK, DEFAULT]);
-        assert_eq!(light.effort(LIGHT), Low);
-        assert_eq!(pick("hi", KIMI, Some(KIMI), false).first(), KIMI);
-        assert_eq!(pick("prove", CLAUDE, Some(KIMI), true).first(), BACKUP);
-        for text in ["hi", "напиши есе"] {
-            let ultra = pick(text, CLAUDE, None, false);
-            assert_eq!(ultra.first(), CLAUDE);
-            assert_eq!(ultra.effort(CLAUDE), Low);
+        for (text, key) in [
+            ("hi", LIGHT),
+            ("prove", BACKUP),
+            ("Напиши есе", BACKUP),
+            ("weather", BACKUP),
+            ("debug", BACKUP),
+        ] {
+            let route = Route::select(text, Context::default(), claude, false).unwrap();
+            assert_eq!(route.first(), key);
+            assert_eq!(route.reason, Reason::Fallback);
         }
+        let call = Route::select("prove", Context::default(), FULL, true).unwrap();
+        assert_eq!(call.first(), BACKUP);
+        assert_eq!(call.effort, Low);
         let project = Route::select(
             "hi",
             Context {
@@ -412,13 +342,12 @@ mod tests {
                 ..Context::default()
             },
             FULL,
-            KIMI,
-            None,
             false,
         )
         .unwrap();
         assert_eq!(project.task, Research);
         assert!(project.long);
-        assert!(models::long_output_tokens(project.first()).is_some());
+        assert_eq!(project.first(), KIMI);
+        assert!(models::long_output_tokens(project.next(KIMI).unwrap()).is_some());
     }
 }

@@ -6,7 +6,7 @@ import { DOCUMENT_ACCEPT, isPhoto, isRecording, kindOf, MAX_PROJECT_FILE_BYTES, 
 import { useI18n, type Strings } from "@/lib/i18n";
 import { type Dropped, dropped, isZip, nameFor, picked, suggestedName } from "@/lib/dropped";
 import { uploadProjectFile } from "@/lib/upload";
-import type { ChatSummary, GoogleStatus, Model, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
+import type { ChatSummary, GoogleStatus, Project, ProjectFile, ProjectRole, ProjectSummary } from "@/lib/types";
 import { pickDriveFiles } from "@/lib/drive";
 import { ChatItem, pinnedFirst } from "./ChatItem";
 import { FilePreview } from "./FilePreview";
@@ -67,7 +67,6 @@ type Props = {
   onMoveChat: (id: string, project: string | null) => void;
   onPinChat: (id: string, pinned: boolean) => void;
   onChanged: (project: ProjectSummary) => void;
-  models: Model[];
   // Sends a starter question, which opens a chat in the project.
   onStart: (prompt: string) => void;
   // `kept` when its chats were moved out instead of deleted with it.
@@ -76,7 +75,7 @@ type Props = {
   revision?: number;
 };
 
-export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, models, onStart, onDeleted, revision = 0 }: Props) {
+export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat, projects, onMoveChat, onPinChat, onChanged, onStart, onDeleted, revision = 0 }: Props) {
   const { t, chatTitle, lang } = useI18n();
   const [project, setProject] = useState<Project | null>(null);
   const [google, setGoogle] = useState<GoogleStatus | null>(null);
@@ -959,7 +958,7 @@ export function ProjectView({ id, chats, onOpenChat, onRenameChat, onDeleteChat,
             {t.projectMore}
           </summary>
           <div className="mt-5 flex flex-col gap-9">
-            {editor && <ProjectSettings project={project} models={models} onSaved={update} />}
+            {editor && <ProjectSettings project={project} onSaved={update} />}
             <Sharing project={project} owner={owner} onChanged={update} onProblem={setProblem} />
           </div>
         </details>

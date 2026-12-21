@@ -172,7 +172,7 @@ struct Due {
 
 fn model(engine: &Engine) -> String {
     let cheap = crate::models::cheap(engine.offer);
-    if crate::models::is_offered(cheap, &engine.default_model, engine.offer) {
+    if crate::models::routable(cheap, engine.offer) {
         cheap.to_owned()
     } else {
         engine.default_model.clone()
