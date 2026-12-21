@@ -93,7 +93,8 @@ export function scriptLanguage(text: string): "bg" | "en" | null {
   const cyrillic = (text.match(/[Ѐ-ӿ]/g) ?? []).length;
   const latin = (text.match(/[A-Za-z]/g) ?? []).length;
   // A brand or a name in the other script is not a change of language.
-  if (cyrillic + latin < 6) return null;
+  const words = text.match(/\p{L}[\p{L}\p{M}'’-]*/gu);
+  if (cyrillic + latin < 6 || !words || words.length < 2) return null;
   if (cyrillic > latin * 2) return "bg";
   if (latin > cyrillic * 2) return "en";
   return null;
