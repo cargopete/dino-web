@@ -672,7 +672,13 @@ fn redact_phones(text: &str) -> String {
             continue;
         }
         let mut end = i;
-        while end < chars.len() && in_run(chars[end]) {
+        let prefixed = matches!(chars[i], '+' | '0');
+        while end < chars.len()
+            && (in_run(chars[end])
+                || (prefixed
+                    && chars[end] == '.'
+                    && chars.get(end + 1).is_some_and(char::is_ascii_digit)))
+        {
             end += 1;
         }
         // Back off to the last digit or closing bracket.
@@ -686,17 +692,20 @@ fn redact_phones(text: &str) -> String {
         let after = chars.get(stop).copied();
         let after_next = chars.get(stop + 1).copied();
         // A leading `+` marks a number, so `tel:+359...` counts; `12:30:45` does not.
-        let blocked = if run.starts_with('+') {
+        let tel = out
+            .get(out.len().saturating_sub(4)..)
+            .is_some_and(|s| s.eq_ignore_ascii_case("tel:"));
+        let blocked = if run.starts_with('+') || tel {
             "._,/#"
         } else {
             "._,/:#"
         };
         let clear_before = before.is_none_or(|c| !(c.is_alphanumeric() || blocked.contains(c)));
         let clear_after = after.is_none_or(|c| {
-            let decimal = c == '.' && after_next.is_some_and(|n| n.is_ascii_digit());
-            !(c.is_alphanumeric() || "_/,:".contains(c) || decimal)
+            let decimal = matches!(c, '.' | ',') && after_next.is_some_and(|n| n.is_ascii_digit());
+            !(c.is_alphanumeric() || "_/:".contains(c) || decimal)
         });
-        let shaped = run.starts_with(['+', '0']) || run.contains(['-', '(']);
+        let shaped = (prefixed || tel || run.contains(['-', '('])) && run.matches('.').count() != 1;
         if (9..=15).contains(&digits) && clear_before && clear_after && shaped && !is_date(&run) {
             out.push_str("[phone]");
         } else {
@@ -737,8 +746,9 @@ fn redact_dotted_phones(text: &str) -> String {
         let before_ok =
             i == 0 || !(chars[i - 1].is_alphanumeric() || "._,/:#-".contains(chars[i - 1]));
         let after_ok = chars.get(at).is_none_or(|c| {
-            let decimal = *c == '.' && chars.get(at + 1).is_some_and(char::is_ascii_digit);
-            !(c.is_alphanumeric() || "_/,:-".contains(*c) || decimal)
+            let decimal =
+                matches!(*c, '.' | ',') && chars.get(at + 1).is_some_and(char::is_ascii_digit);
+            !(c.is_alphanumeric() || "_/:-".contains(*c) || decimal)
         });
         if matched && before_ok && after_ok {
             out.push_str("[phone]");
@@ -755,6 +765,8 @@ fn is_date(run: &str) -> bool {
     let parts: Vec<&str> = run.split('-').collect();
     parts.len() >= 3
         && parts[0].len() == 4
+        && parts[1].len() <= 2
+        && parts[2].len() <= 2
         && parts
             .iter()
             .all(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.len() <= 4)
@@ -917,6 +929,21 @@ mod tests {
             "the secret ingredient is love",
         ] {
             assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
+    fn phones_with_punctuation_and_local_prefixes() {
+        for (raw, want) in [
+            ("call 0888 123 456, please", "call [phone], please"),
+            ("+359 88 123 4567,", "[phone],"),
+            ("0888-123-456", "[phone]"),
+            ("tel:0888123456", "tel:[phone]"),
+            ("+359.88.123.4567", "[phone]"),
+            ("555.123.4567,", "[phone],"),
+            ("0.123456789", "0.123456789"),
+        ] {
+            assert_eq!(redact(raw), want, "{raw}");
         }
     }
 
