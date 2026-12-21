@@ -1908,9 +1908,9 @@ impl Engine {
                 db::set_truncated(&self.pool, &reply.id, true).await?;
                 reply.truncated = true;
             }
-            if model != ask.model {
-                db::set_instead_of(&self.pool, &reply.id, &ask.model).await?;
-                reply.instead_of = Some(ask.model.clone());
+            if model != ask.route.requested {
+                db::set_instead_of(&self.pool, &reply.id, &ask.route.requested).await?;
+                reply.instead_of = Some(ask.route.requested.clone());
             }
             // A drafted plan is not history: the research it starts reads it as text.
             if let (Ending::Finished, Some(session), false) = (
@@ -2445,7 +2445,11 @@ impl Engine {
         tx: &mpsc::Sender<Event>,
         found: &Before,
     ) -> anyhow::Result<(Attempt, Vec<String>)> {
-        let Some(backup) = ask.route.next(&ask.model) else {
+        let Some(backup) = ask
+            .route
+            .next(&ask.model)
+            .filter(|_| ask.route.reason != crate::routing::Reason::Explicit)
+        else {
             let tried = self
                 .attempt(ask, asked, &ask.model, tx, (None, found))
                 .await?;
@@ -2576,7 +2580,7 @@ impl Engine {
         if model == crate::models::KIMI_ULTRA && effort == dancho_protocol::ReasoningEffort::High {
             effort = configured;
         }
-        draft.recorder.route(ask.route.task, effort, variant);
+        draft.recorder.route(&ask.route, effort, variant);
         let memory = self.memory(&ask.user).await?;
         let account = match &memory {
             Some(_) => db::account_name(&self.accounts, &ask.user).await?,

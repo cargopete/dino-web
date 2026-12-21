@@ -18,7 +18,7 @@ pub enum Task {
 
 use Task::{Coding, HardReasoning, QuickQa, Research, WritingReports};
 
-fn classify(text: &str) -> (Task, Level) {
+fn classify(text: &str, previous: Option<Task>) -> (Task, Level) {
     let lower = text.to_lowercase();
     let words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric())
@@ -26,9 +26,17 @@ fn classify(text: &str) -> (Task, Level) {
         .collect();
     let has = |list: &str| list.split_whitespace().any(|w| words.contains(&w));
     let short = words.len() <= 45;
+    if has("latest current live today tomorrow news weather днес утре новини актуални прогноза")
+    {
+        return (Research, Level::Normal);
+    }
     if has(
-        "python rust typescript ts javascript sql git postgresql webhook traceback compiler debug debugging код програмиране дебъгни конфигурация yaml nginx docker config stacktrace",
-    ) || lower.contains("stack trace")
+        "java code function функция функцията кода кодът python rust typescript ts javascript sql git postgresql webhook traceback compiler debug debugging код програмиране дебъгни конфигурация yaml nginx docker config stacktrace",
+    ) || words
+        .iter()
+        .any(|w| w.ends_with("exception") || w.ends_with("error"))
+        || lower.contains("c++")
+        || lower.contains("stack trace")
         || lower.contains("```")
     {
         let complex =
@@ -46,7 +54,7 @@ fn classify(text: &str) -> (Task, Level) {
         return (HardReasoning, Level::Normal);
     }
     if has(
-        "search sources reviews latest current today tomorrow news research compare official prices citations потърси търси източници източниците форума форум утре днес новини цени сравни проучи",
+        "search sources reviews research compare official prices citations потърси търси източници източниците форума форум цени сравни проучи",
     ) || lower.contains("://")
     {
         return (Research, Level::Normal);
@@ -71,19 +79,41 @@ fn classify(text: &str) -> (Task, Level) {
     if has("write напиши състави") || !short {
         return (WritingReports, Level::Normal);
     }
+    if words.len() <= 12
+        && matches!(
+            words.as_slice(),
+            ["and" | "а" | "ами", ..] | ["what" | "how", "about", ..]
+        )
+        && let Some(task) = previous.filter(|task| *task != QuickQa)
+    {
+        return (task, Level::Normal);
+    }
     (QuickQa, Level::Light)
 }
 
 pub struct Route {
     pub task: Task,
+    pub requested: String,
+    pub reason: Reason,
     recommended: Level,
     chain: Vec<String>,
     pub long: bool,
     fast: bool,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Explicit,
+    Automatic,
+    Override,
+    Fallback,
+}
+
 #[derive(Default, Copy, Clone)]
-pub struct Context {
+pub struct Context<'a> {
+    pub explicit: Option<&'a str>,
+    pub previous: Option<Task>,
     pub images: bool,
     pub documents: bool,
     pub research: bool,
@@ -92,18 +122,20 @@ pub struct Context {
 impl Route {
     pub fn select(
         text: &str,
-        context: Context,
+        context: Context<'_>,
         offer: Offer,
         selected: &str,
         pin: Option<&str>,
         call: bool,
     ) -> Option<Self> {
-        let (mut task, mut recommended) = classify(text);
+        let (mut task, mut recommended) = classify(text, context.previous);
         if context.research || (context.documents && task == QuickQa) {
             (task, recommended) = (Research, Level::Normal);
         } else if context.documents && recommended == Level::Light {
             recommended = Level::Normal;
         }
+        let explicit = context.explicit.filter(|_| !call);
+        let pin = explicit.or(pin);
         let picked = pin.unwrap_or(selected);
         let light = models::is_light(picked);
         let ultra = matches!(picked, CLAUDE | KIMI_ULTRA);
@@ -152,11 +184,19 @@ impl Route {
                 chain.push(key.to_owned());
             }
         }
-        if chain.is_empty() {
+        if chain.is_empty() || explicit.is_some_and(|key| chain[0] != key) {
             return None;
         }
         Some(Self {
             task,
+            requested: picked.to_owned(),
+            reason: if explicit.is_some() {
+                Reason::Explicit
+            } else if call || pin.is_some() || context.research {
+                Reason::Override
+            } else {
+                Reason::Automatic
+            },
             recommended,
             chain,
             long: !call && (context.documents || task == WritingReports),
@@ -231,6 +271,12 @@ mod tests {
                 "{}",
                 case.id
             );
+            let expected_model = match (case.bucket, case.expected_tier.as_str()) {
+                (_, "Light") => LIGHT,
+                (HardReasoning, _) => KIMI,
+                _ => BACKUP,
+            };
+            assert_eq!(route.first(), expected_model, "{}", case.id);
             let expected = match (case.bucket, case.expected_tier.as_str()) {
                 (WritingReports, _) | (_, "Light") => Low,
                 (_, "Ultra") => High,
@@ -253,10 +299,29 @@ mod tests {
             );
         }
         println!(
-            "25/25 task, tier and effort. 1k uncached input + 1k output each: baseline 25 {} ${:.4}, Normal {counts:?} ${cost:.4}",
+            "25/25 task, tier, model and effort. 1k uncached input + 1k output each: baseline 25 {} ${:.4}, Normal {counts:?} ${cost:.4}",
             models::KIMI_HIGHSPEED,
             25.0 * prices::cost(KIMI, &usage).unwrap().usd
         );
+    }
+
+    #[test]
+    fn short_prompts_and_lookups() {
+        for (text, task) in [
+            ("Fix this Java NullPointerException", Coding),
+            ("NullPointerException", Coding),
+            ("Поправи грешката в кода", Coding),
+            ("Защо кодът не работи?", Coding),
+            ("Напиши функция на C++", Coding),
+            ("C++ templates", Coding),
+            ("Find the weather in Sofia", Research),
+            ("latest Python release", Research),
+            ("current Java version", Research),
+        ] {
+            let route = Route::select(text, Context::default(), FULL, KIMI, None, false).unwrap();
+            assert_eq!(route.task, task, "{text}");
+            assert_ne!(route.effort(route.first()), Low, "{text}");
+        }
     }
 
     #[test]

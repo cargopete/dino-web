@@ -595,6 +595,8 @@ async fn send_message(
     let route = crate::routing::Route::select(
         &content,
         crate::routing::Context {
+            explicit: body.model.as_deref(),
+            previous: db::previous_task(&engine.pool, &id, None).await?,
             images: !images.is_empty(),
             documents: chat.project_id.is_some()
                 || !documents.is_empty()
@@ -856,6 +858,8 @@ async fn retry_reply(
     let route = crate::routing::Route::select(
         &asked.content,
         crate::routing::Context {
+            explicit: body.model.as_deref().filter(|key| *key == model),
+            previous: db::previous_task(&engine.pool, &id, replaced.as_deref()).await?,
             images: !images.is_empty(),
             documents: chat.project_id.is_some() || !documents.is_empty(),
             research: bgmamma,

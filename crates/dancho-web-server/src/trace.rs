@@ -48,6 +48,10 @@ pub struct ToolTrace {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Trace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_reason: Option<crate::routing::Reason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<crate::routing::Task>,
@@ -119,6 +123,8 @@ impl Recorder {
             .unwrap_or_default();
         Self {
             trace: Trace {
+                requested_tier: None,
+                routing_reason: None,
                 variant: None,
                 task: None,
                 effort: None,
@@ -143,7 +149,7 @@ impl Recorder {
 
     pub fn route(
         &mut self,
-        task: crate::routing::Task,
+        route: &crate::routing::Route,
         effort: dancho_protocol::ReasoningEffort,
         ultra: &str,
     ) {
@@ -152,7 +158,13 @@ impl Recorder {
             crate::models::KIMI_ULTRA => Some(ultra.into()),
             _ => None,
         };
-        self.trace.task = Some(task);
+        self.trace.requested_tier = Some(route.requested.clone());
+        self.trace.routing_reason = Some(if self.trace.model == route.first() {
+            route.reason
+        } else {
+            crate::routing::Reason::Fallback
+        });
+        self.trace.task = Some(route.task);
         self.trace.effort = Some(effort);
     }
 

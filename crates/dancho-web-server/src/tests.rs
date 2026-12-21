@@ -14362,6 +14362,8 @@ async fn sonnet_is_raced_against_a_silent_kimi_and_kimi_is_dropped() {
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     assert_eq!(lineup.dropped.load(Ordering::SeqCst), 1);
     assert_eq!(trace["model"], "claude-sonnet-5.5");
+    assert_eq!(trace["routing_reason"], "fallback");
+    assert_eq!(trace["requested_tier"], crate::models::KIMI);
     assert_eq!(trace["race"]["won"], "claude-sonnet-5.5", "{trace}");
     assert_eq!(trace["race"]["primary"], "kimi-k3.1-pro");
     assert_eq!(trace["task"], "hard_reasoning");
@@ -16191,6 +16193,101 @@ async fn an_opening_is_written_from_the_instructions_and_not_saved() {
 }
 
 #[tokio::test]
+async fn send_and_retry_distinguish_explicit_picks_from_defaults() {
+    use crate::models::{BACKUP, DEEPSEEK, DEFAULT, KIMI, Offer};
+    for (prompt, normal, automatic, task, effort) in [
+        ("Write SQL", DEFAULT, BACKUP, "coding", "medium"),
+        ("hi", KIMI, DEEPSEEK, "quick_qa", "low"),
+    ] {
+        let pool = db::open(&temp_db()).await.unwrap();
+        let factory = scripted((0..4).map(|_| vec![saying("Done.")]).collect());
+        let engine = Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_model(normal.into())
+            .with_offer(Offer {
+                qwen: normal == DEFAULT,
+                claude: normal == DEFAULT,
+                moonshot: normal == KIMI,
+                deepseek: normal == KIMI,
+            });
+        let app = api::router(engine);
+        for explicit in [true, false] {
+            let chat = new_chat(&app).await;
+            for endpoint in ["messages", "retry"] {
+                let mut body = json!({});
+                if endpoint == "messages" {
+                    body["content"] = json!(prompt);
+                }
+                if explicit {
+                    body["model"] = json!(normal);
+                }
+                let (_, events) = send(
+                    &app,
+                    "POST",
+                    &format!("/api/chats/{chat}/{endpoint}"),
+                    Some(body),
+                )
+                .await;
+                assert!(events.contains("event: done"), "{events}");
+                let expected = if explicit { normal } else { automatic };
+                assert_eq!(factory.models.lock().unwrap().last().unwrap(), expected);
+                let trace = latest_routing_trace(&pool).await;
+                assert_eq!(trace["model"], expected);
+                assert_eq!(trace["requested_tier"], normal);
+                assert_eq!(
+                    trace["routing_reason"],
+                    if explicit { "explicit" } else { "automatic" }
+                );
+                assert_eq!(trace["task"], task);
+                assert_eq!(trace["effort"], effort);
+                let replies = db::messages(&pool, &chat, "").await.unwrap();
+                assert_eq!(
+                    replies.last().unwrap().instead_of.as_deref(),
+                    (!explicit).then_some(normal)
+                );
+            }
+        }
+    }
+}
+
+async fn latest_routing_trace(pool: &sqlx::SqlitePool) -> Value {
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    serde_json::from_str(&trace).unwrap()
+}
+
+#[tokio::test]
+async fn send_and_retry_inherit_the_task_before_the_follow_up() {
+    for (first, follow_up, task) in [
+        ("Write SQL", "And for empty arrays?", "coding"),
+        ("Find the weather in Sofia", "А за вчера?", "research"),
+    ] {
+        let pool = db::open(&temp_db()).await.unwrap();
+        let factory = scripted((0..3).map(|_| vec![saying("Done.")]).collect());
+        let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+        let chat = new_chat(&app).await;
+        for (endpoint, body) in [
+            ("messages", json!({"content": first})),
+            ("messages", json!({"content": follow_up})),
+            ("retry", json!({})),
+        ] {
+            let (_, events) = send(
+                &app,
+                "POST",
+                &format!("/api/chats/{chat}/{endpoint}"),
+                Some(body),
+            )
+            .await;
+            assert!(events.contains("event: done"), "{events}");
+            let trace = latest_routing_trace(&pool).await;
+            assert_eq!(trace["task"], task);
+            assert_eq!(trace["effort"], "medium");
+        }
+    }
+}
+
+#[tokio::test]
 async fn asking_again_answers_the_same_question_and_counts_only_a_replaced_reply() {
     let factory = scripted(vec![
         vec![saying("First.")],
@@ -16877,7 +16974,25 @@ async fn audit_world(token: Option<&str>, salt: Option<&str>) -> AuditWorld {
     let answered = db::add_message(&pool, &chat_id, "assistant", "Done.", &[], None)
         .await
         .unwrap();
-    let mut recorder = crate::trace::Recorder::start("claude-haiku-5.5");
+    let route = crate::routing::Route::select(
+        "Prove the theorem",
+        crate::routing::Context::default(),
+        crate::models::Offer {
+            qwen: true,
+            moonshot: true,
+            ..Default::default()
+        },
+        crate::models::DEFAULT,
+        None,
+        false,
+    )
+    .unwrap();
+    let mut recorder = crate::trace::Recorder::start(route.first());
+    recorder.route(
+        &route,
+        route.effort(route.first()),
+        crate::models::KIMI_HIGHSPEED,
+    );
     recorder.mark("first_text");
     let trace = recorder.finish(
         crate::trace::Ending::Failed,
@@ -16972,6 +17087,13 @@ async fn the_audit_export_names_no_one_and_keeps_the_rest() {
     );
     let answered = &chat["messages"][1];
     assert_eq!(answered["content"], "Done.");
+    let trace = &answered["trace"];
+    assert_eq!(trace["requested_tier"], crate::models::DEFAULT);
+    assert_eq!(trace["served_tier"], crate::models::KIMI);
+    assert_eq!(trace["effective_effort"], "high");
+    assert_eq!(trace["routing_reason"], "automatic");
+    assert_eq!(trace["task"], "hard_reasoning");
+    assert_eq!(trace["variant"], crate::models::KIMI_HIGHSPEED);
     assert_eq!(answered["trace"]["ending"], "failed");
     assert_eq!(answered["trace"]["error"], "upstream 502 at [ip]");
     assert!(answered["trace"]["duration_ms"].is_u64());
