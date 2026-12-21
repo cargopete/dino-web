@@ -26,19 +26,25 @@ fn classify(text: &str, previous: Option<Task>) -> (Task, Level) {
         .collect();
     let has = |list: &str| list.split_whitespace().any(|w| words.contains(&w));
     let short = words.len() <= 45;
-    if has("latest current live today tomorrow news weather днес утре новини актуални прогноза")
+    if has("live today tomorrow news weather днес утре новини актуални прогноза")
     {
         return (Research, Level::Normal);
     }
-    if has(
-        "java code function функция функцията кода кодът python rust typescript ts javascript sql git postgresql webhook traceback compiler debug debugging код програмиране дебъгни конфигурация yaml nginx docker config stacktrace",
-    ) || words
-        .iter()
-        .any(|w| w.ends_with("exception") || w.ends_with("error"))
-        || lower.contains("c++")
+    let coding_topic = has(
+        "java code function функция функцията кода кодът python rust typescript ts javascript sql git postgresql webhook compiler код програмиране конфигурация yaml nginx docker config",
+    ) || lower.contains("c++");
+    let coding_task = has("debug debugging дебъгни traceback stacktrace")
+        || (coding_topic && has("write fix implement refactor напиши поправи"))
+        || (has("select") && has("row rows"))
+        || words
+            .iter()
+            .any(|w| w.ends_with("exception") || w.ends_with("error"))
         || lower.contains("stack trace")
-        || lower.contains("```")
-    {
+        || lower.contains("```");
+    if !coding_task && has("latest current") {
+        return (Research, Level::Normal);
+    }
+    if coding_topic || coding_task {
         let complex =
             has("race concurrency deadlock concurrent транзакция паралелно конкурентност");
         return (Coding, if complex { Level::Ultra } else { Level::Normal });
@@ -322,6 +328,21 @@ mod tests {
             assert_eq!(route.task, task, "{text}");
             assert_ne!(route.effort(route.first()), Low, "{text}");
         }
+    }
+
+    #[test]
+    fn recency_in_coding_tasks() {
+        for (text, effort) in [
+            ("Write SQL to select the latest row per user", Medium),
+            ("Debug a Python deadlock in the current thread", High),
+            ("Refactor the current function", Medium),
+        ] {
+            let route = Route::select(text, Context::default(), FULL, KIMI, None, false).unwrap();
+            assert_eq!(route.task, Coding, "{text}");
+            assert_eq!(route.effort(route.first()), effort, "{text}");
+        }
+        assert_eq!(classify("А за вчера?", Some(Research)).0, Research);
+        assert_eq!(classify("And for empty arrays?", Some(Coding)).0, Coding);
     }
 
     #[test]
