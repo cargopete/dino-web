@@ -765,6 +765,25 @@ pub async fn set_reply(
     Ok(())
 }
 
+pub async fn previous_task(
+    pool: &SqlitePool,
+    chat: &str,
+    excluded: Option<&str>,
+) -> Result<Option<crate::routing::Task>> {
+    let task: Option<String> = sqlx::query_scalar(
+        "SELECT json_extract(t.trace, '$.task') FROM messages m
+         LEFT JOIN traces t ON t.assistant_message_id = m.id
+         WHERE m.chat_id = ? AND m.role = 'assistant' AND m.id IS NOT ?
+         ORDER BY m.seq DESC, t.id DESC LIMIT 1",
+    )
+    .bind(chat)
+    .bind(excluded)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    Ok(task.and_then(|name| serde_json::from_value(serde_json::Value::String(name)).ok()))
+}
+
 pub async fn trace_for_reply(pool: &SqlitePool, assistant: &str) -> Result<Option<(i64, String)>> {
     Ok(sqlx::query_as(
         "SELECT id, trace FROM traces WHERE assistant_message_id = ? ORDER BY id DESC LIMIT 1",

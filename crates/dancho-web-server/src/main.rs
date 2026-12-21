@@ -36,6 +36,7 @@ mod reply_text;
 mod report;
 mod rerank;
 mod retrieve;
+mod routing;
 mod search;
 mod sources;
 mod steps;
@@ -103,6 +104,10 @@ impl Sessions {
 }
 
 impl SessionFactory for Sessions {
+    fn ultra_settings(&self) -> (&str, ReasoningEffort) {
+        (&self.ultra_model, self.ultra_effort)
+    }
+
     fn create(
         &self,
         model: &str,
@@ -170,9 +175,10 @@ impl Sessions {
             // is less often cut off. Models that publish no cap are left
             // alone; a length stop is continued instead.
             if !quick
-                && system_prompt
-                    .text
-                    .contains("This chat is in the person's project")
+                && (system_prompt.long
+                    || system_prompt
+                        .text
+                        .contains("This chat is in the person's project"))
                 && let Some(tokens) = models::long_output_tokens(model)
             {
                 config.max_output_tokens = tokens;
@@ -183,11 +189,14 @@ impl Sessions {
             config.tools = tools;
             // Chat rarely repays more; every level up costs real money here.
             // Light and calls are meant to be quick.
-            config.effort = if quick || model == "claude-haiku-5.5" {
-                ReasoningEffort::Low
-            } else {
-                ReasoningEffort::Medium
-            };
+            config.effort =
+                system_prompt
+                    .effort
+                    .unwrap_or(if quick || model == "claude-haiku-5.5" {
+                        ReasoningEffort::Low
+                    } else {
+                        ReasoningEffort::Medium
+                    });
             return Ok(Box::new(AnthropicSession::new(config)?));
         }
         let mut config =
@@ -224,6 +233,9 @@ impl Sessions {
                 config.api_key = Some(key);
                 config
             };
+        if let Some(effort) = system_prompt.effort {
+            config.reasoning_effort = Some(effort);
+        }
         config.system_prompt = system_prompt.text;
         config.tools = tools;
         Ok(Box::new(QwenSession::new(config)?))

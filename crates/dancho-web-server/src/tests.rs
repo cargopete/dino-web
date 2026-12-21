@@ -2353,7 +2353,7 @@ async fn sonnet_answers_when_kimi_cannot() {
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), factory.clone())
-        .with_model(crate::models::KIMI.into())
+        .with_kimi()
         .with_claude(true);
     let app = api::router(engine);
     let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
@@ -2366,7 +2366,7 @@ async fn sonnet_answers_when_kimi_cannot() {
         "POST",
         &format!("/api/chats/{chat}/messages"),
         None,
-        Some(json!({"content": "hi"})),
+        Some(json!({"content": "Prove the theorem"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2433,7 +2433,7 @@ async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
     let pool = db::open(&temp_db()).await.unwrap();
     let deaf = Arc::new(Deaf(factory.clone(), AtomicUsize::new(0)));
     let engine = Engine::new(pool, Tools::new(None), deaf)
-        .with_model(crate::models::KIMI.into())
+        .with_kimi()
         .with_claude(true)
         .with_answer_wait(std::time::Duration::from_millis(50));
     let app = api::router(engine);
@@ -2447,7 +2447,7 @@ async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
         "POST",
         &format!("/api/chats/{chat}/messages"),
         None,
-        Some(json!({"content": "hi"})),
+        Some(json!({"content": "Prove the theorem"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2496,7 +2496,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), factory)
-        .with_model(crate::models::KIMI.into())
+        .with_kimi()
         .with_claude(true)
         .with_alerter(crate::alert::Alerter::new(format!("http://{addr}/hook")));
     let app = api::router(engine);
@@ -2511,7 +2511,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
             "POST",
             &format!("/api/chats/{chat}/messages"),
             None,
-            Some(json!({"content": "hi"})),
+            Some(json!({"content": "Prove the theorem"})),
         )
         .await;
         let events = sse_events(&body);
@@ -3742,8 +3742,7 @@ async fn research_stops_looking_near_its_cost_cap() {
     let factory = scripted(vec![vec![first, searching("s2"), saying("Report.")]]);
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
-    let app =
-        api::router(Engine::new(pool, tools, factory.clone()).with_model("kimi-k3.1-pro".into()));
+    let app = api::router(Engine::new(pool, tools, factory.clone()).with_kimi());
     let id = new_chat(&app).await;
     let (_, body) = send(
         &app,
@@ -3774,7 +3773,7 @@ async fn the_research_cap_is_whatever_the_deployment_sets_for_a_full_plan() {
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
         Engine::new(pool, Tools::new(None), factory)
-            .with_model("kimi-k3.1-pro".into())
+            .with_kimi()
             .with_research_cap(50.0),
     );
     let id = new_chat(&app).await;
@@ -3820,8 +3819,7 @@ async fn a_quick_question_with_research_on_is_answered_without_a_plan() {
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
-    let app =
-        api::router(Engine::new(pool, tools, factory.clone()).with_model("kimi-k3.1-pro".into()));
+    let app = api::router(Engine::new(pool, tools, factory.clone()).with_kimi());
     let id = new_chat(&app).await;
     let (_, body) = send(
         &app,
@@ -3925,8 +3923,7 @@ async fn a_research_plan_is_approved_then_searched_far_more_within_its_cap() {
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
-    let app =
-        api::router(Engine::new(pool, tools, factory.clone()).with_model("kimi-k3.1-pro".into()));
+    let app = api::router(Engine::new(pool, tools, factory.clone()).with_kimi());
     let id = new_chat(&app).await;
     let (_, body) = send(
         &app,
@@ -4426,7 +4423,7 @@ async fn a_failed_proofreader_gives_way_to_the_next_on_offer() {
     );
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::DEFAULT, crate::models::CLAUDE]
+        [crate::models::BACKUP, crate::models::CLAUDE]
     );
 }
 
@@ -4436,8 +4433,8 @@ async fn sonnet_is_not_asked_after_opus_unless_it_is_on_offer() {
         proof_case("Разкажи ми за зимата", POEM, vec![vec![]], claude_offer()).await;
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading failed: "), "{trace}");
-    assert!(!trace.contains(crate::models::BACKUP), "{trace}");
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::DEFAULT]);
+    assert!(!trace.contains("proofread instead"), "{trace}");
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::BACKUP]);
 }
 
 #[tokio::test]
@@ -4560,7 +4557,7 @@ async fn a_proofreader_that_never_answers_holds_the_reply_for_one_deadline_only(
     // The reply's own model and the first try: no retry, no second model.
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::DEFAULT, crate::models::BACKUP]
+        [crate::models::BACKUP, crate::models::BACKUP]
     );
 }
 
@@ -4672,6 +4669,7 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
             .with_model(crate::models::KIMI.into())
             .with_offer(crate::models::Offer {
                 moonshot: true,
+                qwen: crate::models::is_light(model),
                 deepseek: true,
                 ..Default::default()
             })
@@ -4691,7 +4689,7 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
         "POST",
         &format!("/api/chats/{id}/messages"),
         Some(
-            json!({ "content": "Какво има тук?", "lang": "bg", "model": model, "images": images }),
+            json!({ "content": "Докажи твърдението.", "lang": "bg", "model": model, "images": images }),
         ),
     )
     .await;
@@ -4769,12 +4767,12 @@ async fn a_continued_reply_is_proofread_by_the_level_that_was_asked() {
 
 #[tokio::test]
 async fn a_light_reply_is_not_proofread() {
-    use crate::models::{DEEPSEEK, KIMI};
+    use crate::models::{DEEPSEEK, DEFAULT};
     // The last: Flash silent, so Light's backup writes it.
     for (photo, silent, writer) in [
         (false, false, DEEPSEEK),
         (true, false, DEEPSEEK),
-        (false, true, KIMI),
+        (false, true, DEFAULT),
     ] {
         let (models, trace) = proofread_run(DEEPSEEK, photo, silent).await;
         assert_eq!(models, [writer], "photo: {photo}");
@@ -10031,7 +10029,7 @@ async fn project_chats_are_listed_and_answered_by_the_same_model_as_any_other() 
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), factory.clone())
-        .with_model(crate::models::KIMI.into())
+        .with_kimi()
         .with_claude(true);
     let app = api::router(engine);
     let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
@@ -10061,7 +10059,7 @@ async fn project_chats_are_listed_and_answered_by_the_same_model_as_any_other() 
             &app,
             "POST",
             &format!("/api/chats/{chat}/messages"),
-            Some(json!({ "content": "hi, quick test" })),
+            Some(json!({ "content": "Prove the theorem" })),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -14315,11 +14313,11 @@ impl ModelSession for LateSession {
     }
 }
 
-/// Asks "hi" of Kimi with a Claude backup asked after an answer wait of 30 ms. Gives the reply, with its trace, and how long the reply took.
+/// Asks "Prove the theorem" of Kimi with a Claude backup asked after an answer wait of 30 ms. Gives the reply, with its trace, and how long the reply took.
 async fn raced(lineup: Arc<Lineup>) -> (Value, std::time::Duration) {
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), lineup)
-        .with_model(crate::models::KIMI.into())
+        .with_kimi()
         .with_claude(true)
         .with_answer_wait(std::time::Duration::from_millis(30));
     let app = api::router(engine);
@@ -14329,7 +14327,7 @@ async fn raced(lineup: Arc<Lineup>) -> (Value, std::time::Duration) {
         &app,
         "POST",
         &format!("/api/chats/{chat}/messages"),
-        Some(json!({"content": "hi"})),
+        Some(json!({"content": "Prove the theorem"})),
     )
     .await;
     let took = started.elapsed();
@@ -14364,8 +14362,12 @@ async fn sonnet_is_raced_against_a_silent_kimi_and_kimi_is_dropped() {
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     assert_eq!(lineup.dropped.load(Ordering::SeqCst), 1);
     assert_eq!(trace["model"], "claude-sonnet-5.5");
+    assert_eq!(trace["routing_reason"], "fallback");
+    assert_eq!(trace["requested_tier"], crate::models::KIMI);
     assert_eq!(trace["race"]["won"], "claude-sonnet-5.5", "{trace}");
     assert_eq!(trace["race"]["primary"], "kimi-k3.1-pro");
+    assert_eq!(trace["task"], "hard_reasoning");
+    assert_eq!(trace["effort"], "high");
     assert!(trace["race"]["backup_after_ms"].as_u64().unwrap() >= 30);
     assert_eq!(
         *lineup.scripted.models.lock().unwrap(),
@@ -14401,7 +14403,7 @@ async fn slow_kimi(kimi: Option<std::time::Duration>, wait: std::time::Duration)
     });
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), lineup)
-        .with_model(crate::models::KIMI.into())
+        .with_kimi()
         .with_claude(true)
         .with_answer_wait(wait);
     let app = api::router(engine);
@@ -14410,7 +14412,7 @@ async fn slow_kimi(kimi: Option<std::time::Duration>, wait: std::time::Duration)
         &app,
         "POST",
         &format!("/api/chats/{chat}/messages"),
-        Some(json!({"content": "hi"})),
+        Some(json!({"content": "Prove the theorem"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -16191,6 +16193,101 @@ async fn an_opening_is_written_from_the_instructions_and_not_saved() {
 }
 
 #[tokio::test]
+async fn send_and_retry_distinguish_explicit_picks_from_defaults() {
+    use crate::models::{BACKUP, DEEPSEEK, DEFAULT, KIMI, Offer};
+    for (prompt, normal, automatic, task, effort) in [
+        ("Write SQL", DEFAULT, BACKUP, "coding", "medium"),
+        ("hi", KIMI, DEEPSEEK, "quick_qa", "low"),
+    ] {
+        let pool = db::open(&temp_db()).await.unwrap();
+        let factory = scripted((0..4).map(|_| vec![saying("Done.")]).collect());
+        let engine = Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_model(normal.into())
+            .with_offer(Offer {
+                qwen: normal == DEFAULT,
+                claude: normal == DEFAULT,
+                moonshot: normal == KIMI,
+                deepseek: normal == KIMI,
+            });
+        let app = api::router(engine);
+        for explicit in [true, false] {
+            let chat = new_chat(&app).await;
+            for endpoint in ["messages", "retry"] {
+                let mut body = json!({});
+                if endpoint == "messages" {
+                    body["content"] = json!(prompt);
+                }
+                if explicit {
+                    body["model"] = json!(normal);
+                }
+                let (_, events) = send(
+                    &app,
+                    "POST",
+                    &format!("/api/chats/{chat}/{endpoint}"),
+                    Some(body),
+                )
+                .await;
+                assert!(events.contains("event: done"), "{events}");
+                let expected = if explicit { normal } else { automatic };
+                assert_eq!(factory.models.lock().unwrap().last().unwrap(), expected);
+                let trace = latest_routing_trace(&pool).await;
+                assert_eq!(trace["model"], expected);
+                assert_eq!(trace["requested_tier"], normal);
+                assert_eq!(
+                    trace["routing_reason"],
+                    if explicit { "explicit" } else { "automatic" }
+                );
+                assert_eq!(trace["task"], task);
+                assert_eq!(trace["effort"], effort);
+                let replies = db::messages(&pool, &chat, "").await.unwrap();
+                assert_eq!(
+                    replies.last().unwrap().instead_of.as_deref(),
+                    (!explicit).then_some(normal)
+                );
+            }
+        }
+    }
+}
+
+async fn latest_routing_trace(pool: &sqlx::SqlitePool) -> Value {
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    serde_json::from_str(&trace).unwrap()
+}
+
+#[tokio::test]
+async fn send_and_retry_inherit_the_task_before_the_follow_up() {
+    for (first, follow_up, task) in [
+        ("Write SQL", "And for empty arrays?", "coding"),
+        ("Find the weather in Sofia", "А за вчера?", "research"),
+    ] {
+        let pool = db::open(&temp_db()).await.unwrap();
+        let factory = scripted((0..3).map(|_| vec![saying("Done.")]).collect());
+        let app = api::router(Engine::new(pool.clone(), Tools::new(None), factory));
+        let chat = new_chat(&app).await;
+        for (endpoint, body) in [
+            ("messages", json!({"content": first})),
+            ("messages", json!({"content": follow_up})),
+            ("retry", json!({})),
+        ] {
+            let (_, events) = send(
+                &app,
+                "POST",
+                &format!("/api/chats/{chat}/{endpoint}"),
+                Some(body),
+            )
+            .await;
+            assert!(events.contains("event: done"), "{events}");
+            let trace = latest_routing_trace(&pool).await;
+            assert_eq!(trace["task"], task);
+            assert_eq!(trace["effort"], "medium");
+        }
+    }
+}
+
+#[tokio::test]
 async fn asking_again_answers_the_same_question_and_counts_only_a_replaced_reply() {
     let factory = scripted(vec![
         vec![saying("First.")],
@@ -16356,14 +16453,19 @@ async fn the_backup_models_claimed_file_is_made() {
     let deaf = Arc::new(Deaf(factory, AtomicUsize::new(0)));
     let app = api::router(
         Engine::new(pool, Tools::new(None), deaf)
-            .with_model(crate::models::KIMI.into())
+            .with_kimi()
             .with_claude(true)
             .with_answer_wait(std::time::Duration::from_millis(50))
             .with_files(store)
             .with_docgen(docgen),
     );
     let chat = new_chat(&app).await;
-    let done = asked(&app, &chat, "Направи ми файл с рецепта за лимонада").await;
+    let done = asked(
+        &app,
+        &chat,
+        "Докажи и направи ми файл с рецепта за лимонада",
+    )
+    .await;
     assert_eq!(done["model"], "claude-sonnet-5.5");
     assert_eq!(file_count(&done), 1, "{done}");
 }
@@ -16539,7 +16641,7 @@ async fn answered_from_search(rounds: Vec<Script>, question: &str) -> String {
     let endpoint = fake_serper(Arc::default(), Arc::default()).await;
     let tools = Tools::new(Some(Serper::with_endpoint("test-key".into(), endpoint)));
     let pool = db::open(&temp_db()).await.unwrap();
-    let engine = Engine::new(pool, tools, scripted(rounds)).with_model(crate::models::KIMI.into());
+    let engine = Engine::new(pool, tools, scripted(rounds)).with_kimi();
     let app = api::router(engine);
     let id = new_chat(&app).await;
     let done = asked(&app, &id, question).await;
@@ -16872,7 +16974,25 @@ async fn audit_world(token: Option<&str>, salt: Option<&str>) -> AuditWorld {
     let answered = db::add_message(&pool, &chat_id, "assistant", "Done.", &[], None)
         .await
         .unwrap();
-    let mut recorder = crate::trace::Recorder::start("claude-haiku-5.5");
+    let route = crate::routing::Route::select(
+        "Prove the theorem",
+        crate::routing::Context::default(),
+        crate::models::Offer {
+            qwen: true,
+            moonshot: true,
+            ..Default::default()
+        },
+        crate::models::DEFAULT,
+        None,
+        false,
+    )
+    .unwrap();
+    let mut recorder = crate::trace::Recorder::start(route.first());
+    recorder.route(
+        &route,
+        route.effort(route.first()),
+        crate::models::KIMI_HIGHSPEED,
+    );
     recorder.mark("first_text");
     let trace = recorder.finish(
         crate::trace::Ending::Failed,
@@ -16967,6 +17087,13 @@ async fn the_audit_export_names_no_one_and_keeps_the_rest() {
     );
     let answered = &chat["messages"][1];
     assert_eq!(answered["content"], "Done.");
+    let trace = &answered["trace"];
+    assert_eq!(trace["requested_tier"], crate::models::DEFAULT);
+    assert_eq!(trace["served_tier"], crate::models::KIMI);
+    assert_eq!(trace["effective_effort"], "high");
+    assert_eq!(trace["routing_reason"], "automatic");
+    assert_eq!(trace["task"], "hard_reasoning");
+    assert_eq!(trace["variant"], crate::models::KIMI_HIGHSPEED);
     assert_eq!(answered["trace"]["ending"], "failed");
     assert_eq!(answered["trace"]["error"], "upstream 502 at [ip]");
     assert!(answered["trace"]["duration_ms"].is_u64());

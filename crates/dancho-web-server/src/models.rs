@@ -25,7 +25,7 @@ pub const CLAUDE: &str = "claude-opus-5.5";
 /// Answers when Qwen fails before anything was shown.
 pub const BACKUP: &str = "claude-sonnet-5.5";
 
-const LIGHT: &str = "claude-haiku-5.5";
+pub const LIGHT: &str = "claude-haiku-5.5";
 
 /// Paid per token on DeepSeek's API: Light, Normal's backup and calls without Claude.
 pub const DEEPSEEK: &str = "deepseek-flash";
@@ -86,7 +86,7 @@ fn name(key: &str) -> &'static str {
         .map_or("", |n| n.1)
 }
 
-fn on_plan(key: &str) -> bool {
+pub fn on_plan(key: &str) -> bool {
     key == DEFAULT || PLAN.iter().any(|p| p.0 == key)
 }
 
@@ -191,6 +191,10 @@ fn available(key: &str, offer: Offer) -> bool {
         && (offer.moonshot || key != KIMI_ULTRA)
 }
 
+pub fn routable(key: &str, offer: Offer) -> bool {
+    !name(key).is_empty() && available(key, offer) && (key != KIMI || offer.moonshot)
+}
+
 pub fn is_offered(key: &str, normal: &str, offer: Offer) -> bool {
     available(key, offer)
         && levels(normal, offer)
@@ -273,8 +277,6 @@ mod tests {
 
     #[test]
     fn every_model_is_in_the_catalogue_and_can_read_photos() {
-        // The send path does not check for sight, so a blind model here would
-        // fail partway into a reply.
         for key in NAMES.iter().map(|n| n.0) {
             assert!(profile(key).unwrap().image_input, "{key}");
         }

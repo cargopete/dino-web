@@ -301,6 +301,12 @@ fn message_value(index: usize, row: &MessageRow, trace: Option<&Value>) -> Value
     if let Some(trace) = trace {
         let usage = &trace["usage"];
         message["trace"] = json!({
+            "requested_tier": trace["requested_tier"],
+            "served_tier": trace["model"],
+            "effective_effort": trace["effort"],
+            "variant": trace["variant"],
+            "routing_reason": trace["routing_reason"],
+            "task": trace["task"],
             "duration_ms": trace["duration_ms"],
             "ending": trace["ending"],
             "error": trace["error"].as_str().map(redact),
