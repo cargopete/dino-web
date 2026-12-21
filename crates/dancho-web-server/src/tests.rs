@@ -15380,7 +15380,11 @@ async fn forum_chat(bgmamma: bool) -> (Vec<(String, Value)>, Arc<Factory>, Vec<S
     let asked = Arc::new(Mutex::new(Vec::new()));
     let reply = "Майки разказват, че ранен час за лягане помага \
                  [1](https://www.bg-mamma.com/?topic=900001.msg51770001#msg51770001).";
-    let factory = scripted(vec![vec![saying(reply)]]);
+    let factory = scripted(if bgmamma {
+        vec![vec![saying("бебе сън")], vec![saying(reply)]]
+    } else {
+        vec![vec![saying(reply)]]
+    });
     let tools = Tools::new(Some(Serper::with_endpoint(
         "test-key".into(),
         forum_serper().await,
@@ -15425,7 +15429,8 @@ async fn the_bg_mamma_switch_reads_the_forum_and_cites_it_apart() {
     );
 
     let inputs = factory.inputs.lock().unwrap().clone();
-    let TurnInput::User { content } = &inputs[0] else {
+    assert_eq!(inputs.len(), 2);
+    let TurnInput::User { content } = &inputs[1] else {
         panic!("the question goes first: {inputs:?}");
     };
     assert!(content.contains("[What the БГ-мама switch read"));
@@ -15452,39 +15457,67 @@ async fn the_bg_mamma_switch_reads_the_forum_and_cites_it_apart() {
 /// #454: a long question is searched for by the short query the model wrote,
 /// and by its own first words when the model writes nothing.
 #[tokio::test]
-async fn a_long_question_is_searched_for_by_a_query_the_model_wrote() {
+async fn forum_search_uses_and_accounts_for_model_queries_on_short_and_long_questions() {
     let long = "Здравейте, момичета, имам бебе на седем месеца което се буди всяка нощ \
                 по пет пъти и не знам вече какво да правя, как да оправим съня на бебето?";
-    for (written, want) in [
+    for (question, written, want) in [
         (
+            long,
             "  \nбебе сън нощно будене\n",
             "site:bg-mamma.com бебе сън нощно будене",
         ),
         (
+            "Как да оправим съня на бебето?",
+            "бебешки сън",
+            "site:bg-mamma.com бебешки сън",
+        ),
+        (
+            long,
             "",
             "site:bg-mamma.com Здравейте, момичета, имам бебе на седем месеца което се буди всяка нощ по пет пъти и не знам вече какво да правя, как да",
         ),
     ] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let reply = "Майки разказват, че ранен час за лягане помага.";
-        let factory = scripted(vec![vec![saying(written)], vec![saying(reply)]]);
+        let mut query = saying(written);
+        query.insert(
+            1,
+            ModelEvent::Usage {
+                usage: dancho_protocol::TokenUsage {
+                    input_tokens: 300,
+                    output_tokens: 30,
+                    ..Default::default()
+                },
+            },
+        );
+        let factory = scripted(vec![vec![query], vec![saying(reply)]]);
         let tools = Tools::new(Some(Serper::with_endpoint(
             "test-key".into(),
             forum_serper_seen(seen.clone()).await,
         )))
         .with_forum(fixture_forum(Arc::new(Mutex::new(Vec::new()))));
         let pool = db::open(&temp_db()).await.unwrap();
-        let app = api::router(Engine::new(pool, tools, factory.clone()));
+        let app = api::router(Engine::new(pool.clone(), tools, factory.clone()));
         let chat = new_chat(&app).await;
         let (status, body) = send(
             &app,
             "POST",
             &format!("/api/chats/{chat}/messages"),
-            Some(json!({ "content": long, "bgmamma": true })),
+            Some(json!({ "content": question, "bgmamma": true })),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(seen.lock().unwrap().first().map(String::as_str), Some(want));
+        let events = sse_events(&body);
+        let done = &events.iter().find(|(name, _)| name == "done").unwrap().1;
+        let (_, saved) = db::trace_for_reply(&pool, done["id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let trace: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(trace["usage"]["input_tokens"], 300);
+        assert_eq!(trace["usage"]["output_tokens"], 30);
+        assert!((done["cost"]["usd"].as_f64().unwrap() - 0.000_168).abs() < 1e-12);
     }
 }
 
