@@ -825,8 +825,12 @@ def xlsx(path):
 
     # Formulas and the values Excel last computed for them are kept apart. Given a
     # path, openpyxl refuses any name not ending .xlsx, and stored uploads have none.
-    values = load_workbook(open(path, "rb"), read_only=True, data_only=True)
-    formulas = load_workbook(open(path, "rb"), read_only=True, data_only=False)
+    try:
+        values = load_workbook(open(path, "rb"), read_only=True, data_only=True)
+        formulas = load_workbook(open(path, "rb"), read_only=True, data_only=False)
+    except Exception:
+        # Strict or hand-made packages whose styles openpyxl rejects still hold cells.
+        return xlsx_bare(path)
     sheets = []
     for number, (shown, written) in enumerate(zip(values.worksheets, formulas.worksheets), start=1):
         rows = []
@@ -840,6 +844,65 @@ def xlsx(path):
                     row.append(value)
             rows.append(row)
         sheets.append(f"[sheet {number}: {shown.title}]\n{grid(rows)}")
+    return "\n\n".join(sheets)
+
+
+def xlsx_bare(path):
+    """The cell values of an .xlsx read straight from its XML, ignoring styles."""
+    import zipfile
+    from xml.etree import ElementTree
+
+    def local(el):
+        return el.tag.rpartition("}")[2]
+
+    def column(ref):
+        number = 0
+        for ch in ref:
+            if not ch.isalpha():
+                break
+            number = number * 26 + ord(ch.upper()) - 64
+        return number - 1
+
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+
+        def tree(name):
+            return ElementTree.fromstring(z.read(name))
+
+        strings = []
+        if "xl/sharedStrings.xml" in names:
+            strings = ["".join(t.text or "" for t in si.iter() if local(t) == "t") for si in tree("xl/sharedStrings.xml") if local(si) == "si"]
+        titles = [e.get("name") for e in tree("xl/workbook.xml").iter() if local(e) == "sheet"]
+        parts = sorted(
+            (n for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml")),
+            key=lambda n: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", n)],
+        )
+        sheets = []
+        for number, part in enumerate(parts, start=1):
+            rows = []
+            for row in tree(part).iter():
+                if local(row) != "row":
+                    continue
+                cells = []
+                for c in row:
+                    if local(c) != "c":
+                        continue
+                    kind = c.get("t")
+                    value = next((v for v in c if local(v) == "v"), None)
+                    if kind == "inlineStr":
+                        text = "".join(t.text or "" for t in c.iter() if local(t) == "t")
+                    elif value is None or value.text is None:
+                        text = ""
+                    elif kind == "s":
+                        text = strings[int(value.text)]
+                    else:
+                        text = value.text
+                    index = column(c.get("r") or "") if c.get("r") else len(cells)
+                    cells.extend([""] * (index - len(cells)))
+                    cells.append(text)
+                rows.append(cells)
+            title = titles[number - 1] if number <= len(titles) else number
+            sheets.append(f"[sheet {number}: {title}]\n{grid(rows)}")
     return "\n\n".join(sheets)
 
 
@@ -880,7 +943,7 @@ def xls(path):
             return ods(path) if "content.xml" in z.namelist() else xlsx(path)
     text = decoded(raw)
     if "urn:schemas-microsoft-com:office:spreadsheet" in text[:5000]:
-        return spreadsheet_xml(text)
+        return spreadsheet_xml(raw, text)
     if "<table" in text.lower():
         return html_tables(text)
     return table_text(text)
@@ -914,11 +977,15 @@ def xls_binary(path):
     return "\n\n".join(sheets)
 
 
-def spreadsheet_xml(text):
+def spreadsheet_xml(raw, text):
     from xml.etree import ElementTree
 
     ss = "{urn:schemas-microsoft-com:office:spreadsheet}"
-    root = ElementTree.fromstring(text.encode("utf-8"))
+    try:
+        # Bytes, so the encoding the file declares (often windows-1251) is honoured.
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError:
+        root = ElementTree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text).encode("utf-8"))
     sheets = []
     for number, sheet in enumerate(root.iter(f"{ss}Worksheet"), start=1):
 

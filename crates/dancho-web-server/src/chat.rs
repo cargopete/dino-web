@@ -6219,6 +6219,17 @@ fn restore_with(
     session.restore_state(&state).map_err(|e| e.to_string())
 }
 
+/// The note for an attached file the reader failed on: it names the file and
+/// offers a fallback once, without blaming the file or the person (#491).
+fn unreadable_note(name: &str, error: &str) -> String {
+    format!(
+        "\n\n[File attached: {name}. Dino's file reader failed on it: {error}. \
+         Tell the person, calmly and once, that {name} could not be read. Do not guess at a \
+         cause, blame the file, or ask them to stop sending files. Suggest one concrete way \
+         round it: export the sheet as CSV, or paste the table into the chat.]"
+    )
+}
+
 /// What the model is sent for this message: the text, and any photos with
 /// their ids, so it can put one in a document.
 fn model_input(
@@ -6261,11 +6272,7 @@ fn model_input(
                 );
             }
             Err(error) => {
-                let _ = write!(
-                    content,
-                    "\n\n[File attached: {name}. Dino's file reader failed on it: {error}. \
-                 Tell the person it could not be read, and do not guess at a cause.]"
-                );
+                content.push_str(&unreadable_note(name, error));
             }
         }
     }
@@ -8068,8 +8075,10 @@ const LIMITS_RULE: &str = "You cannot check back, remind or follow anything up l
      Write nothing about what you are about to look up or make before calling a tool: the \
      person sees each step as it runs. Say you opened, read or could not open something only \
      when a tool call or an attached file's note in this chat says so. When an attached file \
-     could not be read, say so with the reason its note gives; never guess another cause, \
-     blame how the file was made, or tell them to stop sending files.";
+     could not be read, name that file and say so with the reason its note gives, once and \
+     calmly; never guess another cause, blame how the file was made, or tell them to stop \
+     sending or uploading files. Offer a concrete way round it: a CSV export of the sheet, \
+     or the table pasted into the chat.";
 
 /// Chief asked on 2026-11-19 (#301) for a smart mate's register rather than a help desk's.
 /// Warmth alone agreed by default, oversold made files and cheered emptily (#311).
@@ -8256,6 +8265,19 @@ pub fn title_from(content: &str) -> String {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unreadable_file_names_it_and_offers_a_fallback_once() {
+        let note = unreadable_note("bnb.xlsx", "bad zip");
+        assert!(note.contains("bnb.xlsx could not be read"));
+        assert!(note.contains("CSV") && note.contains("paste"));
+        assert!(note.contains("calmly and once"));
+        assert!(note.contains("not guess at a cause, blame the file, or ask them to stop"));
+        let rules = system_rules(Lang::Bg, "m", (None, None), false, None, false);
+        assert!(rules.contains("name that file"));
+        assert!(rules.contains("stop sending or uploading files"));
+        assert!(rules.contains("a CSV export of the sheet"));
+    }
 
     #[test]
     fn prices_lead_in_euro_only_in_bulgarian() {
