@@ -16913,3 +16913,64 @@ async fn the_audit_export_writes_nothing() {
     let (post, _) = send(&world.app, "POST", "/api/admin/audit/chats", None).await;
     assert_eq!(post, StatusCode::METHOD_NOT_ALLOWED);
 }
+#[test]
+fn only_normal_plain_writing_skips_reasoning() {
+    use crate::models::{DEEPSEEK, KIMI, KIMI_ULTRA};
+    use dancho_protocol::ReasoningEffort::{High, Low, Medium, None};
+    assert_eq!(crate::chat_effort(KIMI, High, false, true), None);
+    assert_eq!(crate::chat_effort(KIMI, High, false, false), Low);
+    assert_eq!(crate::chat_effort(KIMI, High, true, true), Low);
+    assert_eq!(crate::chat_effort(DEEPSEEK, High, false, true), Low);
+    assert_eq!(crate::chat_effort(KIMI_ULTRA, Medium, false, true), Medium);
+    assert_eq!(crate::chat_effort(KIMI_ULTRA, High, true, true), Low);
+}
+
+#[test]
+fn plain_writing_is_a_bare_request_to_write() {
+    use crate::chat::plain_writing;
+    assert!(plain_writing("Write a 600-word essay on rivers", true));
+    assert!(plain_writing("Напиши разказ за лисицата", true));
+    assert!(plain_writing("Please write me a short story.", true));
+    assert!(plain_writing("Write a letter to the contest winner", true));
+    assert!(!plain_writing("Write an essay on today's news", true));
+    assert!(!plain_writing("Write an essay on rivers", false));
+    assert!(!plain_writing("What is the capital of France?", true));
+    for asked in [
+        "How do I write a for loop in Rust?",
+        "What is the history of Rome?",
+        "Колко дни има месецът февруари?",
+        "Кога е разказът на Йовков написан?",
+        "Explain the letter of the law on tenancy deposits",
+    ] {
+        assert!(!plain_writing(asked, true), "{asked}");
+    }
+}
+
+#[test]
+fn normal_kimi_keeps_reasoning_for_coding_requests() {
+    use crate::models::KIMI;
+    use dancho_protocol::ReasoningEffort::{High, Low};
+
+    for prompt in [
+        "Write a story generator in Rust",
+        "Write a Python function that validates a letter grade",
+        "Write a letter formatter in JavaScript",
+        "Write a regex matching a single letter",
+        "Write tests for the story API",
+        "Напиши функция за проверка на писмо",
+        "Напишете генератор на приказки",
+        "Напиши SQL заявка за всички писма",
+        "Write a program that prints every poem title",
+        "Write a Swift class for a letter",
+        "Write a query that lists each story in the database",
+        "Напиши програма, която чете писма",
+        "Напиши приложение за разкази",
+    ] {
+        let plain = crate::chat::plain_writing(prompt, true);
+        assert_eq!(
+            crate::chat_effort(KIMI, High, false, plain),
+            Low,
+            "{prompt}"
+        );
+    }
+}
