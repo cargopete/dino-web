@@ -54,6 +54,11 @@ pub struct Config {
     pub daily_limit: u32,
     /// Usernames allowed into the admin view.
     pub admins: Vec<String>,
+    /// `DANCHO_WEB_AUDIT_TOKEN`: the bearer token for the anonymised audit export.
+    /// Absent turns the token off; an admin session still works.
+    pub audit_token: Option<String>,
+    /// `DANCHO_WEB_AUDIT_SALT`: keys the audit export's pseudonyms. Absent turns the export off.
+    pub audit_salt: Option<String>,
     /// Where the API is reached from the browser, for absolute file links.
     /// Absent means links are relative, as in development behind the rewrite.
     pub public_url: Option<String>,
@@ -209,6 +214,8 @@ impl Config {
             auth,
             daily_limit,
             admins: admins_from_env(),
+            audit_token: non_empty("DANCHO_WEB_AUDIT_TOKEN"),
+            audit_salt: non_empty("DANCHO_WEB_AUDIT_SALT"),
             docgen: non_empty("DANCHO_WEB_DOCGEN"),
             extract: non_empty("DANCHO_WEB_EXTRACT"),
             youtube: non_empty("DANCHO_WEB_YOUTUBE"),

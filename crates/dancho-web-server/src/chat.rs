@@ -240,6 +240,8 @@ pub struct Engine {
     pub limiter: Arc<crate::auth::Limiter>,
     /// Usernames allowed into `/api/admin`.
     pub admins: Arc<Vec<String>>,
+    /// The audit export's bearer token and salt.
+    pub audit: Arc<crate::audit::Audit>,
     pub default_model: String,
     /// What a research reply may spend, in USD at list price.
     pub research_cap: f64,
@@ -1009,6 +1011,7 @@ impl Engine {
             daily_limit: u32::MAX,
             limiter: Arc::default(),
             admins: Arc::default(),
+            audit: Arc::default(),
             default_model: crate::models::DEFAULT.into(),
             research_cap: RESEARCH_CAP_USD,
             offer: crate::models::Offer {
@@ -1504,6 +1507,12 @@ impl Engine {
     #[must_use]
     pub fn with_admins(mut self, admins: Vec<String>) -> Self {
         self.admins = Arc::new(admins);
+        self
+    }
+
+    #[must_use]
+    pub fn with_audit(mut self, token: Option<String>, salt: Option<String>) -> Self {
+        self.audit = Arc::new(crate::audit::Audit { token, salt });
         self
     }
 
