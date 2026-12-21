@@ -16931,6 +16931,7 @@ fn plain_writing_is_a_bare_request_to_write() {
     assert!(plain_writing("Write a 600-word essay on rivers", true));
     assert!(plain_writing("Напиши разказ за лисицата", true));
     assert!(plain_writing("Please write me a short story.", true));
+    assert!(plain_writing("Write a letter to the contest winner", true));
     assert!(!plain_writing("Write an essay on today's news", true));
     assert!(!plain_writing("Write an essay on rivers", false));
     assert!(!plain_writing("What is the capital of France?", true));
@@ -16942,5 +16943,29 @@ fn plain_writing_is_a_bare_request_to_write() {
         "Explain the letter of the law on tenancy deposits",
     ] {
         assert!(!plain_writing(asked, true), "{asked}");
+    }
+}
+
+#[test]
+fn normal_kimi_keeps_reasoning_for_coding_requests() {
+    use crate::models::KIMI;
+    use dancho_protocol::ReasoningEffort::{High, Low};
+
+    for prompt in [
+        "Write a story generator in Rust",
+        "Write a Python function that validates a letter grade",
+        "Write a letter formatter in JavaScript",
+        "Write a regex matching a single letter",
+        "Write tests for the story API",
+        "Напиши функция за проверка на писмо",
+        "Напишете генератор на приказки",
+        "Напиши SQL заявка за всички писма",
+    ] {
+        let plain = crate::chat::plain_writing(prompt, true);
+        assert_eq!(
+            crate::chat_effort(KIMI, High, false, plain),
+            Low,
+            "{prompt}"
+        );
     }
 }

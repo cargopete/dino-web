@@ -237,7 +237,7 @@ pub trait SessionFactory: Send + Sync {
 /// Whether a message is a request to write a piece of prose: the caller has
 /// found nothing attached, no project, agent, research, call or open
 /// document; the text has a write verb and a named kind of text, both as
-/// whole words; and nothing points at the web or at recent facts.
+/// whole words; and nothing points at coding, the web or recent facts.
 pub fn plain_writing(content: &str, bare: bool) -> bool {
     const VERB: [&str; 3] = ["write", "напиши", "напишете"];
     const NOUN: [&str; 21] = [
@@ -277,6 +277,49 @@ pub fn plain_writing(content: &str, bare: bool) -> bool {
         "цена",
         "времето",
     ];
+    const CODING: &[&str] = &[
+        "python",
+        "rust",
+        "java",
+        "javascript",
+        "typescript",
+        "kotlin",
+        "php",
+        "ruby",
+        "golang",
+        "cpp",
+        "csharp",
+        "bash",
+        "code",
+        "coding",
+        "function",
+        "functions",
+        "script",
+        "scripts",
+        "generator",
+        "algorithm",
+        "api",
+        "sql",
+        "html",
+        "css",
+        "regex",
+        "bug",
+        "debug",
+        "test",
+        "tests",
+        "код",
+        "програма",
+        "функция",
+        "функции",
+        "скрипт",
+        "скриптове",
+        "генератор",
+        "алгоритъм",
+        "регекс",
+        "бъг",
+        "тест",
+        "тестове",
+    ];
     if !bare {
         return false;
     }
@@ -289,7 +332,7 @@ pub fn plain_writing(content: &str, bare: bool) -> bool {
         .filter(|word| !word.is_empty())
         .collect();
     let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
-    has(&VERB) && has(&NOUN) && !has(&LOOK_UP)
+    has(&VERB) && has(&NOUN) && !has(&LOOK_UP) && !has(CODING)
 }
 
 #[derive(Clone)]
