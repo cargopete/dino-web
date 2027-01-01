@@ -559,7 +559,7 @@ async fn send_message(
         None => None,
     };
     let bgmamma = body.bgmamma || agent.as_ref().is_some_and(|a| a.bgmamma);
-    let route = crate::routing::Route::select(
+    let mut route = crate::routing::Route::select(
         &content,
         crate::routing::Context {
             previous: db::previous_task(&engine.pool, &id, None).await?,
@@ -569,11 +569,13 @@ async fn send_message(
                 || !body.texts.is_empty()
                 || body.document.is_some(),
             research: body.research || bgmamma || body.plan.is_some(),
+            history_tokens: history_tokens(&engine, &id, &content).await?,
         },
         engine.offer,
         body.call,
     )
     .ok_or_else(no_route)?;
+    route.apply_limits(&engine.breaker, &provider_spend(&engine).await?);
     if !auth::consented(&accounts, &user).await? {
         return Err(ApiError::coded(
             StatusCode::FORBIDDEN,
@@ -802,18 +804,20 @@ async fn retry_reply(
         None => None,
     };
     let bgmamma = agent.as_ref().is_some_and(|a| a.bgmamma) && !body.sensitive && !engine.ghost;
-    let route = crate::routing::Route::select(
+    let mut route = crate::routing::Route::select(
         &asked.content,
         crate::routing::Context {
             previous: db::previous_task(&engine.pool, &id, replaced.as_deref()).await?,
             images: !images.is_empty(),
             documents: chat.project_id.is_some() || !documents.is_empty(),
             research: bgmamma,
+            history_tokens: history_tokens(&engine, &id, &asked.content).await?,
         },
         engine.offer,
         false,
     )
     .ok_or_else(no_route)?;
+    route.apply_limits(&engine.breaker, &provider_spend(&engine).await?);
     if replaced.is_some()
         && !auth::take_message(&engine.accounts, &user, engine.daily_limit).await?
     {
@@ -1836,6 +1840,40 @@ pub(crate) fn percent(text: &str) -> String {
 }
 
 /// Pages of a chat attachment that OCR may read when the file has no text layer.
+async fn history_tokens(engine: &Engine, chat: &str, content: &str) -> ApiResult<u32> {
+    let chars: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(length(content)), 0) FROM messages WHERE chat_id = ?",
+    )
+    .bind(chat)
+    .fetch_one(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let chars = u64::try_from(chars.max(0)).unwrap_or(0) + content.chars().count() as u64;
+    // About two characters a token for Bulgarian, so the estimate is not low.
+    Ok(u32::try_from(chars / 2).unwrap_or(u32::MAX))
+}
+
+async fn provider_spend(engine: &Engine) -> ApiResult<Vec<(crate::breaker::Provider, f64)>> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT coalesce(model, ''), cost FROM messages WHERE role = 'assistant' AND created_at >= strftime('%Y-%m-%dT00:00:00Z', 'now')",
+    )
+    .fetch_all(&engine.pool)
+    .await
+    .map_err(anyhow::Error::from)?;
+    let mut totals = std::collections::HashMap::new();
+    for (model, cost) in rows {
+        let Some(provider) = crate::breaker::Provider::of(&model) else {
+            continue;
+        };
+        let usd = cost
+            .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
+            .and_then(|v| v.get("usd").and_then(serde_json::Value::as_f64))
+            .unwrap_or(0.0);
+        *totals.entry(provider).or_insert(0.0) += usd;
+    }
+    Ok(totals.into_iter().collect())
+}
+
 const MAX_CHAT_OCR_PAGES: i64 = 20;
 
 /// Documents the sender uploaded, with their text read out, in the order given.

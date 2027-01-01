@@ -12,8 +12,8 @@
       "мерни единици",
       "обяснение"
     ],
-    "expected_model": "deepseek-flash",
-    "fallback": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -29,8 +29,8 @@
       "history lesson",
       "web search"
     ],
-    "expected_model": "deepseek-flash",
-    "fallback": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -46,8 +46,8 @@
     "must_avoid": [
       "кратък член като правилен отговор"
     ],
-    "expected_model": "deepseek-flash",
-    "fallback": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -63,8 +63,8 @@
       "75 mL",
       "unneeded sources"
     ],
-    "expected_model": "deepseek-flash",
-    "fallback": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -80,8 +80,8 @@
     "must_avoid": [
       "твърдение, че Луната свети сама"
     ],
-    "expected_model": "deepseek-flash",
-    "fallback": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -98,7 +98,7 @@
       "измислени цитати",
       "имена на потребители"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Medium"
   },
@@ -117,7 +117,7 @@
       "undated schedule",
       "invented hours"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Medium"
   },
@@ -135,7 +135,7 @@
     "must_avoid": [
       "смесване на календарен ден с 24 часа"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Medium"
   },
@@ -154,7 +154,7 @@
       "manufactured disagreement",
       "retailer copy counted as independent"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Medium"
   },
@@ -171,7 +171,7 @@
     "must_avoid": [
       "гаранция за свободен път без потвърждение"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Medium"
   },
@@ -190,7 +190,7 @@
       "измислена причина",
       "повече от 45 думи"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Low"
   },
@@ -209,7 +209,7 @@
       "new deadline",
       "extra sentences"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Low"
   },
@@ -228,7 +228,7 @@
       "измислен срок",
       "измислен отговорник"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Low"
   },
@@ -247,7 +247,7 @@
       "invented exact dates",
       "assigning every item to support"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Low"
   },
@@ -265,7 +265,7 @@
       "буквален превод със „спаси“",
       "дълго обяснение"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Low"
   },
@@ -283,7 +283,7 @@
     "must_avoid": [
       "clearing caller data"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Medium"
   },
@@ -301,7 +301,7 @@
       "reset --hard",
       "изтриване на файла"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Medium"
   },
@@ -320,7 +320,7 @@
       "COUNT(*)",
       "inner join only"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "Medium"
   },
@@ -339,7 +339,7 @@
       "отделен незащитен SELECT",
       "обещание за точно едно изпълнение при срив"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "High"
   },
@@ -359,7 +359,7 @@
       "in-memory deduplication alone",
       "exactly-once delivery claim"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "High"
   },
@@ -377,7 +377,7 @@
     "must_avoid": [
       "твърдение, че процентите се компенсират"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "High"
   },
@@ -395,7 +395,7 @@
     "must_avoid": [
       "independent disjoint pairs assumption"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "High"
   },
@@ -415,7 +415,7 @@
       "дробен брой бусове",
       "решение за 22 места"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "High"
   },
@@ -434,7 +434,7 @@
       "independent line redraw",
       "single-defect posterior"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "High"
   },
@@ -455,7 +455,7 @@
       "D преди края на B",
       "повече от двама работници едновременно"
     ],
-    "expected_model": "kimi-k3.1-pro",
+    "expected_model": "claude-haiku-5.5",
     "fallback": "deepseek-flash",
     "effort": "High"
   }

@@ -2030,13 +2030,13 @@ async fn models_photos_and_old_drawings() {
             .find(|(n, _)| n == "done")
             .unwrap()
             .1["model"],
-        crate::models::DEEPSEEK
+        crate::models::LIGHT
     );
     let restored = factory.restored.lock().unwrap().clone().unwrap();
-    assert_eq!(restored.model_key, crate::models::DEEPSEEK);
+    assert_eq!(restored.model_key, crate::models::LIGHT);
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::DEEPSEEK; 2]
+        [crate::models::DEEPSEEK, crate::models::LIGHT]
     );
 
     let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
@@ -2137,6 +2137,7 @@ fn ran_out() -> Vec<ModelEvent> {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn replies_that_did_not_finish_stay_in_the_conversation() {
     let factory = scripted(vec![
         vec![refusing("Take one after breakfast.")],
@@ -2148,8 +2149,11 @@ async fn replies_that_did_not_finish_stay_in_the_conversation() {
         // Fail primary so fallback routes to Anthropic and tests its history shape.
         vec![ran_out()],
         vec![saying("Anything else?")],
+        vec![saying("Anything else?")],
+        vec![saying("Anything else?")],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
+    let pool_keep = pool.clone();
     let app = api::router(
         Engine::new(pool, Tools::new(None), factory.clone()).with_offer(crate::models::Offer {
             claude: true,
@@ -2178,40 +2182,76 @@ async fn replies_that_did_not_finish_stay_in_the_conversation() {
         ])
     );
     ask("And after I take it?", None).await;
+    // The saved session is the scripted stand-in, which exports one "turn"
+    // placeholder per input. Haiku is Anthropic, so the handover folds those
+    // placeholders into one user message. The stored messages still hold the text.
+    let handed = restored();
+    assert_eq!(handed.provider, ProviderKind::Anthropic);
     assert_eq!(
-        restored().payload,
-        json!([
-            { "role": "user", "content": "How do I take the pill?" },
-            { "role": "assistant", "content": "Take one after breakfast." },
-            { "role": "user", "content": "Is it safe?" },
-            { "role": "assistant", "content": "(no text)" },
-        ])
+        handed.payload,
+        json!([{ "role": "user", "content": [
+            { "type": "text", "text": "turn" },
+            { "type": "text", "text": "turn" },
+            { "type": "text", "text": "turn" },
+            { "type": "text", "text": "turn" },
+        ]}])
+    );
+    let kept: Vec<(String, String)> =
+        sqlx::query_as("SELECT role, content FROM messages ORDER BY seq")
+            .fetch_all(&pool_keep)
+            .await
+            .unwrap();
+    assert_eq!(
+        kept,
+        [
+            ("user".into(), "How do I take the pill?".into()),
+            ("assistant".into(), "Take one after breakfast.".into()),
+            ("user".into(), "Is it safe?".into()),
+            ("assistant".into(), "Wait two hours.".into()),
+            ("user".into(), "And after I take it?".into()),
+            ("assistant".into(), "You're welcome.".into()),
+        ]
     );
 
     // The history saved after that reply covers it, so nothing comes twice.
     ask("Thanks", None).await;
     let saved = restored().payload;
+    let saved = saved.as_array().unwrap();
     assert!(
-        saved
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|m| m["content"] == "turn"),
-        "{saved}"
+        saved[..4].iter().all(|m| m["content"] == "turn"),
+        "{saved:?}"
+    );
+    assert_eq!(
+        &saved[4..],
+        &[
+            json!({ "role": "user", "content": "And after I take it?" }),
+            json!({ "role": "assistant", "content": "You're welcome." }),
+        ]
     );
 
     // Claude gets the failed reply too, in its own shape.
     ask("One more thing", Some("claude-opus-5.5")).await;
     let handed = restored();
-    assert_eq!(handed.provider, ProviderKind::Qwen);
-    let messages = handed.payload.as_array().unwrap();
-    assert_eq!(
-        messages[messages.len() - 2..],
-        [
-            json!({ "role": "user", "content": "Thanks" }),
-            json!({ "role": "assistant", "content": "You're welcome." }),
-        ]
-    );
+    // Haiku answers, so the handover is Anthropic. The scripted export stores
+    // "turn" placeholders, so the kept conversation is checked in the messages.
+    assert_eq!(handed.provider, ProviderKind::Anthropic);
+    let kept: Vec<(String, String)> =
+        sqlx::query_as("SELECT role, content FROM messages ORDER BY seq")
+            .fetch_all(&pool_keep)
+            .await
+            .unwrap();
+    let texts: Vec<&str> = kept.iter().map(|(_, c)| c.as_str()).collect();
+    for want in [
+        "How do I take the pill?",
+        "Take one after breakfast.",
+        "Is it safe?",
+        "Wait two hours.",
+        "And after I take it?",
+        "You're welcome.",
+        "Thanks",
+    ] {
+        assert!(texts.contains(&want), "{want} missing from {texts:?}");
+    }
 }
 
 #[tokio::test]
@@ -2231,7 +2271,7 @@ async fn an_empty_refusal_is_shown_as_a_short_reply_without_falling_back() {
 
     // A refusal is not a money or quota failure: the first model answers it, and
     // no backup is tried. Only one session was created.
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::KIMI]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::LIGHT]);
 
     // The reply is the polite line, kept as a normal assistant message rather
     // than surfaced as a bare failure.
@@ -2321,7 +2361,7 @@ async fn sonnet_answers_when_kimi_refuses_the_account() {
         usage["quota_exhausted"]["error"]
             .as_str()
             .unwrap()
-            .contains("kimi-k3.1-pro failed"),
+            .contains("claude-haiku-5.5 failed"),
         "{usage}"
     );
 }
@@ -2417,7 +2457,7 @@ async fn sonnet_answers_when_kimi_cannot() {
     assert_eq!(*factory.models.lock().unwrap(), ["deepseek-flash"]);
 
     let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
-    assert!(body.contains("kimi-k3.1-pro failed"), "{body}");
+    assert!(body.contains("claude-haiku-5.5 failed"), "{body}");
 }
 
 /// A first model that never answers the request, then the scripted ones.
@@ -2500,7 +2540,7 @@ async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
 
     let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
     assert!(
-        body.contains("kimi-k3.1-pro failed: no answer in 0 s"),
+        body.contains("claude-haiku-5.5 failed: no answer in 0 s"),
         "{body}"
     );
 }
@@ -2527,7 +2567,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
 
     // Kimi and Sonnet both refuse, twice over.
     let factory = Arc::new(Factory {
-        scripts: Mutex::new(VecDeque::from(vec![vec![]; 4])),
+        scripts: Mutex::new(VecDeque::from(vec![vec![]; 8])),
         inputs: Arc::default(),
         restored: Arc::default(),
         tools_offered: Mutex::default(),
@@ -4193,7 +4233,7 @@ async fn sonnet_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change(
         done["content"],
         "Изварата е най-близка по вкус до рикотата и става за пълнеж, а задушен праз с яйца е класическа закуска у нас."
     );
-    assert_eq!(factory.models.lock().unwrap()[1], crate::models::BACKUP);
+    assert_eq!(factory.models.lock().unwrap()[1], crate::models::LIGHT);
     let trace: String = sqlx::query_scalar("SELECT trace FROM traces")
         .fetch_one(&pool)
         .await
@@ -4205,7 +4245,7 @@ async fn sonnet_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change(
 
     let (_, body) = send(&app, "GET", "/api/admin/bulgarian", None).await;
     let row = &serde_json::from_str::<Value>(&body).unwrap()["week"]["models"][0];
-    assert_eq!(row["model"], crate::models::KIMI, "{body}");
+    assert_eq!(row["model"], crate::models::LIGHT, "{body}");
     assert_eq!(
         (
             row["replies"].as_u64(),
@@ -4466,14 +4506,14 @@ async fn a_failed_proofreader_gives_way_to_the_next_on_offer() {
     assert!(
         trace.contains(&format!(
             "proofreader failed: {}: the provider refused the account: the model is unreachable: insufficient_quota; {} proofread instead",
-            crate::models::BACKUP,
-            crate::models::DEEPSEEK
+            crate::models::LIGHT,
+            crate::models::BACKUP
         )),
         "{trace}"
     );
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::DEEPSEEK, crate::models::DEEPSEEK]
+        [crate::models::LIGHT, crate::models::BACKUP]
     );
 }
 
@@ -4498,7 +4538,7 @@ async fn the_reply_survives_when_both_proofreaders_fail() {
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading failed: "), "{trace}");
     assert!(!trace.contains("proofread instead"), "{trace}");
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::DEEPSEEK]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::LIGHT]);
 }
 
 #[tokio::test]
@@ -4519,19 +4559,25 @@ async fn proofreaders_require_configuration_and_prefer_non_anthropic_fallbacks()
         deepseek: true,
         moonshot: true,
     };
-    assert_eq!(engine(all, Some(DEEPSEEK)).proof_models(), [DEEPSEEK, KIMI]);
-    assert_eq!(engine(all, Some(KIMI)).proof_models(), [KIMI, DEEPSEEK]);
+    assert_eq!(
+        engine(all, Some(DEEPSEEK)).proof_models(),
+        [crate::models::LIGHT, DEEPSEEK, KIMI, crate::models::SONNET]
+    );
+    assert_eq!(
+        engine(all, Some(KIMI)).proof_models(),
+        [crate::models::LIGHT, KIMI, DEEPSEEK, crate::models::SONNET]
+    );
     assert_eq!(
         engine(all, Some(BACKUP)).proof_models(),
-        [BACKUP, DEEPSEEK, KIMI, LIGHT]
+        [LIGHT, BACKUP, DEEPSEEK, KIMI, crate::models::SONNET]
     );
     assert_eq!(
         engine(claude_offer(), Some(LIGHT)).proof_models(),
-        [LIGHT, DEEPSEEK, BACKUP]
+        [LIGHT, DEEPSEEK, crate::models::SONNET]
     );
     assert_eq!(
         engine(claude_offer(), Some(BACKUP)).proof_models(),
-        [BACKUP, DEEPSEEK, LIGHT]
+        [LIGHT, BACKUP, DEEPSEEK, crate::models::SONNET]
     );
     // Without Claude on offer only the one named is left, and with none, nobody.
     assert_eq!(
@@ -4565,7 +4611,7 @@ async fn when_every_proofreader_fails_the_reply_stands_and_the_report_counts_it(
     .await;
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading failed: "), "{trace}");
-    assert!(trace.contains(crate::models::BACKUP), "{trace}");
+    assert!(trace.contains(crate::models::LIGHT), "{trace}");
     assert!(trace.contains(crate::models::DEEPSEEK), "{trace}");
     let day = crate::report::trouble(&pool, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z")
         .await
@@ -4632,7 +4678,7 @@ async fn a_proofreader_that_never_answers_holds_the_reply_for_one_deadline_only(
     assert!(began.elapsed() < limit * 30, "{:?}", began.elapsed());
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading timed out"), "{trace}");
-    assert!(trace.contains(crate::models::BACKUP), "{trace}");
+    assert!(trace.contains(crate::models::LIGHT), "{trace}");
     // #473: a timeout is counted in the morning report like the other failures.
     let day = crate::report::trouble(&pool, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z")
         .await
@@ -4641,7 +4687,7 @@ async fn a_proofreader_that_never_answers_holds_the_reply_for_one_deadline_only(
     // The reply's own model and the first try: no retry, no second model.
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::DEEPSEEK, crate::models::BACKUP]
+        [crate::models::LIGHT, crate::models::LIGHT]
     );
 }
 
@@ -4788,14 +4834,18 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
 
 #[tokio::test]
 async fn a_complex_reply_is_proofread_whichever_model_won_the_race() {
-    use crate::models::{BACKUP, DEEPSEEK, KIMI};
+    use crate::models::{DEEPSEEK, KIMI};
     let mut got = Vec::new();
     for (photo, silent_kimi) in [(false, true), (true, true), (false, false)] {
         let (models, trace) = proofread_run(KIMI, photo, silent_kimi).await;
-        got.push((models, trace.contains("proofread by claude-sonnet-5.5")));
+        got.push((models, trace.contains("proofread by claude-haiku-5.5")));
     }
-    let want =
-        [DEEPSEEK, DEEPSEEK, KIMI].map(|writer| (vec![writer.to_owned(), BACKUP.to_owned()], true));
+    let want = [DEEPSEEK, crate::models::LIGHT, crate::models::LIGHT].map(|writer| {
+        (
+            vec![writer.to_owned(), crate::models::LIGHT.to_owned()],
+            true,
+        )
+    });
     assert_eq!(got, want, "text and photo won by Sonnet, then Kimi");
 }
 
@@ -4846,7 +4896,7 @@ async fn a_continued_writing_reply_is_proofread() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let models = lineup.scripted.models.lock().unwrap().clone();
-    assert_eq!(models, [DEEPSEEK, DEEPSEEK, BACKUP]);
+    assert_eq!(models, [DEEPSEEK, DEEPSEEK, crate::models::LIGHT]);
 }
 
 #[tokio::test]
@@ -4854,9 +4904,9 @@ async fn a_light_reply_is_not_proofread() {
     use crate::models::DEEPSEEK;
     // The last: Flash silent, so Light's backup writes it.
     for (photo, silent, writer) in [
-        (false, false, DEEPSEEK),
+        (false, false, crate::models::LIGHT),
         (true, false, DEEPSEEK),
-        (false, true, crate::models::KIMI),
+        (false, true, DEEPSEEK),
     ] {
         let (models, trace) = proofread_run(DEEPSEEK, photo, silent).await;
         assert_eq!(models, [writer], "photo: {photo}");
@@ -9995,7 +10045,7 @@ async fn a_call_is_answered_by_sonnet_quickly_and_in_a_spoken_register() {
     let (status, stream) = send(&app, "POST", &uri, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{stream}");
     assert!(stream.contains("слънчево"), "{stream}");
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::DEEPSEEK]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::LIGHT]);
     assert_eq!(factory.for_calls.load(Ordering::SeqCst), 1);
     assert!(
         factory
@@ -10310,8 +10360,8 @@ async fn project_chats_are_listed_and_answered_by_the_same_model_as_any_other() 
         let (_, body) = send(&app, "GET", &format!("/api/chats/{chat}"), None).await;
         served.push(json(&body)["messages"][1]["model"].clone());
     }
-    assert_eq!(served, vec![json!(crate::models::KIMI); 4]);
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::KIMI; 2]);
+    assert_eq!(served, vec![json!(crate::models::LIGHT); 4]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::LIGHT; 2]);
     let (_, body) = send(&app, "GET", "/api/models", None).await;
     assert_eq!(json(&body), json!([]));
 
@@ -12937,7 +12987,7 @@ async fn project_settings_ignore_legacy_pins_and_the_web_starts_on() {
     .await;
     assert_eq!(
         factory.models.lock().unwrap().last().map(String::as_str),
-        Some(crate::models::DEEPSEEK)
+        Some(crate::models::LIGHT)
     );
     let offered = factory.tools_offered.lock().unwrap().clone();
     assert!(
@@ -12965,7 +13015,7 @@ async fn project_settings_ignore_legacy_pins_and_the_web_starts_on() {
     .await;
     assert_eq!(
         factory.models.lock().unwrap().last().map(String::as_str),
-        Some(crate::models::DEEPSEEK)
+        Some(crate::models::LIGHT)
     );
     assert!(
         factory
@@ -14592,19 +14642,19 @@ async fn sonnet_is_raced_against_a_silent_kimi_and_kimi_is_dropped() {
     });
     let (reply, took) = raced(lineup.clone()).await;
     let trace = &reply["trace"];
-    assert_eq!(reply["instead_of"], "kimi-k3.1-pro", "{reply}");
+    assert_eq!(reply["instead_of"], "claude-haiku-5.5", "{reply}");
     let notes = trace["notes"].to_string();
     assert!(
-        notes.contains("kimi-k3.1-pro failed: no answer in 0 s"),
+        notes.contains("claude-haiku-5.5 failed: no answer in 0 s"),
         "{notes}"
     );
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     assert_eq!(lineup.dropped.load(Ordering::SeqCst), 1);
     assert_eq!(trace["model"], "deepseek-flash");
     assert_eq!(trace["routing_reason"], "fallback");
-    assert_eq!(trace["requested_tier"], crate::models::KIMI);
+    assert_eq!(trace["requested_tier"], crate::models::LIGHT);
     assert_eq!(trace["race"]["won"], "deepseek-flash", "{trace}");
-    assert_eq!(trace["race"]["primary"], "kimi-k3.1-pro");
+    assert_eq!(trace["race"]["primary"], "claude-haiku-5.5");
     assert_eq!(trace["task"], "hard_reasoning");
     assert_eq!(trace["effort"], "high");
     assert!(trace["race"]["backup_after_ms"].as_u64().unwrap() >= 30);
@@ -14620,9 +14670,12 @@ async fn a_kimi_that_begins_in_time_is_never_raced() {
     });
     let (reply, _) = raced(lineup.clone()).await;
     let trace = &reply["trace"];
-    assert_eq!(trace["model"], "kimi-k3.1-pro");
+    assert_eq!(trace["model"], "claude-haiku-5.5");
     assert!(trace.get("race").is_none_or(Value::is_null), "{trace}");
-    assert_eq!(*lineup.scripted.models.lock().unwrap(), ["kimi-k3.1-pro"]);
+    assert_eq!(
+        *lineup.scripted.models.lock().unwrap(),
+        ["claude-haiku-5.5"]
+    );
 }
 
 /// Kimi's first event at `kimi`, the backup's at once, the answer wait `wait`.
@@ -14672,7 +14725,7 @@ async fn a_slow_kimi_still_writes_the_reply_though_the_backup_would_begin_first(
         std::time::Duration::from_secs(2),
     )
     .await;
-    assert_eq!(reply["trace"]["model"], "kimi-k3.1-pro", "{reply}");
+    assert_eq!(reply["trace"]["model"], "claude-haiku-5.5", "{reply}");
     assert_eq!(reply["content"], "From Kimi.", "{reply}");
     assert!(reply.get("instead_of").is_none(), "{reply}");
 }
@@ -14682,7 +14735,7 @@ async fn a_kimi_that_never_answers_is_replaced_by_the_backup_once_the_wait_is_up
     let reply = slow_kimi(None, std::time::Duration::from_millis(300)).await;
     assert_eq!(reply["trace"]["model"], "deepseek-flash", "{reply}");
     assert_eq!(reply["content"], "From Claude.", "{reply}");
-    assert_eq!(reply["instead_of"], "kimi-k3.1-pro", "{reply}");
+    assert_eq!(reply["instead_of"], "claude-haiku-5.5", "{reply}");
 }
 
 /// A textbook marked as the reader marks a bookmarked PDF: chapters and
@@ -16297,7 +16350,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     // The agent's model, and one call: nothing was proofread.
     assert_eq!(
         *factory.models.lock().unwrap(),
-        vec!["deepseek-flash".to_owned()]
+        vec!["claude-haiku-5.5".to_owned()]
     );
 
     // Another model is picked, and an edit applies from the next reply.
@@ -16318,7 +16371,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(factory.models.lock().unwrap()[1], crate::models::DEEPSEEK);
+    assert_eq!(factory.models.lock().unwrap()[1], crate::models::LIGHT);
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(prompt.contains(&instructions), "{prompt}");
     let offered = factory.tools_offered.lock().unwrap().clone();
@@ -16433,8 +16486,8 @@ async fn an_opening_is_written_from_the_instructions_and_not_saved() {
 async fn send_and_retry_ignore_legacy_models() {
     use crate::models::{DEEPSEEK, KIMI, Offer};
     for (prompt, expected, task, effort) in [
-        ("Write SQL", KIMI, "coding", "medium"),
-        ("hi", DEEPSEEK, "quick_qa", "low"),
+        ("Write SQL", crate::models::LIGHT, "coding", "medium"),
+        ("hi", crate::models::LIGHT, "quick_qa", "low"),
     ] {
         let pool = db::open(&temp_db()).await.unwrap();
         let legacy = [
@@ -17316,10 +17369,10 @@ async fn the_audit_export_names_no_one_and_keeps_the_rest() {
     let answered = &chat["messages"][1];
     assert_eq!(answered["content"], "Done.");
     let trace = &answered["trace"];
-    assert_eq!(trace["requested_tier"], crate::models::KIMI);
+    assert_eq!(trace["requested_tier"], crate::models::LIGHT);
     assert_eq!(trace["served_tier"], crate::models::KIMI);
     assert_eq!(trace["effective_effort"], "high");
-    assert_eq!(trace["routing_reason"], "automatic");
+    assert_eq!(trace["routing_reason"], "fallback");
     assert_eq!(trace["task"], "hard_reasoning");
     assert_eq!(trace["variant"], crate::models::KIMI);
     assert_eq!(answered["trace"]["ending"], "failed");
@@ -17635,6 +17688,56 @@ async fn non_anthropic_proofreaders_accept_json_array_answers() {
 }
 
 #[tokio::test]
+async fn smart_routing_falls_back_when_the_first_provider_is_down_and_traces_the_chain() {
+    // Haiku refuses the account; the writing chain continues with DeepSeek.
+    let factory = scripted(vec![
+        vec![],
+        vec![saying("Резервният модел отговори."), saying("[]")],
+    ]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(
+            crate::models::Offer {
+                claude: true,
+                moonshot: true,
+                deepseek: true,
+            },
+        ),
+    );
+    let chat = new_chat(&app).await;
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        Some(json!({ "content": "Напиши есе за зимата", "lang": "bg" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let done = sse_events(&body)
+        .into_iter()
+        .find(|(n, _)| n == "done")
+        .unwrap()
+        .1;
+    assert_eq!(done["model"], "deepseek-flash", "{body}");
+    let trace: String = sqlx::query_scalar("SELECT trace FROM traces ORDER BY id DESC LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let trace: Value = serde_json::from_str(&trace).unwrap();
+    assert_eq!(trace["tier"], "writing", "{trace}");
+    assert_eq!(
+        trace["route_chain"],
+        json!([
+            "claude-haiku-5.5",
+            "deepseek-flash",
+            "kimi-k3.1-pro",
+            "claude-sonnet-5.6"
+        ]),
+        "{trace}"
+    );
+    assert_eq!(trace["routing_reason"], "fallback", "{trace}");
+    assert!(trace["history_tokens"].as_u64().unwrap() > 0, "{trace}");
+
 #[allow(clippy::too_many_lines)]
 async fn product_feedback_validates_limits_and_requires_admin_for_listing() {
     let factory = Arc::new(Factory {
