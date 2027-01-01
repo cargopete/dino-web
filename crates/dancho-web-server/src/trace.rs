@@ -50,12 +50,6 @@ pub struct Trace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<crate::routing::Tier>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub route_chain: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_tokens: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_reason: Option<crate::routing::Reason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
@@ -130,9 +124,6 @@ impl Recorder {
         Self {
             trace: Trace {
                 requested_tier: None,
-                tier: None,
-                route_chain: Vec::new(),
-                history_tokens: None,
                 routing_reason: None,
                 variant: None,
                 task: None,
@@ -164,9 +155,6 @@ impl Recorder {
         self.trace.variant =
             (self.trace.model == crate::models::KIMI).then(|| self.trace.model.clone());
         self.trace.requested_tier = Some(route.requested.clone());
-        self.trace.tier = Some(route.tier);
-        self.trace.route_chain = route.chain().to_vec();
-        self.trace.history_tokens = Some(route.history_tokens);
         self.trace.routing_reason = Some(if self.trace.model == route.first() {
             route.reason
         } else {
@@ -202,18 +190,6 @@ impl Recorder {
 
     pub fn race(&mut self, race: Race) {
         self.trace.race = Some(race);
-    }
-
-    pub fn tier(&self) -> Option<crate::routing::Tier> {
-        self.trace.tier
-    }
-
-    pub fn set_tier(&mut self, tier: crate::routing::Tier) {
-        self.trace.tier = Some(tier);
-    }
-
-    pub fn task(&self) -> Option<crate::routing::Task> {
-        self.trace.task
     }
 
     pub fn note(&mut self, note: impl Into<String>) {
