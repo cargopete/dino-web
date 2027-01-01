@@ -5,6 +5,7 @@ mod api;
 mod audit;
 mod auth;
 mod balance;
+mod breaker;
 mod canvas;
 mod chat;
 mod chorus;
