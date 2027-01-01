@@ -394,6 +394,7 @@ pub struct Engine {
     /// What a research reply may spend, in USD at list price.
     pub research_cap: f64,
     pub offer: crate::models::Offer,
+    pub breaker: std::sync::Arc<crate::breaker::Breaker>,
     pub files: Option<Arc<Store>>,
     pub docgen: Option<Arc<crate::docs::DocGen>>,
     pub extractor: Option<Arc<crate::docs::Extractor>>,
@@ -831,6 +832,16 @@ impl Event {
     }
 }
 
+fn note_provider(breaker: &crate::breaker::Breaker, model: &str, ok: bool) {
+    if let Some(provider) = crate::breaker::Provider::of(model) {
+        if ok {
+            breaker.success(provider);
+        } else {
+            breaker.failure(provider);
+        }
+    }
+}
+
 enum Ending {
     Finished,
     /// The person stopped it; keep what streamed.
@@ -1169,6 +1180,7 @@ impl Engine {
                 moonshot: true,
                 ..Default::default()
             },
+            breaker: std::sync::Arc::new(crate::breaker::Breaker::default()),
             files: None,
             docgen: None,
             extractor: None,
@@ -2012,6 +2024,14 @@ impl Engine {
             held: Vec::new(),
             recorder: Recorder::start(&job.model),
         };
+        // A continuation keeps the tier of the reply it continues, so a cut-off
+        // writing reply is still proofread and a light one is still not.
+        if let Ok(Some((_, saved))) = db::trace_for_reply(&self.pool, &job.message.id).await
+            && let Ok(saved) = serde_json::from_str::<crate::trace::Trace>(&saved)
+            && let Some(tier) = saved.tier
+        {
+            draft.recorder.set_tier(tier);
+        }
         let memory = self.memory(&job.user).await?;
         let account = match &memory {
             Some(_) => db::account_name(&self.accounts, &job.user).await?,
@@ -2578,6 +2598,9 @@ impl Engine {
             held: Vec::new(),
             recorder: Recorder::start(model),
         };
+        if let Some(provider) = crate::breaker::Provider::of(model) {
+            let _ = self.breaker.allow(provider);
+        }
         let effort = ask.route.effort(model);
         draft.recorder.route(&ask.route, effort);
         let memory = self.memory(&ask.user).await?;
@@ -2700,6 +2723,7 @@ impl Engine {
         let mut session = match made {
             Ok(session) => session,
             Err(error) => {
+                note_provider(&self.breaker, model, false);
                 return Ok(Attempt {
                     model: model.to_owned(),
                     session: None,
@@ -2769,6 +2793,10 @@ impl Engine {
         let ending = self
             .make_claim_good(session.as_mut(), (ask.lang, ending, 0), tx, &mut draft)
             .await;
+        note_provider(&self.breaker, model, !matches!(ending, Ending::Failed(_)));
+        for note in &ask.route.notes {
+            draft.recorder.note(note.clone());
+        }
         Ok(Attempt {
             model: model.to_owned(),
             session: Some(session),
@@ -2848,7 +2876,13 @@ impl Engine {
             if lang == Lang::Bg {
                 let flagged = !reply_text::foreign_words(&text, lang).is_empty();
                 // By the level asked for, not the writer; Light stays cheap, as Chief chose on 2026-11-23.
-                let text = if call || (!flagged && crate::models::is_light(asked)) {
+                // A short question stays light even when a photo puts it in the vision tier.
+                let light = recorder.task() == Some(crate::routing::Task::QuickQa)
+                    || recorder.tier() == Some(crate::routing::Tier::Light)
+                    || (recorder.tier().is_none()
+                        && recorder.task().is_none()
+                        && crate::models::is_light(asked));
+                let text = if call || (!flagged && light) {
                     text
                 } else {
                     self.proofread(text, flagged, question, recorder).await
@@ -3078,8 +3112,19 @@ impl Engine {
 
     /// A dedicated proofreader can be configured independently of chat.
     pub(crate) fn proof_models(&self) -> Vec<&str> {
-        use crate::models::{BACKUP, DEEPSEEK, KIMI, LIGHT};
-        let mut models: Vec<&str> = self.proofreader.as_deref().into_iter().collect();
+        use crate::models::{DEEPSEEK, KIMI, LIGHT};
+        if self.proofreader.is_none() {
+            return Vec::new();
+        }
+        let mut models: Vec<&str> = Vec::new();
+        if self.offer.claude {
+            models.push(LIGHT);
+        }
+        if let Some(model) = self.proofreader.as_deref()
+            && !models.contains(&model)
+        {
+            models.push(model);
+        }
         if models.is_empty() {
             return models;
         }
@@ -3088,12 +3133,8 @@ impl Engine {
                 models.push(model);
             }
         }
-        if self.offer.claude && matches!(self.proofreader.as_deref(), Some(BACKUP | LIGHT)) {
-            for model in [BACKUP, LIGHT] {
-                if !models.contains(&model) {
-                    models.push(model);
-                }
-            }
+        if self.offer.claude && !models.contains(&crate::models::SONNET) {
+            models.push(crate::models::SONNET);
         }
         models
     }
