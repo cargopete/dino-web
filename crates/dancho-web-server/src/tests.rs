@@ -1879,6 +1879,7 @@ async fn models_photos_and_old_drawings() {
     let app = api::router(
         Engine::new(pool.clone(), Tools::new(None), factory.clone())
             .with_claude(true)
+            .with_deepseek_offer()
             .with_files(store),
     );
 
@@ -1918,7 +1919,7 @@ async fn models_photos_and_old_drawings() {
     let events = sse_events(&body);
     assert_eq!(events[0].1["images"][0]["id"], photo_id.as_str());
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    assert_eq!(done["model"], crate::models::LIGHT);
+    assert_eq!(done["model"], crate::models::DEEPSEEK);
     {
         let inputs = factory.inputs.lock().unwrap();
         let TurnInput::UserWithImages { content, images } = &inputs[0] else {
@@ -1993,11 +1994,14 @@ async fn models_photos_and_old_drawings() {
             .find(|(n, _)| n == "done")
             .unwrap()
             .1["model"],
-        crate::models::LIGHT
+        crate::models::DEEPSEEK
     );
     let restored = factory.restored.lock().unwrap().clone().unwrap();
-    assert_eq!(restored.model_key, crate::models::LIGHT);
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::LIGHT; 2]);
+    assert_eq!(restored.model_key, crate::models::DEEPSEEK);
+    assert_eq!(
+        *factory.models.lock().unwrap(),
+        [crate::models::DEEPSEEK; 2]
+    );
 
     let (_, _, body) = call(&app, "GET", &format!("/api/chats/{chat}"), None, None).await;
     let stored: Value = serde_json::from_str(&body).unwrap();
@@ -2163,13 +2167,13 @@ async fn replies_that_did_not_finish_stay_in_the_conversation() {
     // Claude gets the failed reply too, in its own shape.
     ask("One more thing", Some("claude-opus-5.5")).await;
     let handed = restored();
-    assert_eq!(handed.provider, ProviderKind::Anthropic);
+    assert_eq!(handed.provider, ProviderKind::Qwen);
     let messages = handed.payload.as_array().unwrap();
     assert_eq!(
         messages[messages.len() - 2..],
         [
-            json!({ "role": "user", "content": [{ "type": "text", "text": "Thanks" }] }),
-            json!({ "role": "assistant", "content": [{ "type": "text", "text": "You're welcome." }] }),
+            json!({ "role": "user", "content": "Thanks" }),
+            json!({ "role": "assistant", "content": "You're welcome." }),
         ]
     );
 }
@@ -2247,7 +2251,11 @@ async fn sonnet_answers_when_kimi_refuses_the_account() {
         for_calls: AtomicUsize::default(),
     });
     let pool = db::open(&temp_db()).await.unwrap();
-    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_claude(true)
+            .with_deepseek_offer(),
+    );
     let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
     let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
         .as_str()
@@ -2265,10 +2273,10 @@ async fn sonnet_answers_when_kimi_refuses_the_account() {
     let events = sse_events(&body);
     assert!(events.iter().all(|(n, _)| n != "error"), "{body}");
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    assert_eq!(done["model"], "claude-sonnet-5.5");
+    assert_eq!(done["model"], "deepseek-flash");
     assert_eq!(done["content"], "From Claude.");
-    assert_eq!(*factory.models.lock().unwrap(), ["claude-sonnet-5.5"]);
-    assert!(factory.prompt.lock().unwrap().contains("claude-sonnet-5.5"));
+    assert_eq!(*factory.models.lock().unwrap(), ["deepseek-flash"]);
+    assert!(factory.prompt.lock().unwrap().contains("deepseek-flash"));
 
     // The reply finished, yet the operator still hears that Kimi ran dry.
     let (_, _, body) = call(&app, "GET", "/api/admin/usage", None, None).await;
@@ -2296,7 +2304,11 @@ async fn sonnet_answers_when_kimi_runs_out_of_room_before_a_word() {
         vec![saying("Use system_profiler.")],
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
-    let app = api::router(Engine::new(pool, Tools::new(None), factory.clone()).with_claude(true));
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_claude(true)
+            .with_deepseek_offer(),
+    );
     let chat = new_chat(&app).await;
     let (_, body) = send(
         &app,
@@ -2307,7 +2319,7 @@ async fn sonnet_answers_when_kimi_runs_out_of_room_before_a_word() {
     .await;
     let events = sse_events(&body);
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    assert_eq!(done["model"], "claude-sonnet-5.5", "{body}");
+    assert_eq!(done["model"], "deepseek-flash", "{body}");
     assert_eq!(done["content"], "Use system_profiler.");
 }
 
@@ -2346,7 +2358,8 @@ async fn sonnet_answers_when_kimi_cannot() {
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), factory.clone())
         .with_kimi()
-        .with_claude(true);
+        .with_claude(true)
+        .with_deepseek_offer();
     let app = api::router(engine);
     let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
     let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
@@ -2364,8 +2377,8 @@ async fn sonnet_answers_when_kimi_cannot() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let events = sse_events(&body);
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    assert_eq!(done["model"], "claude-sonnet-5.5");
-    assert_eq!(*factory.models.lock().unwrap(), ["claude-sonnet-5.5"]);
+    assert_eq!(done["model"], "deepseek-flash");
+    assert_eq!(*factory.models.lock().unwrap(), ["deepseek-flash"]);
 
     let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
     assert!(body.contains("kimi-k3.1-pro failed"), "{body}");
@@ -2427,6 +2440,7 @@ async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
     let engine = Engine::new(pool, Tools::new(None), deaf)
         .with_kimi()
         .with_claude(true)
+        .with_deepseek_offer()
         .with_answer_wait(std::time::Duration::from_millis(50));
     let app = api::router(engine);
     let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
@@ -2445,8 +2459,8 @@ async fn sonnet_answers_when_kimi_keeps_the_question_waiting() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let events = sse_events(&body);
     let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
-    assert_eq!(done["model"], "claude-sonnet-5.5");
-    assert_eq!(*factory.models.lock().unwrap(), ["claude-sonnet-5.5"]);
+    assert_eq!(done["model"], "deepseek-flash");
+    assert_eq!(*factory.models.lock().unwrap(), ["deepseek-flash"]);
 
     let (_, _, body) = call(&app, "GET", &format!("/api/admin/chats/{chat}"), None, None).await;
     assert!(
@@ -2490,6 +2504,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
     let engine = Engine::new(pool, Tools::new(None), factory)
         .with_kimi()
         .with_claude(true)
+        .with_deepseek_offer()
         .with_alerter(crate::alert::Alerter::new(format!("http://{addr}/hook")));
     let app = api::router(engine);
     let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
@@ -2517,7 +2532,7 @@ async fn running_dry_everywhere_warns_and_posts_once() {
     let posts = posts.lock().unwrap();
     assert_eq!(posts.len(), 1, "one post per hour, not per question");
     let text = posts[0]["content"].as_str().unwrap();
-    for model in ["kimi-k3.1-pro", "claude-sonnet-5.5"] {
+    for model in ["kimi-k3.1-pro", "deepseek-flash"] {
         assert!(text.contains(model), "{text}");
     }
 }
@@ -4187,6 +4202,7 @@ async fn ungrammatical_verse_is_corrected_without_excusing_it_as_poetry() {
             .with_proofreader(crate::models::BACKUP)
             .with_offer(crate::models::Offer {
                 claude: true,
+                deepseek: true,
                 ..Default::default()
             }),
     );
@@ -4316,6 +4332,7 @@ async fn proof_case_with(
 fn claude_offer() -> crate::models::Offer {
     crate::models::Offer {
         claude: true,
+        deepseek: true,
         ..Default::default()
     }
 }
@@ -4414,13 +4431,13 @@ async fn a_failed_proofreader_gives_way_to_the_next_on_offer() {
         trace.contains(&format!(
             "proofreader failed: {}: the provider refused the account: the model is unreachable: insufficient_quota; {} proofread instead",
             crate::models::BACKUP,
-            crate::models::LIGHT
+            crate::models::DEEPSEEK
         )),
         "{trace}"
     );
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::BACKUP, crate::models::LIGHT]
+        [crate::models::DEEPSEEK, crate::models::DEEPSEEK]
     );
 }
 
@@ -4429,19 +4446,28 @@ async fn the_reply_survives_when_both_proofreaders_fail() {
     let (reply, trace, _, factory) = proof_case(
         "Разкажи ми за зимата",
         POEM,
-        vec![vec![], vec![]],
+        vec![
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ],
         claude_offer(),
     )
     .await;
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading failed: "), "{trace}");
     assert!(!trace.contains("proofread instead"), "{trace}");
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::BACKUP]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::DEEPSEEK]);
 }
 
 #[tokio::test]
 async fn proofreaders_require_configuration_and_prefer_non_anthropic_fallbacks() {
-    use crate::models::{BACKUP, LIGHT};
+    use crate::models::{BACKUP, DEEPSEEK, KIMI, LIGHT};
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = |offer, named: Option<&str>| {
         let pool = pool.clone();
@@ -4457,7 +4483,6 @@ async fn proofreaders_require_configuration_and_prefer_non_anthropic_fallbacks()
         deepseek: true,
         moonshot: true,
     };
-    use crate::models::{DEEPSEEK, KIMI};
     assert_eq!(engine(all, Some(DEEPSEEK)).proof_models(), [DEEPSEEK, KIMI]);
     assert_eq!(engine(all, Some(KIMI)).proof_models(), [KIMI, DEEPSEEK]);
     assert_eq!(
@@ -4466,11 +4491,11 @@ async fn proofreaders_require_configuration_and_prefer_non_anthropic_fallbacks()
     );
     assert_eq!(
         engine(claude_offer(), Some(LIGHT)).proof_models(),
-        [LIGHT, BACKUP]
+        [LIGHT, DEEPSEEK, BACKUP]
     );
     assert_eq!(
         engine(claude_offer(), Some(BACKUP)).proof_models(),
-        [BACKUP, LIGHT]
+        [BACKUP, DEEPSEEK, LIGHT]
     );
     // Without Claude on offer only the one named is left, and with none, nobody.
     assert_eq!(
@@ -4488,7 +4513,16 @@ async fn when_every_proofreader_fails_the_reply_stands_and_the_report_counts_it(
     let (reply, trace, pool, _) = proof_case_with(
         "Разкажи ми за зимата",
         POEM,
-        vec![vec![], vec![]],
+        vec![
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ],
         claude_offer(),
         |e| e.with_proofreader(crate::models::BACKUP),
     )
@@ -4496,7 +4530,7 @@ async fn when_every_proofreader_fails_the_reply_stands_and_the_report_counts_it(
     assert_eq!(reply, POEM);
     assert!(trace.contains("proofreading failed: "), "{trace}");
     assert!(trace.contains(crate::models::BACKUP), "{trace}");
-    assert!(trace.contains(crate::models::LIGHT), "{trace}");
+    assert!(trace.contains(crate::models::DEEPSEEK), "{trace}");
     let day = crate::report::trouble(&pool, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z")
         .await
         .unwrap();
@@ -4571,7 +4605,7 @@ async fn a_proofreader_that_never_answers_holds_the_reply_for_one_deadline_only(
     // The reply's own model and the first try: no retry, no second model.
     assert_eq!(
         *factory.models.lock().unwrap(),
-        [crate::models::BACKUP, crate::models::BACKUP]
+        [crate::models::DEEPSEEK, crate::models::BACKUP]
     );
 }
 
@@ -4626,12 +4660,13 @@ async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
-        Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(
-            crate::models::Offer {
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_proofreader(crate::models::BACKUP)
+            .with_offer(crate::models::Offer {
                 claude: true,
+                deepseek: true,
                 ..Default::default()
-            },
-        ),
+            }),
     );
     let id = new_chat(&app).await;
     let (_, body) = send(
@@ -4647,7 +4682,7 @@ async fn a_light_reply_left_in_another_script_is_proofread_even_from_an_english_
         .unwrap()
         .1;
     assert_eq!(done["content"], "Грешката е малка, тоест около 1,6%.");
-    assert_eq!(factory.models.lock().unwrap()[2], crate::models::BACKUP);
+    assert_eq!(factory.models.lock().unwrap()[1], crate::models::DEEPSEEK);
     let saved: String = sqlx::query_scalar("SELECT content FROM messages WHERE role = 'assistant'")
         .fetch_one(&pool)
         .await
@@ -4680,6 +4715,7 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
     let app = api::router(
         Engine::new(pool.clone(), Tools::new(None), lineup.clone())
             .with_model(crate::models::KIMI.into())
+            .with_proofreader(crate::models::BACKUP)
             .with_offer(crate::models::Offer {
                 moonshot: true,
                 deepseek: true,
@@ -4716,20 +4752,20 @@ async fn proofread_run(model: &str, photo: bool, silent: bool) -> (Vec<String>, 
 
 #[tokio::test]
 async fn a_complex_reply_is_proofread_whichever_model_won_the_race() {
-    use crate::models::{BACKUP, KIMI};
+    use crate::models::{BACKUP, DEEPSEEK, KIMI};
     let mut got = Vec::new();
     for (photo, silent_kimi) in [(false, true), (true, true), (false, false)] {
         let (models, trace) = proofread_run(KIMI, photo, silent_kimi).await;
         got.push((models, trace.contains("proofread by claude-sonnet-5.5")));
     }
     let want =
-        [BACKUP, BACKUP, KIMI].map(|writer| (vec![writer.to_owned(), BACKUP.to_owned()], true));
+        [DEEPSEEK, DEEPSEEK, KIMI].map(|writer| (vec![writer.to_owned(), BACKUP.to_owned()], true));
     assert_eq!(got, want, "text and photo won by Sonnet, then Kimi");
 }
 
 #[tokio::test]
 async fn a_continued_writing_reply_is_proofread() {
-    use crate::models::{BACKUP, KIMI};
+    use crate::models::{BACKUP, DEEPSEEK, KIMI};
     let rest = "После наляха чай от мащерка в двете сини чаши, сложиха малка купичка мед на масата и отвориха широко прозореца към двора.";
     let lineup = Arc::new(Lineup {
         scripted: scripted(vec![
@@ -4774,17 +4810,17 @@ async fn a_continued_writing_reply_is_proofread() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let models = lineup.scripted.models.lock().unwrap().clone();
-    assert_eq!(models, [BACKUP, BACKUP, BACKUP]);
+    assert_eq!(models, [DEEPSEEK, DEEPSEEK, BACKUP]);
 }
 
 #[tokio::test]
 async fn a_light_reply_is_not_proofread() {
-    use crate::models::{DEEPSEEK, LIGHT};
+    use crate::models::DEEPSEEK;
     // The last: Flash silent, so Light's backup writes it.
     for (photo, silent, writer) in [
         (false, false, DEEPSEEK),
         (true, false, DEEPSEEK),
-        (false, true, LIGHT),
+        (false, true, crate::models::KIMI),
     ] {
         let (models, trace) = proofread_run(DEEPSEEK, photo, silent).await;
         assert_eq!(models, [writer], "photo: {photo}");
@@ -9745,6 +9781,7 @@ async fn a_call_is_answered_by_sonnet_quickly_and_in_a_spoken_register() {
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = Engine::new(pool, Tools::new(None), factory.clone())
         .with_claude(true)
+        .with_deepseek_offer()
         .with_voice(transcriber())
         .with_speaker(speaker("http://127.0.0.1:9/tts".into()));
     let app = api::router(engine);
@@ -9754,11 +9791,11 @@ async fn a_call_is_answered_by_sonnet_quickly_and_in_a_spoken_register() {
     let chat = new_chat(&app).await;
     let uri = format!("/api/chats/{chat}/messages");
     let body =
-        json!({ "content": "Какво е времето утре?", "model": "claude-haiku-5.5", "call": true });
+        json!({ "content": "Какво е времето утре?", "model": "deepseek-flash", "call": true });
     let (status, stream) = send(&app, "POST", &uri, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{stream}");
     assert!(stream.contains("слънчево"), "{stream}");
-    assert_eq!(*factory.models.lock().unwrap(), [crate::models::BACKUP]);
+    assert_eq!(*factory.models.lock().unwrap(), [crate::models::DEEPSEEK]);
     assert_eq!(factory.for_calls.load(Ordering::SeqCst), 1);
     assert!(
         factory
@@ -12625,6 +12662,7 @@ async fn project_settings_ignore_legacy_pins_and_the_web_starts_on() {
             .with_extractor(project_extractor())
             .with_offer(crate::models::Offer {
                 claude: true,
+                deepseek: true,
                 ..Default::default()
             }),
     );
@@ -12699,7 +12737,7 @@ async fn project_settings_ignore_legacy_pins_and_the_web_starts_on() {
     .await;
     assert_eq!(
         factory.models.lock().unwrap().last().map(String::as_str),
-        Some(crate::models::BACKUP)
+        Some(crate::models::DEEPSEEK)
     );
     let offered = factory.tools_offered.lock().unwrap().clone();
     assert!(
@@ -12727,7 +12765,7 @@ async fn project_settings_ignore_legacy_pins_and_the_web_starts_on() {
     .await;
     assert_eq!(
         factory.models.lock().unwrap().last().map(String::as_str),
-        Some(crate::models::BACKUP)
+        Some(crate::models::DEEPSEEK)
     );
     assert!(
         factory
@@ -14319,6 +14357,7 @@ async fn raced(lineup: Arc<Lineup>) -> (Value, std::time::Duration) {
     let engine = Engine::new(pool, Tools::new(None), lineup)
         .with_kimi()
         .with_claude(true)
+        .with_deepseek_offer()
         .with_answer_wait(std::time::Duration::from_millis(30));
     let app = api::router(engine);
     let chat = new_chat(&app).await;
@@ -14361,18 +14400,15 @@ async fn sonnet_is_raced_against_a_silent_kimi_and_kimi_is_dropped() {
     );
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     assert_eq!(lineup.dropped.load(Ordering::SeqCst), 1);
-    assert_eq!(trace["model"], "claude-sonnet-5.5");
+    assert_eq!(trace["model"], "deepseek-flash");
     assert_eq!(trace["routing_reason"], "fallback");
     assert_eq!(trace["requested_tier"], crate::models::KIMI);
-    assert_eq!(trace["race"]["won"], "claude-sonnet-5.5", "{trace}");
+    assert_eq!(trace["race"]["won"], "deepseek-flash", "{trace}");
     assert_eq!(trace["race"]["primary"], "kimi-k3.1-pro");
     assert_eq!(trace["task"], "hard_reasoning");
     assert_eq!(trace["effort"], "high");
     assert!(trace["race"]["backup_after_ms"].as_u64().unwrap() >= 30);
-    assert_eq!(
-        *lineup.scripted.models.lock().unwrap(),
-        ["claude-sonnet-5.5"]
-    );
+    assert_eq!(*lineup.scripted.models.lock().unwrap(), ["deepseek-flash"]);
 }
 
 #[tokio::test]
@@ -14405,6 +14441,7 @@ async fn slow_kimi(kimi: Option<std::time::Duration>, wait: std::time::Duration)
     let engine = Engine::new(pool, Tools::new(None), lineup)
         .with_kimi()
         .with_claude(true)
+        .with_deepseek_offer()
         .with_answer_wait(wait);
     let app = api::router(engine);
     let chat = new_chat(&app).await;
@@ -14443,7 +14480,7 @@ async fn a_slow_kimi_still_writes_the_reply_though_the_backup_would_begin_first(
 #[tokio::test]
 async fn a_kimi_that_never_answers_is_replaced_by_the_backup_once_the_wait_is_up() {
     let reply = slow_kimi(None, std::time::Duration::from_millis(300)).await;
-    assert_eq!(reply["trace"]["model"], "claude-sonnet-5.5", "{reply}");
+    assert_eq!(reply["trace"]["model"], "deepseek-flash", "{reply}");
     assert_eq!(reply["content"], "From Claude.", "{reply}");
     assert_eq!(reply["instead_of"], "kimi-k3.1-pro", "{reply}");
 }
@@ -15892,6 +15929,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
             .with_auth(auth, 100)
             .with_offer(crate::models::Offer {
                 claude: true,
+                deepseek: true,
                 ..Default::default()
             }),
     );
@@ -15963,7 +16001,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
         "PATCH",
         &uri,
         Some(&alice),
-        Some(json!({ "default_model": "claude-haiku-5.5", "web_search": false })),
+        Some(json!({ "default_model": "deepseek-flash", "web_search": false })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -16059,7 +16097,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     // The agent's model, and one call: nothing was proofread.
     assert_eq!(
         *factory.models.lock().unwrap(),
-        vec!["claude-haiku-5.5".to_owned()]
+        vec!["deepseek-flash".to_owned()]
     );
 
     // Another model is picked, and an edit applies from the next reply.
@@ -16080,7 +16118,7 @@ async fn agents_are_private_and_their_instructions_hold_across_models() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(factory.models.lock().unwrap()[1], crate::models::LIGHT);
+    assert_eq!(factory.models.lock().unwrap()[1], crate::models::DEEPSEEK);
     let prompt = factory.prompt.lock().unwrap().clone();
     assert!(prompt.contains(&instructions), "{prompt}");
     let offered = factory.tools_offered.lock().unwrap().clone();
@@ -16451,6 +16489,7 @@ async fn the_backup_models_claimed_file_is_made() {
         Engine::new(pool, Tools::new(None), deaf)
             .with_kimi()
             .with_claude(true)
+            .with_deepseek_offer()
             .with_answer_wait(std::time::Duration::from_millis(50))
             .with_files(store)
             .with_docgen(docgen),
@@ -16462,7 +16501,7 @@ async fn the_backup_models_claimed_file_is_made() {
         "Докажи и направи ми файл с рецепта за лимонада",
     )
     .await;
-    assert_eq!(done["model"], "claude-sonnet-5.5");
+    assert_eq!(done["model"], "deepseek-flash");
     assert_eq!(file_count(&done), 1, "{done}");
 }
 

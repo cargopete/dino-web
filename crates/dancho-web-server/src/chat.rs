@@ -1275,6 +1275,12 @@ impl Engine {
         self
     }
 
+    #[cfg(test)]
+    pub fn with_deepseek_offer(mut self) -> Self {
+        self.offer.deepseek = true;
+        self
+    }
+
     #[must_use]
     pub fn with_offer(mut self, offer: crate::models::Offer) -> Self {
         self.offer = offer;
@@ -1864,7 +1870,9 @@ impl Engine {
                 &text,
                 (&sources, &[]),
                 lang,
-                (model, &ask.model, &said),
+                // The level asked for is the route's first choice, not the model that
+                // answered: a writing reply that fell back to DeepSeek is still proofread.
+                (model, ask.route.requested.as_str(), &said),
                 (finished, ask.call),
                 &mut recorder,
             )

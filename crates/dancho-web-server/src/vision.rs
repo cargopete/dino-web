@@ -501,7 +501,7 @@ mod tests {
         );
         assert_eq!(pick(Some("off"), Some("a"), None).unwrap(), None);
         assert!(pick(Some("gemini"), Some("a"), None).is_err());
-        assert_eq!(pick(None, None).unwrap(), None);
+        assert_eq!(pick(None, None, None).unwrap(), None);
         assert_eq!(pick(None, Some("a"), None).unwrap(), None);
         assert_eq!(
             pick(Some("anthropic"), Some("a"), None).unwrap(),
