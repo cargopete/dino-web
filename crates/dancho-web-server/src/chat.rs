@@ -2646,6 +2646,7 @@ impl Engine {
             prompt.push_str(&panel_rule(&listed, open.as_ref()));
             tools.extend(panel_definitions());
         }
+        prompt.push_str(SAVED_MATERIAL_RULE);
         if ask.research {
             match &ask.plan {
                 // The plan comes first, so the person can change it before minutes
@@ -5340,18 +5341,32 @@ impl Engine {
     ) -> Result<(String, String), String> {
         use std::fmt::Write as _;
 
+        let wanted = call.arguments["title"]
+            .as_str()
+            .or_else(|| call.arguments["id"].as_str())
+            .unwrap_or_default()
+            .trim();
+        if let Some(found) = self.panel_document_text(who, wanted).await? {
+            return Ok(found);
+        }
         let (Some(files), Some(extractor)) = (&self.files, &self.extractor) else {
             return Err("documents are not available".into());
         };
-        let wanted = call.arguments["title"].as_str().unwrap_or_default();
         let kinds = [crate::docs::DOCX, crate::docs::PPTX, crate::docs::XLSX];
+        let made_file = self.made_file(who, wanted, made, &kinds).await;
+        if wanted.is_empty()
+            && made_file
+                .as_ref()
+                .is_err_and(|e| e.starts_with("none has been made"))
+            && let Some(found) = self.latest_panel_document(who).await?
+        {
+            return Ok(found);
+        }
         let (id, title, media_type) =
-            self.made_file(who, wanted, made, &kinds)
-                .await
-                .map_err(|e| match e.strip_prefix("none has been made") {
-                    Some(_) => "no document, deck or spreadsheet has been made in this chat".into(),
-                    None => e,
-                })?;
+            made_file.map_err(|e| match e.strip_prefix("none has been made") {
+                Some(_) => "no document, deck or spreadsheet has been made in this chat".to_owned(),
+                None => e,
+            })?;
         let (id, media_type) = (&id, &media_type);
         let name = crate::docs::filename(&title, media_type);
         let (text, cut) = extractor
@@ -5389,6 +5404,62 @@ impl Engine {
             );
         }
         Ok((name.clone(), read))
+    }
+
+    /// A document shown beside the chat (`write_document`), by id or title, or
+    /// the latest one when neither is given. None when this chat has no such
+    /// document, so made files are tried.
+    async fn panel_document_text(
+        &self,
+        (user, chat): (&str, &str),
+        wanted: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let listed = crate::canvas::listed(&self.pool, user, chat)
+            .await
+            .map_err(|e| e.to_string())?;
+        // With no title, a downloadable file made in this chat keeps precedence.
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let found = listed.iter().find(|(id, title, _)| {
+            id == wanted || title.trim().to_lowercase() == wanted.to_lowercase()
+        });
+        let Some((id, _, _)) = found else {
+            return Ok(None);
+        };
+        self.panel_document_by_id((user, chat), id).await
+    }
+
+    async fn latest_panel_document(
+        &self,
+        who: (&str, &str),
+    ) -> Result<Option<(String, String)>, String> {
+        let listed = crate::canvas::listed(&self.pool, who.0, who.1)
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some((id, _, _)) = listed.first() else {
+            return Ok(None);
+        };
+        self.panel_document_by_id(who, id).await
+    }
+
+    async fn panel_document_by_id(
+        &self,
+        (user, chat): (&str, &str),
+        id: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let Some((title, markdown, _)) = crate::canvas::newest(&self.pool, (user, chat), id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
+            title.clone(),
+            format!(
+                "[Document «{title}» beside the chat, as it now stands.]\n{markdown}\n[End of «{title}»]"
+            ),
+        )))
     }
 
     /// Draws or edits one picture, stores it, and spends one from the allowance.
@@ -6197,8 +6268,8 @@ fn drop_found_passages(payload: &mut Value) {
 /// saved history. To change a deck, a model copied its last `make_slides`
 /// call, elision marker and all, and the reply ran out of time remaking it.
 fn point_to_kept_outlines(payload: &mut Value) {
-    let pointed = |arguments: &Value| {
-        let mut short = json!({ "outline": OUTLINE_KEPT });
+    let pointed = |tool: &str, arguments: &Value| {
+        let mut short = json!({ "outline": kept_note(tool) });
         if let Some(title) = arguments["title"].as_str() {
             short["title"] = json!(title);
         }
@@ -6219,6 +6290,7 @@ fn point_to_kept_outlines(payload: &mut Value) {
             if !function["name"].as_str().is_some_and(writes_file) {
                 continue;
             }
+            let tool = function["name"].as_str().unwrap_or_default().to_owned();
             let Some(arguments) = function["arguments"]
                 .as_str()
                 .and_then(|a| serde_json::from_str::<Value>(a).ok())
@@ -6228,18 +6300,19 @@ fn point_to_kept_outlines(payload: &mut Value) {
             if dancho_model::holds_elided_marker(&arguments)
                 && let Some(slot) = function.get_mut("arguments")
             {
-                *slot = json!(pointed(&arguments).to_string());
+                *slot = json!(pointed(&tool, &arguments).to_string());
             }
         }
         // Anthropic: a tool_use block's input is an object.
         let blocks = message.get_mut("content").and_then(Value::as_array_mut);
         for block in blocks.into_iter().flatten() {
+            let tool = block["name"].as_str().unwrap_or_default().to_owned();
             if block["type"] == "tool_use"
                 && block["name"].as_str().is_some_and(writes_file)
                 && dancho_model::holds_elided_marker(&block["input"])
                 && let Some(input) = block.get_mut("input")
             {
-                *input = pointed(input);
+                *input = pointed(&tool, input);
             }
         }
     }
@@ -6433,6 +6506,52 @@ fn page_key(raw: &str) -> Option<String> {
     })
 }
 
+/// A model copying an earlier `write_document` call from saved history may
+/// carry over the outline note that stands for the kept text, while still
+/// giving the whole new text in markdown. outline is not an argument of
+/// the document tools, so such a note changes nothing and is ignored.
+fn placeholder_only_in_unused_outline(call: &ToolCall) -> bool {
+    if !matches!(call.name.as_str(), WRITE_DOCUMENT | EDIT_DOCUMENT) {
+        return false;
+    }
+    let Some(fields) = call.arguments.as_object() else {
+        return false;
+    };
+    let marked = |value: &Value| {
+        dancho_model::holds_elided_marker(value)
+            || holds_text(value, OUTLINE_KEPT)
+            || holds_text(value, EDIT_KEPT)
+    };
+    if !fields.get("outline").is_some_and(marked) {
+        return false;
+    }
+    if fields
+        .iter()
+        .any(|(key, value)| key != "outline" && marked(value))
+    {
+        return false;
+    }
+    let filled = |key: &str| {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+    };
+    match call.name.as_str() {
+        WRITE_DOCUMENT => filled("markdown") || filled("content"),
+        _ => fields
+            .get("edits")
+            .and_then(Value::as_array)
+            .is_some_and(|edits| {
+                !edits.is_empty()
+                    && edits.iter().all(|edit| {
+                        edit["find"].as_str().is_some_and(|f| !f.is_empty())
+                            && edit["replace"].is_string()
+                    })
+            }),
+    }
+}
+
 fn writes_file(tool: &str) -> bool {
     matches!(
         tool,
@@ -6442,7 +6561,21 @@ fn writes_file(tool: &str) -> bool {
             | MAKE_SPREADSHEET
             | EDIT_SLIDES
             | WRITE_DOCUMENT
+            | EDIT_DOCUMENT
     )
+}
+
+/// What stands in saved history for an earlier `edit_document` call whose
+/// arguments were hollowed out. Unlike a deck's outline, the text it added is
+/// still in the person's own messages, so the note says to copy it from there.
+const EDIT_KEPT: &str = "(this edit was applied and is kept in the document; its text is not                          repeated here. For a new edit, copy the text to add from the person's                          messages in this chat, word for word, and never copy this note)";
+
+fn kept_note(tool: &str) -> &'static str {
+    if tool == EDIT_DOCUMENT {
+        EDIT_KEPT
+    } else {
+        OUTLINE_KEPT
+    }
 }
 
 /// `spec`, a deck's kept outline, with the changes `edits` asks for. Slides
@@ -6631,8 +6764,10 @@ fn refusal(
 ) -> Option<&'static str> {
     // Long arguments are hollowed out in saved history, and a model may copy
     // the placeholder into a new call: a memory note would be overwritten with it.
-    let copied = dancho_model::holds_elided_marker(&call.arguments)
-        || holds_text(&call.arguments, OUTLINE_KEPT);
+    let copied = (dancho_model::holds_elided_marker(&call.arguments)
+        || holds_text(&call.arguments, OUTLINE_KEPT)
+        || holds_text(&call.arguments, EDIT_KEPT))
+        && !placeholder_only_in_unused_outline(call);
     if copied && writes_file(&call.name) {
         return Some(
             "an argument holds the placeholder left in your history where a file's outline \
@@ -6644,8 +6779,9 @@ fn refusal(
     if copied {
         return Some(
             "an argument holds the placeholder left where an earlier call was shortened; \
-                     nothing was made or changed. Write every argument out in full, in your own \
-                     words where the earlier text is gone, and call again",
+             nothing was made or changed. Write every argument out in full and call again, \
+             copying the person's own text from their messages in this chat word for word \
+             where the earlier text is gone",
         );
     }
     let over = match call.name.as_str() {
@@ -7035,6 +7171,10 @@ fn panel_definitions() -> [ToolDefinition; 2] {
 
 /// The chat's documents, and the one open beside it in full, so "this" and
 /// "the second section" can be changed by exact passages.
+/// Study material the person pasted or attached stays in the chat even when
+/// writing it into a document failed, so summaries and tests use all of it.
+const SAVED_MATERIAL_RULE: &str = "\n\nWhen the person asks about material they saved, sent or      kept for later, such as topics pasted one by one for an exam, the saved material is      everything they wrote or pasted in this chat, together with every document in this chat      and every attached file. A summary of it covers all of it, including parts that were not      written into a document or that a document tool failed to save; do not leave a pasted      part out because it is missing from a document, and do not say it was not saved. The      pasted messages are still in this conversation: use them. When the person asks to be      tested, for example Тествай ме, ask one question at a time and grade each answer before      the next question, unless they ask for a full test or a set of questions at once.";
+
 fn panel_rule(listed: &[(String, String, i64)], open: Option<&(&str, String, String)>) -> String {
     use std::fmt::Write as _;
 
@@ -7221,7 +7361,8 @@ fn read_document_definition() -> ToolDefinition {
         name: READ_DOCUMENT.into(),
         description:
             "Read a document, deck or spreadsheet you made earlier in this chat, as it now \
-                      stands, before adding to it or changing it. Without a title, the \
+                      stands, before adding to it or changing it. This includes a document \
+                      written beside the chat with write_document, by its title or id. Without a title, the \
                       latest one. When the person goes on with something you put in one, such \
                       as the next part of a story, offer to add it."
                 .into(),
@@ -8479,6 +8620,81 @@ pub(crate) mod tests {
             history[0]["content"],
             format!("{FORUM_GONE}\n\n[The person's question:]\nВъпрос")
         );
+    }
+
+    fn call(name: &str, arguments: Value) -> ToolCall {
+        ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments,
+        }
+    }
+
+    #[test]
+    fn an_earlier_document_edit_points_back_to_the_persons_text_in_saved_history() {
+        let hollow = "[dino elided 11000 bytes of this earlier argument. The call ran as sent; read the file if you need what it wrote.]";
+        let edit = json!({ "id": "doc1", "edits": [{ "find": "Край.", "replace": hollow }] });
+        let mut qwen = json!([{ "role": "assistant", "content": "", "tool_calls": [
+            { "id": "a", "type": "function", "function": { "name": "edit_document", "arguments": edit.to_string() } }
+        ]}]);
+        point_to_kept_outlines(&mut qwen);
+        let pointed: Value = serde_json::from_str(
+            qwen[0]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pointed, json!({ "outline": EDIT_KEPT }));
+        assert!(!dancho_model::holds_elided_marker(&pointed));
+
+        let mut anthropic = json!([{ "role": "assistant", "content": [
+            { "type": "tool_use", "id": "a", "name": "edit_document", "input": edit }
+        ]}]);
+        point_to_kept_outlines(&mut anthropic);
+        assert_eq!(
+            anthropic[0]["content"][0]["input"],
+            json!({ "outline": EDIT_KEPT })
+        );
+
+        // Copying the raw marker into the new edit's text is still refused, and
+        // the refusal tells the model to copy the person's text, not reword it.
+        let copied = call(
+            "edit_document",
+            json!({ "id": "doc1", "edits": [{ "find": "Край.", "replace": hollow }] }),
+        );
+        assert!(!placeholder_only_in_unused_outline(&copied));
+        let note = call(
+            "edit_document",
+            json!({ "id": "doc1", "outline": EDIT_KEPT }),
+        );
+        assert!(!placeholder_only_in_unused_outline(&note));
+        // The note beside a real edit changes nothing.
+        let real = call(
+            "edit_document",
+            json!({ "id": "doc1", "outline": EDIT_KEPT, "edits": [{ "find": "Край.", "replace": "Тема 6." }] }),
+        );
+        assert!(placeholder_only_in_unused_outline(&real));
+    }
+
+    #[test]
+    fn a_kept_outline_note_beside_a_documents_text_does_not_refuse_it() {
+        let write = call(
+            "write_document",
+            json!({ "title": "Тема 5", "outline": OUTLINE_KEPT, "markdown": "# Тема 5\n\nТекст." }),
+        );
+        assert!(placeholder_only_in_unused_outline(&write));
+        let empty = call(
+            "write_document",
+            json!({ "title": "Тема 5", "outline": OUTLINE_KEPT, "markdown": " " }),
+        );
+        assert!(!placeholder_only_in_unused_outline(&empty));
+        let marked = call(
+            "write_document",
+            json!({ "outline": OUTLINE_KEPT, "markdown": OUTLINE_KEPT }),
+        );
+        assert!(!placeholder_only_in_unused_outline(&marked));
+        let slides = call("make_slides", json!({ "outline": OUTLINE_KEPT }));
+        assert!(!placeholder_only_in_unused_outline(&slides));
     }
 
     #[test]
