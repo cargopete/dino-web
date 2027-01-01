@@ -669,7 +669,7 @@ dependencies = [
 [[package]]
 name = "dino-browser"
 version = "0.1.0"
-source = "git+ssh://git@github.com/cargopete/dino-code.git?rev=7715cf017c038817def07ced367ea089be535fd9#7715cf017c038817def07ced367ea089be535fd9"
+source = "git+ssh://git@github.com/cargopete/dino-code.git?rev=c6bcd507d598e126c1ab0da96e1b6a8752ec6144#c6bcd507d598e126c1ab0da96e1b6a8752ec6144"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -685,7 +685,7 @@ dependencies = [
 [[package]]
 name = "dino-model"
 version = "0.1.0"
-source = "git+ssh://git@github.com/cargopete/dino-code.git?rev=7715cf017c038817def07ced367ea089be535fd9#7715cf017c038817def07ced367ea089be535fd9"
+source = "git+ssh://git@github.com/cargopete/dino-code.git?rev=c6bcd507d598e126c1ab0da96e1b6a8752ec6144#c6bcd507d598e126c1ab0da96e1b6a8752ec6144"
 dependencies = [
  "async-stream",
  "dino-protocol",
@@ -701,7 +701,7 @@ dependencies = [
 [[package]]
 name = "dino-protocol"
 version = "0.1.0"
-source = "git+ssh://git@github.com/cargopete/dino-code.git?rev=7715cf017c038817def07ced367ea089be535fd9#7715cf017c038817def07ced367ea089be535fd9"
+source = "git+ssh://git@github.com/cargopete/dino-code.git?rev=c6bcd507d598e126c1ab0da96e1b6a8752ec6144#c6bcd507d598e126c1ab0da96e1b6a8752ec6144"
 dependencies = [
  "serde",
  "serde_json",
