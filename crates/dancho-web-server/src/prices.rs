@@ -29,7 +29,7 @@ const fn billed(input: f64, cached_input: f64, output: f64) -> Price {
     }
 }
 
-const PRICES: [(&str, Price); 9] = [
+const PRICES: [(&str, Price); 8] = [
     // Keep historical variants priced for saved traces.
     ("kimi-k3.1-pro-highspeed", billed(4.00, 0.20, 20.00)),
     ("kimi-k3.1-pro", billed(2.00, 0.20, 10.00)),
@@ -38,7 +38,6 @@ const PRICES: [(&str, Price); 9] = [
     ("deepseek-flash", billed(0.30, 0.006, 1.20)),
     ("claude-haiku-5.5", billed(0.10, 0.01, 0.50)),
     ("claude-sonnet-5.5", billed(2.00, 0.20, 10.00)),
-    ("claude-sonnet-5.6", billed(2.00, 0.20, 10.00)),
     ("claude-opus-5.5", billed(4.00, 0.20, 20.00)),
     // The Token Plan is a flat monthly fee: this is what the tokens would have
     // cost, not what they did.

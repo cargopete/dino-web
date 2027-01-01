@@ -4,40 +4,14 @@ use dancho_protocol::ModelProfile;
 pub const KIMI: &str = "kimi-k3.1-pro";
 pub const MOONSHOT_API_BASE: &str = "https://api.moonshot.ai/v1";
 pub const BACKUP: &str = "claude-sonnet-5.5";
-/// Sonnet 5.6 is the ceiling: no Opus is routed.
-pub const SONNET: &str = "claude-sonnet-5.6";
 pub const LIGHT: &str = "claude-haiku-5.5";
 pub const DEEPSEEK: &str = "deepseek-flash";
 pub const DEEPSEEK_API_BASE: &str = "https://api.deepseek.com/v1";
 
 pub fn profile(key: &str) -> Option<ModelProfile> {
-    if key == SONNET {
-        let mut profile = dancho_model::builtin_profile(BACKUP)?;
-        profile.key = SONNET.into();
-        profile.provider_model = "claude-sonnet-5-6".into();
-        profile.display_name = "Claude Sonnet 5.6".into();
-        profile.context_window_tokens = Some(1_000_000);
-        return Some(profile);
-    }
-    if key == BACKUP {
-        let mut profile = dancho_model::builtin_profile(BACKUP)?;
-        profile.provider_model = "claude-sonnet-5-6".into();
-        return Some(profile);
-    }
     match key {
-        KIMI | LIGHT | DEEPSEEK => dancho_model::builtin_profile(key),
+        KIMI | BACKUP | LIGHT | DEEPSEEK => dancho_model::builtin_profile(key),
         _ => None,
-    }
-}
-
-/// Provider-documented input windows, checked 2027-01-01 against the model lists.
-pub fn context_window(key: &str) -> u32 {
-    match key {
-        KIMI | DEEPSEEK => 1_048_576,
-        LIGHT | SONNET | BACKUP => 1_000_000,
-        _ => profile(key)
-            .and_then(|p| p.context_window_tokens)
-            .unwrap_or(0),
     }
 }
 
@@ -51,7 +25,7 @@ pub struct Offer {
 pub fn routable(key: &str, offer: Offer) -> bool {
     match key {
         KIMI => offer.moonshot,
-        BACKUP | LIGHT | SONNET => offer.claude,
+        BACKUP | LIGHT => offer.claude,
         DEEPSEEK => offer.deepseek,
         _ => false,
     }

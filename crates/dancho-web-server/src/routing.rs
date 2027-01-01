@@ -1,5 +1,5 @@
 //! Classify each turn independently of legacy request fields and saved pins.
-use crate::models::{self, DEEPSEEK, KIMI, LIGHT, Offer, SONNET};
+use crate::models::{self, DEEPSEEK, KIMI, Offer};
 use dancho_protocol::ReasoningEffort::{self, High, Low, Medium};
 use serde::{Deserialize, Serialize};
 
@@ -88,26 +88,13 @@ fn classify(text: &str, previous: Option<Task>) -> (Task, ReasoningEffort) {
     (QuickQa, Low)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Tier {
-    Light,
-    Writing,
-    LongDoc,
-    Vision,
-    Voice,
-}
-
 pub struct Route {
     pub task: Task,
-    pub tier: Tier,
     pub requested: String,
     pub reason: Reason,
     effort: ReasoningEffort,
     chain: Vec<String>,
     pub long: bool,
-    pub history_tokens: u32,
-    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,52 +112,6 @@ pub struct Context {
     pub images: bool,
     pub documents: bool,
     pub research: bool,
-    /// Estimated tokens of the chat history plus this turn.
-    pub history_tokens: u32,
-}
-
-fn looks_like_exam(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    [
-        "exam",
-        "quiz",
-        "изпит",
-        "тест",
-        "обобщи",
-        "summary",
-        "summarise",
-        "summarize",
-    ]
-    .iter()
-    .any(|word| lower.contains(word))
-}
-
-/// Keep models whose window holds the history. If the preferred model is too
-/// small, move to one with a larger window instead of dropping early messages.
-fn fit_context(chain: Vec<String>, history_tokens: u32, notes: &mut Vec<String>) -> Vec<String> {
-    if history_tokens == 0 {
-        return chain;
-    }
-    let fits = |key: &str| models::context_window(key) > history_tokens.saturating_add(8_000);
-    let kept: Vec<String> = chain.iter().filter(|key| fits(key)).cloned().collect();
-    if kept.len() != chain.len() {
-        for key in &chain {
-            if !fits(key) {
-                notes.push(format!(
-                    "{key} skipped: history about {history_tokens} tokens exceeds its {} token window",
-                    models::context_window(key)
-                ));
-            }
-        }
-    }
-    if kept.is_empty() {
-        let mut widest = chain;
-        widest.sort_by_key(|key| std::cmp::Reverse(models::context_window(key)));
-        notes.push("history exceeds every routed window; using the largest window".into());
-        widest
-    } else {
-        kept
-    }
 }
 
 impl Route {
@@ -179,25 +120,13 @@ impl Route {
         if context.research || (context.documents && task == QuickQa) {
             (task, effort) = (Research, Medium);
         }
-        let tier = if call {
-            Tier::Voice
-        } else if context.images {
-            Tier::Vision
-        } else if context.documents || looks_like_exam(text) {
-            Tier::LongDoc
-        } else if task == QuickQa {
-            Tier::Light
-        } else {
-            Tier::Writing
-        };
-        if tier == Tier::Voice {
+        let order: &[&str] = if call {
             effort = Low;
-        }
-        let order: &[&str] = match tier {
-            Tier::Vision => &[DEEPSEEK, LIGHT, SONNET, KIMI],
-            Tier::Voice | Tier::Light | Tier::Writing | Tier::LongDoc => {
-                &[LIGHT, DEEPSEEK, KIMI, SONNET]
-            }
+            &[DEEPSEEK, KIMI]
+        } else if task == QuickQa {
+            &[DEEPSEEK, KIMI]
+        } else {
+            &[KIMI, DEEPSEEK]
         };
         let available = |key: &&str| {
             models::routable(key, offer)
@@ -220,75 +149,14 @@ impl Route {
         } else {
             Reason::Automatic
         };
-        let mut notes = Vec::new();
-        if tier == Tier::LongDoc {
-            chain = fit_context(chain, context.history_tokens, &mut notes);
-        }
-        if chain.is_empty() {
-            return None;
-        }
         Some(Self {
             task,
-            tier,
             requested: order[0].to_owned(),
             reason,
             effort,
             chain,
             long: !call && (context.documents || task == WritingReports),
-            history_tokens: context.history_tokens,
-            notes,
         })
-    }
-
-    /// Drop providers whose breaker is open or whose daily spend cap is reached.
-    /// If that would empty the chain, keep it so a reply is still attempted.
-    pub fn apply_limits(
-        &mut self,
-        breaker: &crate::breaker::Breaker,
-        spent: &[(crate::breaker::Provider, f64)],
-    ) {
-        let mut kept = Vec::new();
-        for key in &self.chain {
-            let Some(provider) = crate::breaker::Provider::of(key) else {
-                kept.push(key.clone());
-                continue;
-            };
-            if !breaker.peek(provider) {
-                self.notes.push(format!(
-                    "{key} skipped: {} breaker {}",
-                    provider.name(),
-                    breaker.status(provider)
-                ));
-                continue;
-            }
-            if let Some(cap) = crate::breaker::daily_cap(provider) {
-                let used = spent
-                    .iter()
-                    .find(|(p, _)| *p == provider)
-                    .map_or(0.0, |(_, usd)| *usd);
-                if used >= cap {
-                    self.notes.push(format!(
-                        "{key} skipped: {} daily spend ${used:.4} reached cap ${cap:.4}",
-                        provider.name()
-                    ));
-                    continue;
-                }
-            }
-            kept.push(key.clone());
-        }
-        if kept.is_empty() {
-            self.notes
-                .push("every provider is limited; keeping the chain".into());
-        } else {
-            self.chain = kept;
-        }
-        if self.chain.first().map(String::as_str) != Some(self.requested.as_str()) {
-            self.reason = Reason::Fallback;
-        }
-    }
-
-    pub fn chain(&self) -> &[String] {
-        &self.chain
     }
 
     pub fn first(&self) -> &str {
@@ -347,14 +215,8 @@ mod tests {
             let route = Route::select(&case.prompt, Context::default(), FULL, false).unwrap();
             assert_eq!(route.task, case.bucket, "{}", case.id);
             assert_eq!(
-                route.chain.first().map(String::as_str),
-                Some(case.expected_model.as_str()),
-                "{}",
-                case.id
-            );
-            assert_eq!(
-                route.chain.get(1).map(String::as_str),
-                Some(case.fallback.as_str()),
+                route.chain,
+                [case.expected_model, case.fallback],
                 "{}",
                 case.id
             );
@@ -431,7 +293,7 @@ mod tests {
                         offer,
                         false,
                     );
-                    assert_eq!(route.is_some(), mask != 0);
+                    assert_eq!(route.is_some(), mask & 6 != 0);
                     if let Some(route) = route {
                         let mut next = Some(route.first());
                         for key in &route.chain {
@@ -439,7 +301,6 @@ mod tests {
                             assert!(match key.as_str() {
                                 KIMI => offer.moonshot,
                                 DEEPSEEK => offer.deepseek,
-                                LIGHT | SONNET => offer.claude,
                                 _ => false,
                             });
                             assert!(!images || models::profile(key).unwrap().image_input);
@@ -476,21 +337,22 @@ mod tests {
                 assert_eq!(route.first(), key);
                 assert_eq!(route.reason == Reason::Fallback, route.requested != key);
             }
-            let claude_only = Route::select(
-                text,
-                Context::default(),
-                Offer {
-                    claude: true,
-                    ..Offer::default()
-                },
-                false,
-            )
-            .unwrap();
-            assert_eq!(claude_only.first(), LIGHT);
+            assert!(
+                Route::select(
+                    text,
+                    Context::default(),
+                    Offer {
+                        claude: true,
+                        ..Offer::default()
+                    },
+                    false
+                )
+                .is_none()
+            );
         }
         let call = Route::select("prove", Context::default(), FULL, true).unwrap();
-        assert_eq!(call.chain, [LIGHT, DEEPSEEK, KIMI, SONNET]);
-        assert_eq!(call.tier, Tier::Voice);
+        assert_eq!(call.chain, [DEEPSEEK, KIMI]);
+        assert_eq!(call.reason, Reason::Override);
         assert_eq!(call.effort, Low);
         let project = Route::select(
             "hi",
@@ -504,144 +366,7 @@ mod tests {
         .unwrap();
         assert_eq!(project.task, Research);
         assert!(project.long);
-        assert_eq!(project.first(), LIGHT);
-        assert_eq!(project.tier, Tier::LongDoc);
+        assert_eq!(project.first(), KIMI);
         assert!(models::long_output_tokens(project.next(KIMI).unwrap()).is_some());
-    }
-}
-
-#[cfg(test)]
-mod smart_routing_tests {
-    use super::*;
-
-    const FULL: Offer = Offer {
-        claude: true,
-        deepseek: true,
-        moonshot: true,
-    };
-
-    #[test]
-    fn sonnet_5_6_is_the_ceiling_and_opus_is_never_routed() {
-        assert_eq!(
-            models::profile(SONNET).unwrap().provider_model,
-            "claude-sonnet-5-6"
-        );
-        assert_eq!(
-            models::profile(LIGHT).unwrap().provider_model,
-            "claude-haiku-5-5"
-        );
-        let prompts = [
-            "hi",
-            "Напиши есе за зимата",
-            "Обобщи темите за изпита",
-            "prove the theorem",
-            "Write SQL",
-        ];
-        for text in prompts {
-            for call in [false, true] {
-                for documents in [false, true] {
-                    for images in [false, true] {
-                        let route = Route::select(
-                            text,
-                            Context {
-                                images,
-                                documents,
-                                ..Context::default()
-                            },
-                            FULL,
-                            call,
-                        )
-                        .unwrap();
-                        for key in route.chain() {
-                            assert!(!key.contains("opus"), "{key} routed for {text}");
-                            assert!(
-                                [LIGHT, DEEPSEEK, KIMI, SONNET].contains(&key.as_str()),
-                                "{key}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn long_doc_history_past_a_window_moves_to_a_larger_window() {
-        // Every routed window is about a million tokens, so only a history past
-        // Claude's 1,000,000 moves off it. Kimi and DeepSeek hold 1,048,576.
-        let small = Route::select(
-            "Обобщи темите за изпита",
-            Context {
-                history_tokens: 70_000,
-                ..Context::default()
-            },
-            FULL,
-            false,
-        )
-        .unwrap();
-        assert_eq!(small.tier, Tier::LongDoc);
-        assert_eq!(small.chain(), [LIGHT, DEEPSEEK, KIMI, SONNET]);
-
-        let big = Route::select(
-            "Обобщи темите за изпита",
-            Context {
-                history_tokens: 1_000_000,
-                ..Context::default()
-            },
-            FULL,
-            false,
-        )
-        .unwrap();
-        assert_eq!(big.tier, Tier::LongDoc);
-        assert_eq!(big.chain(), [DEEPSEEK, KIMI]);
-        assert!(
-            big.notes
-                .iter()
-                .any(|n| n.contains("claude-haiku-5.5 skipped"))
-        );
-        assert!(
-            big.notes
-                .iter()
-                .any(|n| n.contains("claude-sonnet-5.6 skipped"))
-        );
-
-        let over = Route::select(
-            "Обобщи темите за изпита",
-            Context {
-                history_tokens: 2_000_000,
-                ..Context::default()
-            },
-            FULL,
-            false,
-        )
-        .unwrap();
-        assert!(!over.chain().is_empty());
-        assert!(over.notes.iter().any(|n| n.contains("largest window")));
-    }
-}
-
-#[cfg(test)]
-mod limit_tests {
-    use super::*;
-
-    #[test]
-    fn an_open_breaker_moves_the_turn_to_the_next_provider() {
-        let breaker = crate::breaker::Breaker::default();
-        breaker.failure(crate::breaker::Provider::Anthropic);
-        breaker.failure(crate::breaker::Provider::Anthropic);
-        let mut route = Route::select(
-            "Напиши есе за зимата",
-            Context::default(),
-            Offer {
-                claude: true,
-                deepseek: true,
-                moonshot: true,
-            },
-            false,
-        )
-        .unwrap();
-        route.apply_limits(&breaker, &[]);
-        assert_eq!(route.chain(), [DEEPSEEK, KIMI]);
-        assert!(route.notes.iter().any(|n| n.contains("breaker open")));
     }
 }
