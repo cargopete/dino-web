@@ -699,10 +699,12 @@ async fn product_feedback(
     State(engine): State<Engine>,
     axum::extract::Query(query): axum::extract::Query<FeedbackSince>,
 ) -> Result<Json<Vec<ProductFeedback>>, ApiError> {
-    let since: jiff::Timestamp = query
-        .since
-        .parse()
-        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "since must be an ISO timestamp with timezone"))?;
+    let since: jiff::Timestamp = query.since.parse().map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "since must be an ISO timestamp with timezone",
+        )
+    })?;
     let rows = sqlx::query_as::<_, ProductFeedback>(
         "SELECT id, user_id, chat_id, page, app_version, created_at, comment AS message, attach_chat \
          FROM feedback WHERE rating IS NULL AND julianday(created_at) > julianday(?) ORDER BY created_at, id"

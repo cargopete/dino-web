@@ -17703,6 +17703,7 @@ async fn smart_routing_falls_back_when_the_first_provider_is_down_and_traces_the
     assert!(trace["history_tokens"].as_u64().unwrap() > 0, "{trace}");
 }
 
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn product_feedback_validates_limits_and_requires_admin_for_listing() {
     let factory = Arc::new(Factory {
