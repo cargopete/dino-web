@@ -129,6 +129,9 @@ pub struct Context {
     pub history_tokens: u32,
 }
 
+/// History at or above this is a long pasted chat, such as exam topics pasted one by one.
+const LARGE_PASTED_TOKENS: u32 = 20_000;
+
 fn looks_like_exam(text: &str) -> bool {
     let lower = text.to_lowercase();
     [
@@ -179,11 +182,14 @@ impl Route {
         if context.research || (context.documents && task == QuickQa) {
             (task, effort) = (Research, Medium);
         }
+        let large_pasted = context.history_tokens >= LARGE_PASTED_TOKENS;
         let tier = if call {
             Tier::Voice
         } else if context.images {
             Tier::Vision
-        } else if context.documents || looks_like_exam(text) {
+        } else if context.documents || looks_like_exam(text) || large_pasted {
+            // A document write or a detail lookup over a long pasted chat does
+            // not name the exam, so the history size puts it on the long-doc tier.
             Tier::LongDoc
         } else if task == QuickQa {
             Tier::Light
@@ -195,6 +201,8 @@ impl Route {
         }
         let order: &[&str] = match tier {
             Tier::Vision => &[DEEPSEEK, LIGHT, SONNET, KIMI],
+            // Large pasted study material goes to DeepSeek first, as in 1.0.76.
+            Tier::LongDoc if large_pasted => &[DEEPSEEK, LIGHT, KIMI, SONNET],
             Tier::Voice | Tier::Light | Tier::Writing | Tier::LongDoc => {
                 &[LIGHT, DEEPSEEK, KIMI, SONNET]
             }
@@ -580,7 +588,7 @@ mod smart_routing_tests {
         )
         .unwrap();
         assert_eq!(small.tier, Tier::LongDoc);
-        assert_eq!(small.chain(), [LIGHT, DEEPSEEK, KIMI, SONNET]);
+        assert_eq!(small.chain(), [DEEPSEEK, LIGHT, KIMI, SONNET]);
 
         let big = Route::select(
             "Обобщи темите за изпита",
@@ -624,6 +632,12 @@ mod smart_routing_tests {
 mod limit_tests {
     use super::*;
 
+    const FULL: Offer = Offer {
+        claude: true,
+        deepseek: true,
+        moonshot: true,
+    };
+
     #[test]
     fn an_open_breaker_moves_the_turn_to_the_next_provider() {
         let breaker = crate::breaker::Breaker::default();
@@ -643,5 +657,38 @@ mod limit_tests {
         route.apply_limits(&breaker, &[]);
         assert_eq!(route.chain(), [DEEPSEEK, KIMI]);
         assert!(route.notes.iter().any(|n| n.contains("breaker open")));
+    }
+
+    #[test]
+    fn large_pasted_document_write_and_detail_lookup_use_the_long_doc_tier_with_deepseek_first() {
+        let doc = Route::select(
+            "Запиши всичките 12 теми, които ти пратих, в един документ до разговора, с пълния текст на всяка тема, дума по дума.",
+            Context {
+                history_tokens: 75_808,
+                ..Context::default()
+            },
+            FULL,
+            false,
+        )
+        .unwrap();
+        assert_eq!(doc.tier, Tier::LongDoc);
+        assert_eq!(doc.first(), DEEPSEEK);
+
+        let detail = Route::select(
+            "Каква беше равновесната цена и равновесното количество домати в примера на д-р Борислав Кантарджиев от тема 1?",
+            Context {
+                history_tokens: 80_000,
+                ..Context::default()
+            },
+            FULL,
+            false,
+        )
+        .unwrap();
+        assert_eq!(detail.tier, Tier::LongDoc);
+        assert_eq!(detail.first(), DEEPSEEK);
+
+        let short = Route::select("hi", Context::default(), FULL, false).unwrap();
+        assert_eq!(short.tier, Tier::Light);
+        assert_eq!(short.first(), LIGHT);
     }
 }

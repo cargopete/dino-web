@@ -17737,7 +17737,8 @@ async fn smart_routing_falls_back_when_the_first_provider_is_down_and_traces_the
     );
     assert_eq!(trace["routing_reason"], "fallback", "{trace}");
     assert!(trace["history_tokens"].as_u64().unwrap() > 0, "{trace}");
-
+}
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn product_feedback_validates_limits_and_requires_admin_for_listing() {
     let factory = Arc::new(Factory {
@@ -17930,4 +17931,14 @@ async fn product_feedback_validates_limits_and_requires_admin_for_listing() {
         .0,
         StatusCode::CREATED
     );
+}
+
+#[test]
+fn pasted_figures_are_quoted_exactly_and_document_saves_continue_in_parts() {
+    let rule = crate::chat::SAVED_MATERIAL_RULE;
+    assert!(rule.contains("quote every figure, unit and currency exactly"));
+    assert!(rule.contains("do not convert a currency"));
+    assert!(rule.contains("3,47 лв."));
+    assert!(rule.contains("keep adding the rest with edit_document"));
+    assert!(rule.contains("do not say the material is too long for one turn"));
 }
