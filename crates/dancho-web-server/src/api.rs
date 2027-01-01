@@ -1596,6 +1596,21 @@ async fn chunked(
             .await;
         return Err(unsupported());
     };
+    let mut media = media;
+    let mut size = size;
+    if media.starts_with("image/") && for_project {
+        let wrapped = path.with_extension("pdf");
+        let wrapped_ok = match &engine.extractor {
+            Some(extractor) => extractor.image_pdf(&path, &wrapped).await.is_ok(),
+            None => false,
+        };
+        if wrapped_ok && tokio::fs::rename(&wrapped, &path).await.is_ok() {
+            size = tokio::fs::metadata(&path).await.map_or(size, |m| m.len());
+            media = "application/pdf";
+        } else {
+            let _ = tokio::fs::remove_file(&wrapped).await;
+        }
+    }
     if media.starts_with("image/") {
         let _ = files.remove(&file_id).await;
         let _ = sqlx::query("DELETE FROM files WHERE id = ?")
@@ -1819,6 +1834,9 @@ pub(crate) fn percent(text: &str) -> String {
     })
 }
 
+/// Pages of a chat attachment that OCR may read when the file has no text layer.
+const MAX_CHAT_OCR_PAGES: i64 = 20;
+
 /// Documents the sender uploaded, with their text read out, in the order given.
 async fn documents(
     engine: &Engine,
@@ -1850,7 +1868,24 @@ async fn documents(
             ));
         }
         let title = file.prompt.clone().unwrap_or_default();
-        let read = extractor.text(&files.path(id), &file.media_type).await;
+        let mut read = extractor.text(&files.path(id), &file.media_type).await;
+        // A scan has no text layer. Read it the way a project does, with OCR,
+        // within the same 10 MB cap and a page cap so the reply is not held up.
+        if matches!(&read, Ok((text, _)) if text.trim().is_empty()) {
+            match extractor
+                .ocr_text(&files.path(id), &file.media_type, MAX_CHAT_OCR_PAGES)
+                .await
+            {
+                Ok((text, cut, ocr_pages)) if !text.is_empty() => {
+                    tracing::info!(file = %id, ocr_pages, cut, "a chat attachment with no text layer was read with OCR");
+                    read = Ok((text, cut));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(file = %id, "OCR of a chat attachment failed: {error}");
+                }
+            }
+        }
         let (text, cut) = match read {
             Ok((text, cut)) => (Ok(text), cut),
             Err(error) => {
@@ -2010,6 +2045,64 @@ fn recording_refused(engine: &Engine, media: &str, for_project: bool) -> Option<
     ))
 }
 
+/// A photo added to a project is stored as a one-page PDF, so the project reads
+/// it the way it reads a scan.
+#[allow(clippy::too_many_arguments)]
+async fn store_project_photo(
+    files: &crate::images::Store,
+    engine: &Engine,
+    user: &str,
+    id: &str,
+    temp: &std::path::Path,
+    written: u64,
+    name: &str,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    if written > crate::images::MAX_UPLOAD_BYTES as u64 {
+        return Err(ApiError::coded(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "a photo is at most 5 MB",
+        ));
+    }
+    let Some(extractor) = &engine.extractor else {
+        return Err(ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_supported",
+            "documents are not available",
+        ));
+    };
+    let wrapped = temp.with_extension("pdf");
+    if let Err(error) = extractor.image_pdf(temp, &wrapped).await {
+        tracing::warn!("a project photo could not be wrapped as a PDF: {error}");
+        let _ = tokio::fs::remove_file(&wrapped).await;
+        return Err(ApiError::coded(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "not_supported",
+            "the photo could not be read",
+        ));
+    }
+    let pdf_bytes = tokio::fs::metadata(&wrapped)
+        .await
+        .map_or(0, |m| i64::try_from(m.len()).unwrap_or(i64::MAX));
+    let saved = files
+        .adopt(
+            id,
+            user,
+            "upload",
+            "application/pdf",
+            &wrapped,
+            pdf_bytes,
+            Some(name),
+        )
+        .await?;
+    let _ = tokio::fs::remove_file(temp).await;
+    let _ = tokio::fs::remove_file(&wrapped).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": saved.id, "url": saved.url, "media_type": "application/pdf" })),
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn classify_and_store(
     files: &crate::images::Store,
@@ -2026,14 +2119,10 @@ async fn classify_and_store(
         .await?
         .ok_or_else(unsupported)?;
     let bytes = i64::try_from(written).unwrap_or(i64::MAX);
+    if media.starts_with("image/") && for_project {
+        return store_project_photo(files, engine, user, id, temp, written, &name).await;
+    }
     if media.starts_with("image/") {
-        if for_project {
-            return Err(ApiError::coded(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "not_supported",
-                "a project file is a PDF, Word, PowerPoint, Excel or CSV file",
-            ));
-        }
         if written > crate::images::MAX_UPLOAD_BYTES as u64 {
             return Err(ApiError::coded(
                 StatusCode::PAYLOAD_TOO_LARGE,

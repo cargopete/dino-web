@@ -1140,6 +1140,17 @@ def image(path):
     return ""
 
 
+def to_pdf(src, dst):
+    # A photo as a one-page PDF, so a project reads it like a scan.
+    import fitz
+
+    src_doc = fitz.open(src)
+    pdf = fitz.open("pdf", src_doc.convert_to_pdf())
+    pdf.save(dst)
+    pdf.close()
+    src_doc.close()
+
+
 def render(path, media_type, out_dir, pages):
     """The pages (slides for a deck, the pictures of a Word file, the photo itself for an image) as PNGs
     for a vision model, each `out_dir/N.png`, and their paths printed."""
@@ -1531,6 +1542,9 @@ def main():
     # `ocr` is the project ingest. A file sent in a chat is read without it,
     # so a scan there still comes back empty instead of blocking the reply.
     ocr = len(sys.argv) > 3 and sys.argv[3] == "ocr"
+    if len(sys.argv) > 4 and sys.argv[3] == "topdf":
+        to_pdf(path, sys.argv[4])
+        return
     if len(sys.argv) > 5 and sys.argv[3] == "render":
         pages = [int(n) for n in sys.argv[5].split(",") if n.strip().isdigit()]
         render(path, media_type, sys.argv[4], pages)
