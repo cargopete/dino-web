@@ -41,6 +41,10 @@ the API on the ThinkPad, deploys the web to Vercel, and checks that
 and commit, and both halves when they differ; each reply's trace records the
 release that wrote it.
 
+Each release needs its "what is new" note: 2 to 4 plain Bulgarian bullets under
+its version in `web/changelog/bg.json`, shown above the chat until the person
+closes it. The release script stops without one; `--silent` releases anyway.
+
 The API host needs, besides the Python packages in `deploy/requirements.txt`,
 LibreOffice to give every made deck and document a PDF beside it:
 

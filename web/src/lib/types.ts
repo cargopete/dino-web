@@ -178,6 +178,8 @@ export type Me = {
   consent: Consent;
   must_change_password: boolean;
   admin: boolean;
+  // Releases whose "what is new" note this person closed.
+  news_seen?: string[];
 };
 
 export type Consent = "accepted" | "declined" | null;

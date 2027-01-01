@@ -27,6 +27,7 @@ import { MENU_ITEM, Menu } from "./Menu";
 import { WhatsNew } from "./WhatsNew";
 import { type DropOffer, offerFor, ProjectDrop } from "./ProjectDrop";
 import { ProjectView } from "./ProjectView";
+import { ReleaseNews } from "./ReleaseNews";
 import { markdownOf } from "./SaveAsWord";
 import { ProductFeedback } from "./ProductFeedback";
 import { Sidebar } from "./Sidebar";
@@ -317,6 +318,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             <LangToggle />
           </div>
         </header>
+        <ReleaseNews me={me} />
         {problem && (
           <div role="alert" className="flex items-center gap-3 border-b border-line bg-wash-rust px-5 py-2 text-sm">
             <span className="label text-rust">{t.error}</span>

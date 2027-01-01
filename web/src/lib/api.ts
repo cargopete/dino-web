@@ -83,6 +83,7 @@ export const api = {
   changePassword: (current: string, password: string) =>
     call<Me>("/auth/password", { method: "POST", body: JSON.stringify({ current, password }) }),
   consent: (accept: boolean) => call<Me>("/consent", { method: "POST", body: JSON.stringify({ accept }) }),
+  newsSeen: (version: string) => call<void>("/me/news", { method: "POST", body: JSON.stringify({ version }) }),
   deleteAccount: () => call<void>("/me", { method: "DELETE" }),
   feedback: (messageId: string, rating: Rating, comment?: string) =>
     call<Feedback>(`/messages/${messageId}/feedback`, { method: "POST", body: JSON.stringify({ rating, comment: comment || undefined }) }),

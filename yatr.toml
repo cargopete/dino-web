@@ -85,14 +85,14 @@ desc = "Unit tests for web/src/lib (CI: web)"
 cwd = "web"
 depends = ["web-install"]
 run = ["npm test"]
-sources = ["src/lib/**", "package-lock.json"]
+sources = ["src/lib/**", "changelog/**", "scripts/check-changelog.mjs", "../deploy/release.sh", "package-lock.json"]
 
 [tasks.web-build]
 desc = "Next.js production build (CI: web)"
 cwd = "web"
 depends = ["web-install"]
 run = ["npm run build"]
-sources = ["src/**", "public/**", "next.config.ts", "package-lock.json", "tsconfig.json"]
+sources = ["src/**", "changelog/**", "public/**", "next.config.ts", "package-lock.json", "tsconfig.json"]
 
 [tasks.server-ci]
 desc = "What the CI server job runs"
