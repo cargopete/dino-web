@@ -52,6 +52,7 @@ pub fn routes() -> Router<Engine> {
         .route("/api/auth/forgot", post(forgot))
         .route("/api/me", get(me).delete(delete_account))
         .route("/api/consent", post(consent))
+        .route("/api/me/news", post(news_seen))
 }
 
 /// Shown to people before they can chat. Bump it when the notice changes.
@@ -233,6 +234,12 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
         usage["images_used"] = images_today.into();
         usage["images_limit"] = engine.daily_images.into();
     }
+    let news_seen: Vec<String> =
+        sqlx::query_scalar("SELECT version FROM news_seen WHERE user_id = ?")
+            .bind(user)
+            .fetch_all(&engine.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
     Ok(json!({
         "id": user,
         "name": name,
@@ -241,6 +248,7 @@ async fn me_json(engine: &Engine, user: &str) -> Result<serde_json::Value, ApiEr
         "must_change_password": must_change_password && !matches!(*engine.auth, Auth::Dev),
         "admin": admin,
         "usage": usage,
+        "news_seen": news_seen,
     }))
 }
 
@@ -653,6 +661,35 @@ async fn consent(
     .map_err(anyhow::Error::from)?;
     tracing::info!(user = %user, accepted = body.accept, "consent recorded");
     Ok(Json(me_json(&engine, &user).await?).into_response())
+}
+
+#[derive(Deserialize)]
+struct NewsSeen {
+    version: String,
+}
+
+/// The person closed a release's "what is new" note: not shown to them again.
+async fn news_seen(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Json(NewsSeen { version }): Json<NewsSeen>,
+) -> Result<StatusCode, ApiError> {
+    let release = version.len() <= 20
+        && version.split('.').count() == 3
+        && version.split('.').all(|part| part.parse::<u32>().is_ok());
+    if !release {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "not a release version",
+        ));
+    }
+    sqlx::query("INSERT OR IGNORE INTO news_seen (user_id, version) VALUES (?, ?)")
+        .bind(&user)
+        .bind(&version)
+        .execute(&engine.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Removes the account and, through the foreign keys, every chat, message,

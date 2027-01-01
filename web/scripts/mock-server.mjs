@@ -66,6 +66,7 @@ const me = (u) => ({
   },
   consent: u.consent,
   admin: u.admin,
+  news_seen: u.news_seen ?? [],
 });
 
 // Messages go out without their trace except on the admin routes.
@@ -323,6 +324,10 @@ const server = http.createServer(async (req, res) => {
     u.last_seen_at = now();
 
     if (path === "me" && req.method === "GET") return json(res, 200, me(u));
+    if (path === "me/news" && req.method === "POST") {
+      u.news_seen = [...new Set([...(u.news_seen ?? []), (await readJson(req)).version])];
+      return json(res, 204);
+    }
     if (path === "models" && req.method === "GET") return json(res, 200, MODELS);
     if (path === "me/memory") {
       if (req.method === "GET") return json(res, 200, { memory: memories.get(u.id) ?? "" });

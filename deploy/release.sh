@@ -1,7 +1,15 @@
 #!/bin/sh
 # Releases main: bumps VERSION (unless this one was never tagged), tags it,
 # deploys the API to the ThinkPad and the web to Vercel, and checks both.
+# A release needs its "what is new" note in web/changelog/bg.json;
+# --silent releases without one.
 set -eu
+silent=
+case "${1-}" in
+    --silent) silent=1 ;;
+    "") ;;
+    *) echo "usage: deploy/release.sh [--silent]" >&2; exit 2 ;;
+esac
 cd "$(dirname "$0")/.."
 [ "$(git branch --show-current)" = main ] || { echo "release from main" >&2; exit 1; }
 git diff --quiet && git diff --cached --quiet || { echo "commit or stash first" >&2; exit 1; }
@@ -11,8 +19,18 @@ grep -q '"projectName":"dancho-web"' web/.vercel/project.json 2>/dev/null \
     || { echo "link web/ first: cd web && vercel link --project dancho-web --scope nbgn" >&2; exit 1; }
 
 version=$(cat VERSION)
+bump=
 if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
     version=$(echo "$version" | awk -F. '{ print $1 "." $2 "." $3 + 1 }')
+    bump=1
+fi
+# Before anything is committed or tagged.
+if [ -n "$silent" ]; then
+    echo "silent release: $version is not checked for a what-is-new note"
+else
+    node web/scripts/check-changelog.mjs "$version"
+fi
+if [ -n "$bump" ]; then
     echo "$version" > VERSION
     git commit -q -m "Release $version" VERSION
 fi
