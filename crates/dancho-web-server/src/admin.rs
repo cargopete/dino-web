@@ -28,6 +28,7 @@ use crate::db;
 pub fn routes() -> Router<Engine> {
     Router::new()
         .route("/api/admin/users", get(users))
+        .route("/api/admin/feedback", get(product_feedback))
         .route("/api/admin/users/{id}/chats", get(user_chats))
         .route("/api/admin/users/{id}/password", post(reset_password))
         .route("/api/admin/users/{id}/merge", post(merge))
@@ -674,4 +675,39 @@ async fn bulgarian(State(engine): State<Engine>, _: Admin) -> Result<Json<Value>
         "week": bulgarian_since(&engine, &ago(7)).await?,
         "month": bulgarian_since(&engine, &ago(30)).await?,
     })))
+}
+
+#[derive(Deserialize)]
+struct FeedbackSince {
+    since: String,
+}
+
+#[derive(serde::Serialize, FromRow)]
+struct ProductFeedback {
+    id: String,
+    user_id: String,
+    chat_id: Option<String>,
+    page: Option<String>,
+    app_version: Option<String>,
+    created_at: String,
+    message: Option<String>,
+    attach_chat: bool,
+}
+
+async fn product_feedback(
+    _: Admin,
+    State(engine): State<Engine>,
+    axum::extract::Query(query): axum::extract::Query<FeedbackSince>,
+) -> Result<Json<Vec<ProductFeedback>>, ApiError> {
+    let since: jiff::Timestamp = query.since.parse().map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "since must be an ISO timestamp with timezone",
+        )
+    })?;
+    let rows = sqlx::query_as::<_, ProductFeedback>(
+        "SELECT id, user_id, chat_id, page, app_version, created_at, comment AS message, attach_chat \
+         FROM feedback WHERE rating IS NULL AND julianday(created_at) > julianday(?) ORDER BY created_at, id"
+    ).bind(since.to_string()).fetch_all(&engine.pool).await.map_err(anyhow::Error::from)?;
+    Ok(Json(rows))
 }
