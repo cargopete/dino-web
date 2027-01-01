@@ -7893,6 +7893,170 @@ async fn a_textbook_and_a_scanned_pdf_are_ingested() {
 }
 
 #[tokio::test]
+async fn an_image_only_pdf_in_a_chat_is_read_with_ocr() {
+    if !ocr_stack_ready() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "tesseract (bul+eng) and pymupdf are required in CI"
+        );
+        eprintln!("skipping: tesseract or pymupdf is not installed");
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = std::env::temp_dir().join(format!("dancho-fixtures-{}", db::new_id()));
+    let status = std::process::Command::new("python3")
+        .arg(root.join("deploy/test_extract.py"))
+        .arg("--fixtures")
+        .arg(&dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "fixture script failed");
+    let factory = Arc::new(Factory {
+        scripts: Mutex::new(VecDeque::from([vec![saying("Прочетох скана.")]])),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let files_dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(files_dir, pool.clone(), None).unwrap();
+    let script = root.join("deploy/extract.py");
+    let app = api::router(
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_files(store)
+            .with_extractor(
+                crate::docs::Extractor::parse(&format!("python3 {}", script.display())).unwrap(),
+            ),
+    );
+    // The project fixture is over the 10 MB chat cap, so make a small image-only PDF.
+    let small = dir.join("chat-scan.pdf");
+    let status = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("import runpy, sys; m = runpy.run_path(sys.argv[1]); d = m['scanned_doc']([m['BULGARIAN'], m['ENGLISH']]); d.save(sys.argv[2], deflate=True, garbage=4); d.close()")
+        .arg(root.join("deploy/test_extract.py"))
+        .arg(&small)
+        .status()
+        .unwrap();
+    assert!(status.success(), "small scan fixture failed");
+    let scan_bytes = std::fs::read(&small).unwrap();
+    assert!(scan_bytes.len() < 10 * 1024 * 1024);
+    let (status, scan, _) = post_bytes(
+        &app,
+        scan_bytes,
+        &[
+            ("content-type", "application/octet-stream"),
+            ("x-filename", "scan.pdf"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{scan}");
+    let (_, _, body) = call(&app, "POST", "/api/chats", None, Some(json!({}))).await;
+    let chat = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/chats/{chat}/messages"),
+        None,
+        Some(json!({ "content": "Какво пише в скана?", "files": [scan["id"]] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let content = match &factory.inputs.lock().unwrap()[0] {
+        TurnInput::User { content } => content.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(content.contains("наем"), "{content}");
+    assert!(content.to_lowercase().contains("rent"), "{content}");
+    assert!(!content.contains("It has no text to read"), "{content}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_project_accepts_a_photo_as_a_one_page_pdf() {
+    if !ocr_stack_ready() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "tesseract (bul+eng) and pymupdf are required in CI"
+        );
+        eprintln!("skipping: tesseract or pymupdf is not installed");
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = std::env::temp_dir().join(format!("dancho-fixtures-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let photo = dir.join("photo.jpg");
+    let status = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("import runpy, sys, fitz; m = runpy.run_path(sys.argv[1]); d = m['scanned_doc']([m['ENGLISH']]); d[0].get_pixmap(dpi=110).save(sys.argv[2]); d.close()")
+        .arg(root.join("deploy/test_extract.py"))
+        .arg(&photo)
+        .status()
+        .unwrap();
+    assert!(status.success(), "photo fixture failed");
+    let pool = db::open(&temp_db()).await.unwrap();
+    let files_dir = std::env::temp_dir().join(format!("dancho-web-files-{}", db::new_id()));
+    let store = crate::images::Store::new(files_dir, pool.clone(), None).unwrap();
+    let script = root.join("deploy/extract.py");
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), scripted(Vec::new()))
+            .with_files(store)
+            .with_extractor(
+                crate::docs::Extractor::parse(&format!("python3 {}", script.display())).unwrap(),
+            ),
+    );
+    let (status, uploaded, _) = post_bytes(
+        &app,
+        std::fs::read(&photo).unwrap(),
+        &[
+            ("content-type", "application/octet-stream"),
+            ("x-filename", "photo.jpg"),
+            ("x-for", "project"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{uploaded}");
+    assert_eq!(uploaded["media_type"], "application/pdf", "{uploaded}");
+    let (_, _, body) = call(
+        &app,
+        "POST",
+        "/api/projects",
+        None,
+        Some(json!({ "name": "Снимка" })),
+    )
+    .await;
+    let project = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/{project}/files"),
+        None,
+        Some(json!({ "file": uploaded["id"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let row = await_file(&app, &project, uploaded["id"].as_str().unwrap()).await;
+    assert_eq!(row["status"], "ready", "{row}");
+    assert!(row["ocr_pages"].as_i64().unwrap() >= 1, "{row}");
+    let text: String = sqlx::query_scalar("SELECT text FROM project_files WHERE file_id = ?")
+        .bind(uploaded["id"].as_str().unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(text.to_lowercase().contains("rent"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn a_cross_origin_upload_may_name_its_file() {
     let app = Router::new()
         .route("/api/uploads", axum::routing::post(|| async { "" }))

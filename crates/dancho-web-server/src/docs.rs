@@ -29,6 +29,8 @@ pub const PPT: &str = "application/vnd.ms-powerpoint";
 /// Only ever unpacked into a project's files, never read as one.
 pub const ZIP: &str = "application/zip";
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one OCR'd page of a chat attachment may go without a line.
+const OCR_IDLE: Duration = Duration::from_secs(120);
 const MAX_BYTES: u64 = 30 * 1024 * 1024;
 /// A reply as Word is text and equations; this is a long book's worth.
 pub const MAX_REPLY_DOCX_BYTES: usize = 10 * 1024 * 1024;
@@ -628,6 +630,71 @@ impl Extractor {
         } else {
             Ok((text.chars().take(limit).collect(), true))
         }
+    }
+
+    /// The text of a file with no text layer, read the way a project reads it:
+    /// pages are OCR'd, and at most `max_pages` of them are kept. Returns the
+    /// text, whether later pages were left out, and how many pages were OCR'd.
+    pub async fn ocr_text(
+        &self,
+        path: &std::path::Path,
+        media_type: &str,
+        max_pages: i64,
+    ) -> anyhow::Result<(String, bool, i64)> {
+        let mut text = String::new();
+        let mut ocr_pages = 0i64;
+        let mut cut = false;
+        self.read_pages(path, media_type, OCR_IDLE, |update| {
+            if update.number.is_some_and(|n| n > max_pages) || update.done > max_pages {
+                cut = true;
+                return std::future::ready(Ok(false));
+            }
+            if update.kind == "ocr" {
+                ocr_pages += 1;
+            }
+            if !update.block.trim().is_empty() && update.kind != "empty" {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(update.block.trim_end());
+            }
+            std::future::ready(Ok(true))
+        })
+        .await?;
+        let text = text.trim().to_owned();
+        if text.chars().count() > MAX_TEXT_CHARS {
+            Ok((text.chars().take(MAX_TEXT_CHARS).collect(), true, ocr_pages))
+        } else {
+            Ok((text, cut, ocr_pages))
+        }
+    }
+
+    /// Wraps a photo as a one-page PDF, so a project reads it like a scan.
+    pub async fn image_pdf(
+        &self,
+        src: &std::path::Path,
+        dst: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        let output = tokio::time::timeout(
+            TIMEOUT,
+            tokio::process::Command::new(&self.program)
+                .args(&self.args)
+                .arg(src)
+                .arg("image/jpeg")
+                .arg("topdf")
+                .arg(dst)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("wrapping the photo took too long")??;
+        if !output.status.success() {
+            bail!("the photo could not be wrapped as a PDF");
+        }
+        Ok(())
     }
 
     /// The given pages (or slides) as PNGs (a photo as a JPEG), for a vision model. Pages the file
