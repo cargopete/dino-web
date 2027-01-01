@@ -54,6 +54,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/api/chats/{id}/stop", post(stop_reply))
         .route("/api/chats/{id}/split", post(split_chat))
         .route("/api/messages/{id}/feedback", post(feedback))
+        .route("/api/feedback", post(product_feedback))
         .route("/api/messages/{id}/call-timing", post(call_timing))
         .route("/api/messages/{id}/misheard", post(misheard))
         .route("/api/models", get(models))
@@ -2318,4 +2319,60 @@ async fn put_memory(
     }
     db::set_memory(&engine.pool, &user, &memory).await?;
     Ok(Json(Memory { memory }))
+}
+
+#[derive(Deserialize)]
+struct ProductFeedbackBody {
+    message: String,
+    chat_id: Option<String>,
+    page: String,
+    app_version: String,
+    #[serde(default)]
+    attach_chat: bool,
+}
+
+async fn product_feedback(
+    State(engine): State<Engine>,
+    CurrentUser(user): CurrentUser,
+    Json(body): Json<ProductFeedbackBody>,
+) -> ApiResult<StatusCode> {
+    let message = body.message.trim();
+    if message.is_empty() || body.message.chars().count() > 4000 {
+        return Err(ApiError::bad_request(
+            "message must contain 1 to 4000 characters",
+        ));
+    }
+    if body.page.is_empty() || body.page.len() > 2048 || body.app_version.len() > 128 {
+        return Err(ApiError::bad_request("invalid page or app version"));
+    }
+    if body.attach_chat && body.chat_id.is_none() {
+        return Err(ApiError::bad_request("attaching requires a chat"));
+    }
+    if let Some(chat) = &body.chat_id {
+        let owned: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chats WHERE id = ? AND user_id = ?)")
+                .bind(chat)
+                .bind(&user)
+                .fetch_one(&engine.pool)
+                .await
+                .map_err(anyhow::Error::from)?;
+        if !owned {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "no such chat"));
+        }
+    }
+    // The limit check and insert share one SQLite write statement.
+    let inserted = sqlx::query(
+        "INSERT INTO feedback (user_id, comment, chat_id, page, app_version, attach_chat) \
+         SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM feedback \
+         WHERE user_id = ? AND rating IS NULL AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')) < 10"
+    ).bind(&user).bind(message).bind(&body.chat_id).bind(&body.page)
+        .bind(&body.app_version).bind(body.attach_chat).bind(&user)
+        .execute(&engine.pool).await.map_err(anyhow::Error::from)?;
+    if inserted.rows_affected() == 0 {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "at most 10 reports per hour",
+        ));
+    }
+    Ok(StatusCode::CREATED)
 }
