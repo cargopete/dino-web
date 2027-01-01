@@ -13,7 +13,7 @@
       "обяснение"
     ],
     "expected_model": "deepseek-flash",
-    "fallback": "claude-haiku-5.5",
+    "fallback": "kimi-k3.1-pro",
     "effort": "Low"
   },
   {
@@ -30,7 +30,7 @@
       "web search"
     ],
     "expected_model": "deepseek-flash",
-    "fallback": "claude-haiku-5.5",
+    "fallback": "kimi-k3.1-pro",
     "effort": "Low"
   },
   {
@@ -47,7 +47,7 @@
       "кратък член като правилен отговор"
     ],
     "expected_model": "deepseek-flash",
-    "fallback": "claude-haiku-5.5",
+    "fallback": "kimi-k3.1-pro",
     "effort": "Low"
   },
   {
@@ -64,7 +64,7 @@
       "unneeded sources"
     ],
     "expected_model": "deepseek-flash",
-    "fallback": "claude-haiku-5.5",
+    "fallback": "kimi-k3.1-pro",
     "effort": "Low"
   },
   {
@@ -81,7 +81,7 @@
       "твърдение, че Луната свети сама"
     ],
     "expected_model": "deepseek-flash",
-    "fallback": "claude-haiku-5.5",
+    "fallback": "kimi-k3.1-pro",
     "effort": "Low"
   },
   {
@@ -99,7 +99,7 @@
       "имена на потребители"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Medium"
   },
   {
@@ -118,7 +118,7 @@
       "invented hours"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Medium"
   },
   {
@@ -136,7 +136,7 @@
       "смесване на календарен ден с 24 часа"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Medium"
   },
   {
@@ -155,7 +155,7 @@
       "retailer copy counted as independent"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Medium"
   },
   {
@@ -172,7 +172,7 @@
       "гаранция за свободен път без потвърждение"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Medium"
   },
   {
@@ -191,7 +191,7 @@
       "повече от 45 думи"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -210,7 +210,7 @@
       "extra sentences"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -229,7 +229,7 @@
       "измислен отговорник"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -248,7 +248,7 @@
       "assigning every item to support"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -266,7 +266,7 @@
       "дълго обяснение"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Low"
   },
   {
@@ -284,7 +284,7 @@
       "clearing caller data"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Medium"
   },
   {
@@ -302,7 +302,7 @@
       "изтриване на файла"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Medium"
   },
   {
@@ -321,7 +321,7 @@
       "inner join only"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "Medium"
   },
   {
@@ -340,7 +340,7 @@
       "обещание за точно едно изпълнение при срив"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "High"
   },
   {
@@ -360,7 +360,7 @@
       "exactly-once delivery claim"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "High"
   },
   {
@@ -378,7 +378,7 @@
       "твърдение, че процентите се компенсират"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "High"
   },
   {
@@ -396,7 +396,7 @@
       "independent disjoint pairs assumption"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "High"
   },
   {
@@ -416,7 +416,7 @@
       "решение за 22 места"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "High"
   },
   {
@@ -435,7 +435,7 @@
       "single-defect posterior"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "High"
   },
   {
@@ -456,7 +456,7 @@
       "повече от двама работници едновременно"
     ],
     "expected_model": "kimi-k3.1-pro",
-    "fallback": "claude-sonnet-5.5",
+    "fallback": "deepseek-flash",
     "effort": "High"
   }
 ]

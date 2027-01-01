@@ -1275,6 +1275,12 @@ impl Engine {
         self
     }
 
+    #[cfg(test)]
+    pub fn with_deepseek_offer(mut self) -> Self {
+        self.offer.deepseek = true;
+        self
+    }
+
     #[must_use]
     pub fn with_offer(mut self, offer: crate::models::Offer) -> Self {
         self.offer = offer;
@@ -1864,7 +1870,9 @@ impl Engine {
                 &text,
                 (&sources, &[]),
                 lang,
-                (model, &ask.model, &said),
+                // The level asked for is the route's first choice, not the model that
+                // answered: a writing reply that fell back to DeepSeek is still proofread.
+                (model, ask.route.requested.as_str(), &said),
                 (finished, ask.call),
                 &mut recorder,
             )
@@ -3069,9 +3077,17 @@ impl Engine {
 
     /// A dedicated proofreader can be configured independently of chat.
     pub(crate) fn proof_models(&self) -> Vec<&str> {
-        use crate::models::{BACKUP, LIGHT};
+        use crate::models::{BACKUP, DEEPSEEK, KIMI, LIGHT};
         let mut models: Vec<&str> = self.proofreader.as_deref().into_iter().collect();
-        if self.offer.claude {
+        if models.is_empty() {
+            return models;
+        }
+        for (model, offered) in [(DEEPSEEK, self.offer.deepseek), (KIMI, self.offer.moonshot)] {
+            if offered && !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        if self.offer.claude && matches!(self.proofreader.as_deref(), Some(BACKUP | LIGHT)) {
             for model in [BACKUP, LIGHT] {
                 if !models.contains(&model) {
                     models.push(model);

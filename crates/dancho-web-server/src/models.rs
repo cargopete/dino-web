@@ -32,13 +32,7 @@ pub fn routable(key: &str, offer: Offer) -> bool {
 }
 
 pub fn cheap(offer: Offer) -> &'static str {
-    if offer.deepseek {
-        DEEPSEEK
-    } else if offer.claude {
-        LIGHT
-    } else {
-        KIMI
-    }
+    if offer.deepseek { DEEPSEEK } else { KIMI }
 }
 
 pub fn is_light(key: &str) -> bool {
@@ -53,8 +47,8 @@ pub fn long_output_tokens(key: &str) -> Option<u32> {
 
 pub fn backup(key: &str, offer: Offer) -> Option<&'static str> {
     match key {
-        KIMI if offer.claude => Some(BACKUP),
-        DEEPSEEK if offer.claude => Some(LIGHT),
+        KIMI if offer.deepseek => Some(DEEPSEEK),
+        DEEPSEEK if offer.moonshot => Some(KIMI),
         _ => None,
     }
 }
@@ -62,6 +56,33 @@ pub fn backup(key: &str, offer: Offer) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cheap_never_defaults_to_claude() {
+        for mask in 0..8 {
+            let offer = Offer {
+                claude: mask & 1 != 0,
+                moonshot: mask & 2 != 0,
+                deepseek: mask & 4 != 0,
+            };
+            assert_eq!(cheap(offer), if offer.deepseek { DEEPSEEK } else { KIMI });
+        }
+    }
+
+    #[test]
+    fn backups_use_only_available_non_anthropic_providers() {
+        for mask in 0..8 {
+            let offer = Offer {
+                claude: mask & 1 != 0,
+                moonshot: mask & 2 != 0,
+                deepseek: mask & 4 != 0,
+            };
+            assert_eq!(backup(KIMI, offer), offer.deepseek.then_some(DEEPSEEK));
+            assert_eq!(backup(DEEPSEEK, offer), offer.moonshot.then_some(KIMI));
+            assert_eq!(backup(BACKUP, offer), None);
+            assert_eq!(backup(LIGHT, offer), None);
+        }
+    }
+
     #[test]
     fn chat_profiles_support_photos_and_standard_kimi() {
         for key in [KIMI, BACKUP, LIGHT, DEEPSEEK] {

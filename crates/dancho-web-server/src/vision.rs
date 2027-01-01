@@ -72,8 +72,7 @@ pub struct Seen {
 
 impl Vision {
     /// `setting` is `DANCHO_WEB_VISION`: `anthropic`, `deepseek`, `gemini` or
-    /// `off`. Unset, Anthropic's key is used where there is one, then DeepSeek's,
-    /// then Gemini's.
+    /// `off`. Unset, DeepSeek's key is used first, then Gemini's.
     pub fn choose(
         setting: Option<&str>,
         anthropic_key: Option<String>,
@@ -99,11 +98,10 @@ impl Vision {
             Some(other) => {
                 bail!("DANCHO_WEB_VISION={other} is not anthropic, deepseek, gemini or off")
             }
-            None => match (anthropic_key, deepseek_key, gemini_key) {
-                (Some(key), _, _) => (Provider::Anthropic, key),
-                (None, Some(key), _) => (Provider::DeepSeek, key),
-                (None, None, Some(key)) => (Provider::Gemini, key),
-                (None, None, None) => return Ok(None),
+            None => match (deepseek_key, gemini_key) {
+                (Some(key), _) => (Provider::DeepSeek, key),
+                (None, Some(key)) => (Provider::Gemini, key),
+                (None, None) => return Ok(None),
             },
         };
         let base = match provider {
@@ -495,7 +493,7 @@ mod tests {
         };
         assert_eq!(
             pick(None, Some("a"), Some("g")).unwrap(),
-            Some((Provider::Anthropic, ANTHROPIC_MODEL.to_owned()))
+            Some((Provider::Gemini, GEMINI_MODEL.to_owned()))
         );
         assert_eq!(
             pick(None, None, Some("g")).unwrap(),
@@ -504,9 +502,21 @@ mod tests {
         assert_eq!(pick(Some("off"), Some("a"), None).unwrap(), None);
         assert!(pick(Some("gemini"), Some("a"), None).is_err());
         assert_eq!(pick(None, None, None).unwrap(), None);
-        let deepseek = Vision::choose(None, None, Some("d".into()), Some("g".into()), None, limits)
-            .unwrap()
-            .unwrap();
+        assert_eq!(pick(None, Some("a"), None).unwrap(), None);
+        assert_eq!(
+            pick(Some("anthropic"), Some("a"), None).unwrap(),
+            Some((Provider::Anthropic, ANTHROPIC_MODEL.to_owned()))
+        );
+        let deepseek = Vision::choose(
+            None,
+            Some("a".into()),
+            Some("d".into()),
+            Some("g".into()),
+            None,
+            limits,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(deepseek.provider, Provider::DeepSeek);
         assert_eq!(deepseek.model, crate::models::DEEPSEEK);
     }

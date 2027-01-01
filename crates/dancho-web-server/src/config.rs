@@ -138,8 +138,6 @@ impl Config {
         let moonshot_api_key = non_empty("MOONSHOT_API_KEY");
         let model = if moonshot_api_key.is_some() {
             crate::models::KIMI
-        } else if non_empty("ANTHROPIC_API_KEY").is_some() && !claude_only_proofreads() {
-            crate::models::BACKUP
         } else {
             crate::models::DEEPSEEK
         }
@@ -271,14 +269,13 @@ fn research_cap() -> Result<f64> {
         .with_context(|| format!("DANCHO_WEB_RESEARCH_USD={raw} is not USD"))
 }
 
-/// Which Claude model proofreads Bulgarian replies, and whether that is all
-/// the Anthropic key is used for.
+/// The reply proofreader and optional restriction on the Anthropic key.
 #[derive(Debug, Clone)]
 pub struct Proofread {
     /// `DANCHO_WEB_CLAUDE=proofread`: no Claude level, backup, call, vision or rerank.
     pub only: bool,
-    /// `DANCHO_WEB_PROOFREAD_MODEL`, Sonnet unless set.
-    pub model: String,
+    /// Explicit model or the first available non-Anthropic provider.
+    pub model: Option<String>,
 }
 
 fn admins_from_env() -> Vec<String> {
@@ -300,13 +297,11 @@ fn proofread_from_env() -> Result<Proofread> {
     if let Some(other) = non_empty("DANCHO_WEB_CLAUDE").filter(|v| v != "proofread") {
         bail!("DANCHO_WEB_CLAUDE={other} is not proofread");
     }
-    let model =
-        non_empty("DANCHO_WEB_PROOFREAD_MODEL").unwrap_or_else(|| crate::models::BACKUP.into());
-    if !crate::models::profile(&model)
-        .is_some_and(|p| p.provider == dancho_protocol::ProviderKind::Anthropic)
-    {
-        bail!("DANCHO_WEB_PROOFREAD_MODEL={model} is not a Claude model");
-    }
+    let model = proofread_model(
+        non_empty("DANCHO_WEB_PROOFREAD_MODEL"),
+        non_empty("DEEPSEEK_API_KEY").is_some(),
+        non_empty("MOONSHOT_API_KEY").is_some(),
+    )?;
     Ok(Proofread {
         only: claude_only_proofreads(),
         model,
@@ -400,4 +395,58 @@ fn non_empty(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
+}
+
+fn proofread_model(
+    explicit: Option<String>,
+    deepseek: bool,
+    moonshot: bool,
+) -> Result<Option<String>> {
+    use crate::models::{DEEPSEEK, KIMI};
+    let model = explicit.or_else(|| {
+        if deepseek {
+            Some(DEEPSEEK.into())
+        } else if moonshot {
+            Some(KIMI.into())
+        } else {
+            None
+        }
+    });
+    if let Some(model) = &model
+        && crate::models::profile(model).is_none()
+    {
+        bail!("DANCHO_WEB_PROOFREAD_MODEL={model} is not a supported proofreader");
+    }
+    Ok(model)
+}
+
+#[cfg(test)]
+mod proofread_tests {
+    use super::*;
+    #[test]
+    fn defaults_use_available_non_anthropic_providers() {
+        use crate::models::{BACKUP, DEEPSEEK, KIMI};
+        for (deepseek, moonshot, expected) in [
+            (true, true, Some(DEEPSEEK)),
+            (true, false, Some(DEEPSEEK)),
+            (false, true, Some(KIMI)),
+            (false, false, None),
+        ] {
+            assert_eq!(
+                proofread_model(None, deepseek, moonshot)
+                    .unwrap()
+                    .as_deref(),
+                expected
+            );
+        }
+        for model in [BACKUP, DEEPSEEK, KIMI] {
+            assert_eq!(
+                proofread_model(Some(model.into()), false, false)
+                    .unwrap()
+                    .as_deref(),
+                Some(model)
+            );
+        }
+        assert!(proofread_model(Some("unknown".into()), true, true).is_err());
+    }
 }
