@@ -942,6 +942,42 @@ async fn sessions_last_a_month_and_slide_while_used() {
     assert!(set_cookies(&headers).is_empty());
 }
 
+#[tokio::test]
+async fn a_closed_release_note_stays_closed_for_that_person_only() {
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+        alerter: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), scripted(vec![]));
+    let app = api::router(engine.with_auth(auth, 5));
+    let (_, vania, _) = account(&app, "register", "vania", "correct horse").await;
+    let (_, mira, _) = account(&app, "register", "mira", "correct horse").await;
+    let (vania, mira) = (vania.unwrap(), mira.unwrap());
+    let seen = async |cookie: &str| {
+        let (_, _, body) = call(&app, "GET", "/api/me", Some(cookie), None).await;
+        serde_json::from_str::<Value>(&body).unwrap()["news_seen"].clone()
+    };
+    let close = async |cookie: Option<&str>, version: &str| {
+        let body = json!({ "version": version });
+        call(&app, "POST", "/api/me/news", cookie, Some(body))
+            .await
+            .0
+    };
+
+    assert_eq!(seen(&vania).await, json!([]));
+    assert_eq!(close(Some(&vania), "1.0.76").await, StatusCode::NO_CONTENT);
+    assert_eq!(close(Some(&vania), "1.0.76").await, StatusCode::NO_CONTENT);
+    assert_eq!(seen(&vania).await, json!(["1.0.76"]));
+    assert_eq!(seen(&mira).await, json!([]));
+    assert_eq!(close(None, "1.0.76").await, StatusCode::UNAUTHORIZED);
+    for junk in ["", "1.0", "1.0.x", "1.0.76.1"] {
+        assert_eq!(close(Some(&vania), junk).await, StatusCode::BAD_REQUEST);
+    }
+}
+
 async fn forgot(app: &Router, ip: &str, body: Value) -> (StatusCode, String) {
     let request = Request::builder()
         .method("POST")
