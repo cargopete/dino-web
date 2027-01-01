@@ -28,6 +28,7 @@ import { WhatsNew } from "./WhatsNew";
 import { type DropOffer, offerFor, ProjectDrop } from "./ProjectDrop";
 import { ProjectView } from "./ProjectView";
 import { markdownOf } from "./SaveAsWord";
+import { ProductFeedback } from "./ProductFeedback";
 import { Sidebar } from "./Sidebar";
 import { SourceViewer, SourceViewerContext, type Viewed, viewed } from "./SourceViewer";
 import { Thread } from "./Thread";
@@ -38,6 +39,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
   // Unknown until the panel first loads it; kept fresh by the stream's memory events.
   const [memory, setMemory] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackSent, setFeedbackSent] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [help, setHelp] = useState<HelpProgress | null>(null);
   useEffect(() => {
@@ -178,6 +181,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         onSignOut={onSignOut}
         onDeleteAccount={onDeleteAccount}
         onMemory={close(() => setMemoryOpen(true))}
+        onFeedback={close(() => setFeedbackOpen(true))}
         onHelp={close(() => setHelpOpen(true))}
         help={help}
         projects={projects.projects}
@@ -208,6 +212,8 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
         />
       )}
       <WhatsNew />
+      {feedbackOpen && <ProductFeedback chatId={c.activeId} onClose={() => setFeedbackOpen(false)} onSent={() => { setFeedbackOpen(false); setFeedbackSent(true); }} />}
+      {feedbackSent && <div role="status" className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-line-hi bg-elev p-4 text-ink shadow-lg">Благодарим! Ще го прегледаме. <button type="button" aria-label="Затвори" onClick={() => setFeedbackSent(false)}>×</button></div>}
       {helpOpen && <HelpDancho onProgress={helpProgress} onClose={() => setHelpOpen(false)} />}
       {memoryOpen && <MemoryPanel memory={memory} onChange={setMemory} onClose={() => setMemoryOpen(false)} />}
       <main
@@ -269,6 +275,7 @@ export function ChatApp({ me, onUsage, onSignOut, onDeleteAccount }: Props) {
             {modeButton("ghost", IconGhost, t.ghostStart, t.ghostLeave)}
             {modeButton("sensitive", IconLock, t.sensitiveStart, t.sensitiveLeave)}
           </div>
+          <button type="button" onClick={() => setFeedbackOpen(true)} aria-haspopup="dialog" className="hidden rounded-md border border-line-hi px-3 py-2 text-sm text-ink hover:bg-elev md:block">Нещо не е както трябва?</button>
           {/* A phone's header has room for the title only if the two modes share a button. */}
           <div className="sm:hidden">
             <Menu

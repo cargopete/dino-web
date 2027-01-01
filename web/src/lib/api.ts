@@ -40,6 +40,8 @@ async function toError(res: Response): Promise<ApiError> {
 }
 
 export const api = {
+  productFeedback: (body: { message: string; chat_id: string | null; page: string; app_version: string; attach_chat: boolean }) =>
+    call<void>("/feedback", { method: "POST", body: JSON.stringify(body) }),
   listChats: () => call<ChatSummary[]>("/chats"),
   searchChats: (q: string, signal: AbortSignal) => call<ChatHit[]>(`/chats/search?q=${encodeURIComponent(q)}`, { signal }),
   createChat: (ghost = false, project?: string, agent?: string) =>

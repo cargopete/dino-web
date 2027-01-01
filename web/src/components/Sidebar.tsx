@@ -28,6 +28,7 @@ type Props = {
   onDeleteAccount: () => void;
   onMemory: () => void;
   onHelp: () => void;
+  onFeedback: () => void;
   help: HelpProgress | null;
   projects: ProjectSummary[];
   projectsFailed: boolean;
@@ -79,6 +80,7 @@ export function Sidebar({
   onDeleteAccount,
   onMemory,
   onHelp,
+  onFeedback,
   help,
   projects,
   projectsFailed,
@@ -337,6 +339,7 @@ export function Sidebar({
             )}
           </div>
         </nav>
+        <button type="button" onClick={onFeedback} aria-haspopup="dialog" className="mx-3 my-2 shrink-0 rounded-md border border-line-hi px-3 py-2 text-sm text-ink hover:bg-elev">Нещо не е както трябва?</button>
         <HelpButton progress={help} onOpen={onHelp} />
         <Account me={me} onSignOut={onSignOut} onDeleteAccount={onDeleteAccount} onMemory={onMemory} onHelp={onHelp} release={release} />
       </aside>

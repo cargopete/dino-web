@@ -17702,3 +17702,197 @@ async fn smart_routing_falls_back_when_the_first_provider_is_down_and_traces_the
     assert_eq!(trace["routing_reason"], "fallback", "{trace}");
     assert!(trace["history_tokens"].as_u64().unwrap() > 0, "{trace}");
 }
+
+#[allow(clippy::too_many_lines)]
+async fn product_feedback_validates_limits_and_requires_admin_for_listing() {
+    let factory = Arc::new(Factory {
+        scripts: Mutex::default(),
+        inputs: Arc::default(),
+        restored: Arc::default(),
+        tools_offered: Mutex::default(),
+        prompt: Mutex::default(),
+        stable: Mutex::default(),
+        models: Mutex::default(),
+        for_calls: AtomicUsize::default(),
+    });
+    let auth = crate::config::Auth::Password(crate::config::Password {
+        app_url: "https://dancho.example".into(),
+        cookie_domain: Some("dancho.example".into()),
+        signup_code: None,
+        alerter: None,
+    });
+    let pool = db::open(&temp_db()).await.unwrap();
+    let app = api::router(
+        Engine::new(pool.clone(), Tools::new(None), factory)
+            .with_auth(auth, 10)
+            .with_admins(vec!["root".into()]),
+    );
+    let (_, root, _) = account(&app, "register", "root", "root password").await;
+    let (_, writer, me) = account(&app, "register", "writer", "writer password").await;
+    let root = root.unwrap();
+    let writer = writer.unwrap();
+    let chat = db::create_chat(&pool, me["id"].as_str().unwrap(), None)
+        .await
+        .unwrap();
+    let payload = |message: &str, attach: bool| {
+        json!({
+            "message": message, "chat_id": chat.id, "page": "/chat", "app_version": "test",
+            "attach_chat": attach,
+        })
+    };
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/feedback",
+            None,
+            Some(payload("hello", false))
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for message in [String::new(), "   ".into(), "я".repeat(4001)] {
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/api/feedback",
+                Some(&writer),
+                Some(payload(&message, false))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let mut invalid = payload("missing chat", true);
+    invalid["chat_id"] = json!("missing");
+    assert_eq!(
+        call(&app, "POST", "/api/feedback", Some(&writer), Some(invalid))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/feedback",
+            Some(&root),
+            Some(payload("foreign chat", true))
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let mut unattached = payload("no chat", true);
+    unattached["chat_id"] = Value::Null;
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/feedback",
+            Some(&writer),
+            Some(unattached)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    for attach in [false, true] {
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/api/feedback",
+                Some(&writer),
+                Some(payload("  Благодаря  ", attach))
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    let uri = "/api/admin/feedback?since=2000-01-01T00:00:00Z";
+    assert_eq!(
+        call(&app, "GET", uri, None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(&app, "GET", uri, Some(&writer), None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _, body) = call(&app, "GET", uri, Some(&root), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows: Value = serde_json::from_str(&body).unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["chat_id"] == chat.id
+        && row["page"] == "/chat"
+        && row["app_version"] == "test"
+        && row["message"] == "Благодаря"));
+    assert!(rows.iter().any(|row| row["attach_chat"] == true));
+    assert!(rows.iter().any(|row| row["attach_chat"] == false));
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/api/admin/feedback?since=invalid",
+            Some(&root),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        "/api/admin/feedback?since=2999-01-01T00:00:00Z",
+        Some(&root),
+        None,
+    )
+    .await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!([]));
+    for _ in 0..8 {
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/api/feedback",
+                Some(&writer),
+                Some(payload(&"я".repeat(4000), false))
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/feedback",
+            Some(&writer),
+            Some(payload("eleventh", false))
+        )
+        .await
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/api/feedback",
+            Some(&root),
+            Some(json!({
+                "message": "another user", "page": "/", "app_version": "test", "attach_chat": false,
+            }))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+}
