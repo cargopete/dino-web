@@ -3069,9 +3069,17 @@ impl Engine {
 
     /// A dedicated proofreader can be configured independently of chat.
     pub(crate) fn proof_models(&self) -> Vec<&str> {
-        use crate::models::{BACKUP, LIGHT};
+        use crate::models::{BACKUP, DEEPSEEK, KIMI, LIGHT};
         let mut models: Vec<&str> = self.proofreader.as_deref().into_iter().collect();
-        if self.offer.claude {
+        if models.is_empty() {
+            return models;
+        }
+        for (model, offered) in [(DEEPSEEK, self.offer.deepseek), (KIMI, self.offer.moonshot)] {
+            if offered && !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        if self.offer.claude && matches!(self.proofreader.as_deref(), Some(BACKUP | LIGHT)) {
             for model in [BACKUP, LIGHT] {
                 if !models.contains(&model) {
                     models.push(model);

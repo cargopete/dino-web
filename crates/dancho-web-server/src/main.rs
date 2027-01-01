@@ -336,8 +336,8 @@ fn assemble(
             _ => None,
         });
     let engine = with_alerts(engine, config);
-    let engine = if config.anthropic_api_key.is_some() {
-        engine.with_proofreader(&config.proofread.model)
+    let engine = if let Some(model) = &config.proofread.model {
+        engine.with_proofreader(model)
     } else {
         engine
     };

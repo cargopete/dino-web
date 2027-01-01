@@ -35,8 +35,7 @@ pub enum Choice {
 
 impl Choice {
     /// `setting` is `DANCHO_WEB_RERANK`: `anthropic`, `deepseek`, `qwen` or `off`.
-    /// Unset, Qwen's reranker is kept where Qwen embeds, else Claude's where
-    /// there is an Anthropic key, else DeepSeek's.
+    /// Unset, DeepSeek is used when its key is present. Qwen requires explicit selection.
     pub fn choose(
         setting: Option<&str>,
         anthropic: bool,
@@ -44,13 +43,7 @@ impl Choice {
         qwen: bool,
     ) -> anyhow::Result<Option<Self>> {
         match setting.map(|s| s.trim().to_lowercase()).as_deref() {
-            None | Some("") => Ok(if anthropic {
-                Some(Self::Anthropic)
-            } else if deepseek {
-                Some(Self::DeepSeek)
-            } else {
-                None
-            }),
+            None | Some("") => Ok(if deepseek { Some(Self::DeepSeek) } else { None }),
             Some("off") => Ok(None),
             Some("anthropic") if anthropic => Ok(Some(Self::Anthropic)),
             Some("anthropic") => bail!("DANCHO_WEB_RERANK=anthropic needs ANTHROPIC_API_KEY"),
@@ -471,17 +464,18 @@ mod tests {
     fn the_key_on_hand_picks_the_reranker() {
         assert_eq!(
             Choice::choose(None, true, true, false).unwrap(),
-            Some(Choice::Anthropic)
+            Some(Choice::DeepSeek)
         );
         assert_eq!(
             Choice::choose(None, true, true, true).unwrap(),
-            Some(Choice::Anthropic)
+            Some(Choice::DeepSeek)
         );
         assert_eq!(
             Choice::choose(None, false, true, false).unwrap(),
             Some(Choice::DeepSeek)
         );
         assert_eq!(Choice::choose(None, false, false, false).unwrap(), None);
+        assert_eq!(Choice::choose(None, true, false, true).unwrap(), None);
         assert_eq!(Choice::choose(Some("off"), true, true, true).unwrap(), None);
         assert_eq!(
             Choice::choose(Some("anthropic"), true, false, true).unwrap(),

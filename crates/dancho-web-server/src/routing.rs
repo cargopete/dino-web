@@ -1,5 +1,5 @@
 //! Classify each turn independently of legacy request fields and saved pins.
-use crate::models::{self, BACKUP, DEEPSEEK, KIMI, LIGHT, Offer};
+use crate::models::{self, DEEPSEEK, KIMI, Offer};
 use dancho_protocol::ReasoningEffort::{self, High, Low, Medium};
 use serde::{Deserialize, Serialize};
 
@@ -122,11 +122,11 @@ impl Route {
         }
         let order: &[&str] = if call {
             effort = Low;
-            &[BACKUP, DEEPSEEK, KIMI]
+            &[DEEPSEEK, KIMI]
         } else if task == QuickQa {
-            &[DEEPSEEK, LIGHT]
+            &[DEEPSEEK, KIMI]
         } else {
-            &[KIMI, BACKUP]
+            &[KIMI, DEEPSEEK]
         };
         let available = |key: &&str| {
             models::routable(key, offer)
@@ -293,14 +293,13 @@ mod tests {
                         offer,
                         false,
                     );
-                    assert_eq!(route.is_some(), mask != 0);
+                    assert_eq!(route.is_some(), mask & 6 != 0);
                     if let Some(route) = route {
                         let mut next = Some(route.first());
                         for key in &route.chain {
                             assert_eq!(next, Some(key.as_str()));
                             assert!(match key.as_str() {
                                 KIMI => offer.moonshot,
-                                LIGHT | BACKUP => offer.claude,
                                 DEEPSEEK => offer.deepseek,
                                 _ => false,
                             });
@@ -317,23 +316,43 @@ mod tests {
 
     #[test]
     fn overrides_and_long_output() {
-        let claude = Offer {
-            claude: true,
-            ..Offer::default()
-        };
-        for (text, key) in [
-            ("hi", LIGHT),
-            ("prove", BACKUP),
-            ("Напиши есе", BACKUP),
-            ("weather", BACKUP),
-            ("debug", BACKUP),
-        ] {
-            let route = Route::select(text, Context::default(), claude, false).unwrap();
-            assert_eq!(route.first(), key);
-            assert_eq!(route.reason, Reason::Fallback);
+        for text in ["hi", "prove", "Напиши есе", "weather", "debug"] {
+            for (offer, key) in [
+                (
+                    Offer {
+                        deepseek: true,
+                        ..Offer::default()
+                    },
+                    DEEPSEEK,
+                ),
+                (
+                    Offer {
+                        moonshot: true,
+                        ..Offer::default()
+                    },
+                    KIMI,
+                ),
+            ] {
+                let route = Route::select(text, Context::default(), offer, false).unwrap();
+                assert_eq!(route.first(), key);
+                assert_eq!(route.reason == Reason::Fallback, route.requested != key);
+            }
+            assert!(
+                Route::select(
+                    text,
+                    Context::default(),
+                    Offer {
+                        claude: true,
+                        ..Offer::default()
+                    },
+                    false
+                )
+                .is_none()
+            );
         }
         let call = Route::select("prove", Context::default(), FULL, true).unwrap();
-        assert_eq!(call.first(), BACKUP);
+        assert_eq!(call.chain, [DEEPSEEK, KIMI]);
+        assert_eq!(call.reason, Reason::Override);
         assert_eq!(call.effort, Low);
         let project = Route::select(
             "hi",

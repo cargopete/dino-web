@@ -4117,13 +4117,13 @@ async fn sonnet_proofreads_a_finished_bulgarian_reply_and_only_its_marks_change(
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
-        Engine::new(pool.clone(), Tools::new(None), factory.clone()).with_offer(
-            crate::models::Offer {
+        Engine::new(pool.clone(), Tools::new(None), factory.clone())
+            .with_proofreader(crate::models::BACKUP)
+            .with_offer(crate::models::Offer {
                 claude: true,
                 moonshot: true,
                 ..Default::default()
-            },
-        ),
+            }),
     );
     let id = new_chat(&app).await;
     let (_, body) = send(
@@ -4183,10 +4183,12 @@ async fn ungrammatical_verse_is_corrected_without_excusing_it_as_poetry() {
     ]);
     let pool = db::open(&temp_db()).await.unwrap();
     let app = api::router(
-        Engine::new(pool, Tools::new(None), factory.clone()).with_offer(crate::models::Offer {
-            claude: true,
-            ..Default::default()
-        }),
+        Engine::new(pool, Tools::new(None), factory.clone())
+            .with_proofreader(crate::models::BACKUP)
+            .with_offer(crate::models::Offer {
+                claude: true,
+                ..Default::default()
+            }),
     );
     let id = new_chat(&app).await;
     let (_, body) = send(
@@ -4265,7 +4267,10 @@ async fn proof_case(
     scripts: Vec<Script>,
     offer: crate::models::Offer,
 ) -> (String, String, sqlx::SqlitePool, Arc<Factory>) {
-    proof_case_with(question, reply, scripts, offer, |engine| engine).await
+    proof_case_with(question, reply, scripts, offer, |engine| {
+        engine.with_proofreader(crate::models::BACKUP)
+    })
+    .await
 }
 
 /// [`proof_case`] with the engine set up further by `tune`.
@@ -4435,7 +4440,7 @@ async fn the_reply_survives_when_both_proofreaders_fail() {
 }
 
 #[tokio::test]
-async fn the_proofreaders_are_the_one_named_then_the_other_claude_on_offer_without_repeats() {
+async fn proofreaders_require_configuration_and_prefer_non_anthropic_fallbacks() {
     use crate::models::{BACKUP, LIGHT};
     let pool = db::open(&temp_db()).await.unwrap();
     let engine = |offer, named: Option<&str>| {
@@ -4446,7 +4451,19 @@ async fn the_proofreaders_are_the_one_named_then_the_other_claude_on_offer_witho
             None => e,
         }
     };
-    assert_eq!(engine(claude_offer(), None).proof_models(), [BACKUP, LIGHT]);
+    assert!(engine(claude_offer(), None).proof_models().is_empty());
+    let all = crate::models::Offer {
+        claude: true,
+        deepseek: true,
+        moonshot: true,
+    };
+    use crate::models::{DEEPSEEK, KIMI};
+    assert_eq!(engine(all, Some(DEEPSEEK)).proof_models(), [DEEPSEEK, KIMI]);
+    assert_eq!(engine(all, Some(KIMI)).proof_models(), [KIMI, DEEPSEEK]);
+    assert_eq!(
+        engine(all, Some(BACKUP)).proof_models(),
+        [BACKUP, DEEPSEEK, KIMI, LIGHT]
+    );
     assert_eq!(
         engine(claude_offer(), Some(LIGHT)).proof_models(),
         [LIGHT, BACKUP]
@@ -17351,5 +17368,29 @@ fn coding_prompts_are_not_plain_writing() {
         "Напиши приложение за разкази",
     ] {
         assert!(!crate::chat::plain_writing(prompt, true), "{prompt}");
+    }
+}
+
+#[tokio::test]
+async fn non_anthropic_proofreaders_accept_json_array_answers() {
+    for model in [crate::models::DEEPSEEK, crate::models::KIMI] {
+        let (reply, trace, _, factory) = proof_case_with(
+            "Разкажи ми за зимата",
+            POEM,
+            vec![vec![saying(r#"[{"old":"тихо","new":"тихичко"}]"#)]],
+            crate::models::Offer {
+                deepseek: true,
+                moonshot: true,
+                claude: false,
+            },
+            |engine| engine.with_proofreader(model),
+        )
+        .await;
+        assert!(reply.contains("тихичко"), "{reply}");
+        assert!(!trace.contains("unreadable"), "{trace}");
+        assert_eq!(
+            factory.models.lock().unwrap().last().map(String::as_str),
+            Some(model)
+        );
     }
 }
