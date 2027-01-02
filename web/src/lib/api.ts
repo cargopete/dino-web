@@ -28,7 +28,9 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "content-type": "application/json", ...init?.headers },
   });
   if (!res.ok) throw await toError(res);
-  return (res.status === 204 ? undefined : await res.json()) as T;
+  // Some routes answer 201 with no body, as well as the 204s.
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
 }
 
 async function toError(res: Response): Promise<ApiError> {

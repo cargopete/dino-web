@@ -78,6 +78,10 @@ impl Limits {
     };
 }
 
+/// Rounds a reply can earn back by writing or changing a document. Twelve pasted
+/// exam topics went in one call each and stopped at the ninth.
+const MAX_DOCUMENT_ROUNDS: usize = 24;
+
 /// Tool results are hollowed out before the history is saved: the answer that
 /// cited them stays, and a follow-up searches again. Keeping even four pages
 /// made a one-word "thanks" cost 34k input tokens.
@@ -394,6 +398,7 @@ pub struct Engine {
     /// What a research reply may spend, in USD at list price.
     pub research_cap: f64,
     pub offer: crate::models::Offer,
+    pub breaker: std::sync::Arc<crate::breaker::Breaker>,
     pub files: Option<Arc<Store>>,
     pub docgen: Option<Arc<crate::docs::DocGen>>,
     pub extractor: Option<Arc<crate::docs::Extractor>>,
@@ -517,6 +522,7 @@ struct Draft {
     kept: Vec<String>,
     /// Documents beside the chat written or changed in this reply.
     documents: Vec<String>,
+    document_rounds: usize,
     research: Research,
     /// The model's history is not what the person sees, so it is not to be saved.
     history_astray: bool,
@@ -828,6 +834,16 @@ impl Event {
             .ok()
             .and_then(|mut value| value.get_mut("data").map(Value::take))
             .unwrap_or(Value::Null)
+    }
+}
+
+fn note_provider(breaker: &crate::breaker::Breaker, model: &str, ok: bool) {
+    if let Some(provider) = crate::breaker::Provider::of(model) {
+        if ok {
+            breaker.success(provider);
+        } else {
+            breaker.failure(provider);
+        }
     }
 }
 
@@ -1169,6 +1185,7 @@ impl Engine {
                 moonshot: true,
                 ..Default::default()
             },
+            breaker: std::sync::Arc::new(crate::breaker::Breaker::default()),
             files: None,
             docgen: None,
             extractor: None,
@@ -2007,11 +2024,20 @@ impl Engine {
             limits: Limits::REPLY,
             kept: self.kept_pages(&job.chat.id).await,
             documents: Vec::new(),
+            document_rounds: 0,
             research: Research::default(),
             reranks: crate::rerank::Reply::default(),
             held: Vec::new(),
             recorder: Recorder::start(&job.model),
         };
+        // A continuation keeps the tier of the reply it continues, so a cut-off
+        // writing reply is still proofread and a light one is still not.
+        if let Ok(Some((_, saved))) = db::trace_for_reply(&self.pool, &job.message.id).await
+            && let Ok(saved) = serde_json::from_str::<crate::trace::Trace>(&saved)
+            && let Some(tier) = saved.tier
+        {
+            draft.recorder.set_tier(tier);
+        }
         let memory = self.memory(&job.user).await?;
         let account = match &memory {
             Some(_) => db::account_name(&self.accounts, &job.user).await?,
@@ -2573,11 +2599,15 @@ impl Engine {
             },
             kept: self.kept_pages(&ask.chat.id).await,
             documents: Vec::new(),
+            document_rounds: 0,
             research: Research::default(),
             reranks: crate::rerank::Reply::default(),
             held: Vec::new(),
             recorder: Recorder::start(model),
         };
+        if let Some(provider) = crate::breaker::Provider::of(model) {
+            let _ = self.breaker.allow(provider);
+        }
         let effort = ask.route.effort(model);
         draft.recorder.route(&ask.route, effort);
         let memory = self.memory(&ask.user).await?;
@@ -2700,6 +2730,7 @@ impl Engine {
         let mut session = match made {
             Ok(session) => session,
             Err(error) => {
+                note_provider(&self.breaker, model, false);
                 return Ok(Attempt {
                     model: model.to_owned(),
                     session: None,
@@ -2769,6 +2800,10 @@ impl Engine {
         let ending = self
             .make_claim_good(session.as_mut(), (ask.lang, ending, 0), tx, &mut draft)
             .await;
+        note_provider(&self.breaker, model, !matches!(ending, Ending::Failed(_)));
+        for note in &ask.route.notes {
+            draft.recorder.note(note.clone());
+        }
         Ok(Attempt {
             model: model.to_owned(),
             session: Some(session),
@@ -2848,7 +2883,13 @@ impl Engine {
             if lang == Lang::Bg {
                 let flagged = !reply_text::foreign_words(&text, lang).is_empty();
                 // By the level asked for, not the writer; Light stays cheap, as Chief chose on 2026-11-23.
-                let text = if call || (!flagged && crate::models::is_light(asked)) {
+                // A short question stays light even when a photo puts it in the vision tier.
+                let light = recorder.task() == Some(crate::routing::Task::QuickQa)
+                    || recorder.tier() == Some(crate::routing::Tier::Light)
+                    || (recorder.tier().is_none()
+                        && recorder.task().is_none()
+                        && crate::models::is_light(asked));
+                let text = if call || (!flagged && light) {
                     text
                 } else {
                     self.proofread(text, flagged, question, recorder).await
@@ -3078,8 +3119,19 @@ impl Engine {
 
     /// A dedicated proofreader can be configured independently of chat.
     pub(crate) fn proof_models(&self) -> Vec<&str> {
-        use crate::models::{BACKUP, DEEPSEEK, KIMI, LIGHT};
-        let mut models: Vec<&str> = self.proofreader.as_deref().into_iter().collect();
+        use crate::models::{DEEPSEEK, KIMI, LIGHT};
+        if self.proofreader.is_none() {
+            return Vec::new();
+        }
+        let mut models: Vec<&str> = Vec::new();
+        if self.offer.claude {
+            models.push(LIGHT);
+        }
+        if let Some(model) = self.proofreader.as_deref()
+            && !models.contains(&model)
+        {
+            models.push(model);
+        }
         if models.is_empty() {
             return models;
         }
@@ -3088,12 +3140,8 @@ impl Engine {
                 models.push(model);
             }
         }
-        if self.offer.claude && matches!(self.proofreader.as_deref(), Some(BACKUP | LIGHT)) {
-            for model in [BACKUP, LIGHT] {
-                if !models.contains(&model) {
-                    models.push(model);
-                }
-            }
+        if self.offer.claude && !models.contains(&crate::models::SONNET) {
+            models.push(crate::models::SONNET);
         }
         models
     }
@@ -3644,7 +3692,7 @@ impl Engine {
                     narration = said;
                 }
             }
-            let rounds = draft.limits.rounds;
+            let rounds = draft.limits.rounds + draft.document_rounds;
             if round == rounds {
                 return Ending::Failed(format!("stopped after {rounds} rounds of tools"));
             }
@@ -3830,6 +3878,13 @@ impl Engine {
         }
         let outcomes = self.take_notes(calls, outcomes, draft).await;
         let out_of_time = draft.out_of_time();
+        // Only a round that did nothing but save, and saved, costs no round.
+        let saved = outcomes
+            .iter()
+            .all(|(outcome, _)| matches!(outcome, Outcome::Document(Ok(_))));
+        let earned = saved && draft.document_rounds < MAX_DOCUMENT_ROUNDS;
+        draft.document_rounds += usize::from(earned);
+        let last_round = rounds_left == 0 && !earned;
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
             let outcome = match outcome {
@@ -3884,9 +3939,16 @@ impl Engine {
                 let notes = self.file_notes(call, file, draft, rounds_left).await;
                 done.output.content.push_str(&notes);
             }
-            done.output
-                .content
-                .push_str(&budget_note(call, draft, rounds_left == 0, out_of_time));
+            // The time limit is on looking things up: a document half saved
+            // must not be told to answer.
+            let saving = matches!(call.name.as_str(), WRITE_DOCUMENT | EDIT_DOCUMENT)
+                && !done.output.is_error;
+            done.output.content.push_str(&budget_note(
+                call,
+                draft,
+                last_round,
+                out_of_time && !saving,
+            ));
             // Recorded before anything is sent, so a browser that leaves mid-round
             // does not take the record with it.
             draft.recorder.tool(ToolTrace {
@@ -7173,7 +7235,7 @@ fn panel_definitions() -> [ToolDefinition; 2] {
 /// "the second section" can be changed by exact passages.
 /// Study material the person pasted or attached stays in the chat even when
 /// writing it into a document failed, so summaries and tests use all of it.
-const SAVED_MATERIAL_RULE: &str = "\n\nWhen the person asks about material they saved, sent or      kept for later, such as topics pasted one by one for an exam, the saved material is      everything they wrote or pasted in this chat, together with every document in this chat      and every attached file. A summary of it covers all of it, including parts that were not      written into a document or that a document tool failed to save; do not leave a pasted      part out because it is missing from a document, and do not say it was not saved. The      pasted messages are still in this conversation: use them. When the person asks to be      tested, for example Тествай ме, ask one question at a time and grade each answer before      the next question, unless they ask for a full test or a set of questions at once.";
+pub(crate) const SAVED_MATERIAL_RULE: &str = "\n\nWhen the person asks about material they saved, sent or      kept for later, such as topics pasted one by one for an exam, the saved material is      everything they wrote or pasted in this chat, together with every document in this chat      and every attached file. A summary of it covers all of it, including parts that were not      written into a document or that a document tool failed to save; do not leave a pasted      part out because it is missing from a document, and do not say it was not saved. The      pasted messages are still in this conversation: use them. When the person asks to be      tested, for example Тествай ме, ask one question at a time and grade each answer before      the next question, unless they ask for a full test or a set of questions at once. When you answer from pasted material, quote every figure, unit and currency exactly as it is written there, for example 3,47 лв. stays 3,47 лв.; do not convert a currency and do not replace the pasted figure with a converted one. When the person asks you to save pasted material into a document, save all of it, word for word. If it does not fit in one write_document call, write the first part and keep adding the rest with edit_document in the same reply until every pasted part is in the document; do not stop after the first part and do not say the material is too long for one turn.";
 
 fn panel_rule(listed: &[(String, String, i64)], open: Option<&(&str, String, String)>) -> String {
     use std::fmt::Write as _;
