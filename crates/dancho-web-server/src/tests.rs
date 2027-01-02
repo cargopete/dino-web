@@ -4147,6 +4147,96 @@ async fn a_reply_out_of_time_searches_no_more_and_is_told_to_answer() {
     assert_eq!(done["offer_research"], true);
 }
 
+/// Writes a document, then runs `edits` in a second reply whose time for
+/// searching is already spent. Returns that reply's events, what the model was
+/// given back, and the saved text.
+async fn edits_after_the_deadline(
+    edits: impl Fn(&str) -> Vec<Vec<ModelEvent>>,
+) -> (Vec<(String, Value)>, Vec<TurnInput>, String) {
+    let factory = scripted(vec![vec![
+        calling(
+            "w1",
+            "write_document",
+            json!({ "title": "Теми", "markdown": "# Теми\n\n[край]" }),
+        ),
+        saying("Започнах."),
+    ]]);
+    let pool = db::open(&temp_db()).await.unwrap();
+    let engine = Engine::new(pool, Tools::new(None), factory.clone())
+        .with_research_budget(std::time::Duration::ZERO);
+    let app = api::router(engine);
+    let chat = new_chat(&app).await;
+    let uri = format!("/api/chats/{chat}/messages");
+    let (_, body) = send(&app, "POST", &uri, Some(json!({ "content": "Документ" }))).await;
+    let events = sse_events(&body);
+    let written = &events.iter().find(|(n, _)| n == "document").unwrap().1;
+    let id = written["id"].as_str().unwrap().to_owned();
+
+    let mut script = edits(&id);
+    script.push(saying("Готово."));
+    factory.scripts.lock().unwrap().push_back(script);
+    factory.inputs.lock().unwrap().clear();
+    let (_, body) = send(
+        &app,
+        "POST",
+        &uri,
+        Some(json!({ "content": "Всичките 12" })),
+    )
+    .await;
+    let events = sse_events(&body);
+    let inputs = factory.inputs.lock().unwrap().drain(..).collect();
+    let (_, doc) = send(&app, "GET", &format!("/api/documents/{id}"), None).await;
+    let doc: Value = serde_json::from_str(&doc).unwrap();
+    (events, inputs, doc["markdown"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn twelve_topics_are_saved_in_one_reply_past_the_deadline() {
+    let (events, inputs, markdown) = edits_after_the_deadline(|id| {
+        (1..=12)
+            .map(|n| {
+                let replace = format!("Тема {n}.\n\n[край]");
+                calling(
+                    &format!("e{n}"),
+                    "edit_document",
+                    json!({ "id": id, "edits": [{ "find": "[край]", "replace": replace }] }),
+                )
+            })
+            .collect()
+    })
+    .await;
+    for n in 1..=12 {
+        assert!(markdown.contains(&format!("Тема {n}.")), "{markdown}");
+    }
+    let done = &events.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(done["content"], "Готово.");
+    for input in inputs {
+        if let TurnInput::ToolResults { results, .. } = input {
+            let said = &results[0].output.content;
+            assert!(!said.contains("Answer now"), "{said}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn edits_that_fail_earn_no_more_rounds() {
+    let (events, inputs, _) = edits_after_the_deadline(|id| {
+        (1..=9)
+            .map(|n| {
+                calling(
+                    &format!("e{n}"),
+                    "edit_document",
+                    json!({ "id": id, "edits": [{ "find": "липсва", "replace": "x" }] }),
+                )
+            })
+            .collect()
+    })
+    .await;
+    // The question and eight results; the ninth call is never run.
+    assert_eq!(inputs.len(), 9);
+    assert_eq!(events.iter().filter(|(n, _)| n == "tool_done").count(), 8);
+}
+
 #[tokio::test]
 async fn words_in_another_script_are_rewritten_in_bulgarian() {
     let factory = scripted(vec![

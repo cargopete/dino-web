@@ -78,6 +78,10 @@ impl Limits {
     };
 }
 
+/// Rounds a reply can earn back by writing or changing a document. Twelve pasted
+/// exam topics went in one call each and stopped at the ninth.
+const MAX_DOCUMENT_ROUNDS: usize = 24;
+
 /// Tool results are hollowed out before the history is saved: the answer that
 /// cited them stays, and a follow-up searches again. Keeping even four pages
 /// made a one-word "thanks" cost 34k input tokens.
@@ -518,6 +522,7 @@ struct Draft {
     kept: Vec<String>,
     /// Documents beside the chat written or changed in this reply.
     documents: Vec<String>,
+    document_rounds: usize,
     research: Research,
     /// The model's history is not what the person sees, so it is not to be saved.
     history_astray: bool,
@@ -2019,6 +2024,7 @@ impl Engine {
             limits: Limits::REPLY,
             kept: self.kept_pages(&job.chat.id).await,
             documents: Vec::new(),
+            document_rounds: 0,
             research: Research::default(),
             reranks: crate::rerank::Reply::default(),
             held: Vec::new(),
@@ -2593,6 +2599,7 @@ impl Engine {
             },
             kept: self.kept_pages(&ask.chat.id).await,
             documents: Vec::new(),
+            document_rounds: 0,
             research: Research::default(),
             reranks: crate::rerank::Reply::default(),
             held: Vec::new(),
@@ -3685,7 +3692,7 @@ impl Engine {
                     narration = said;
                 }
             }
-            let rounds = draft.limits.rounds;
+            let rounds = draft.limits.rounds + draft.document_rounds;
             if round == rounds {
                 return Ending::Failed(format!("stopped after {rounds} rounds of tools"));
             }
@@ -3871,6 +3878,13 @@ impl Engine {
         }
         let outcomes = self.take_notes(calls, outcomes, draft).await;
         let out_of_time = draft.out_of_time();
+        // Only a round that did nothing but save, and saved, costs no round.
+        let saved = outcomes
+            .iter()
+            .all(|(outcome, _)| matches!(outcome, Outcome::Document(Ok(_))));
+        let earned = saved && draft.document_rounds < MAX_DOCUMENT_ROUNDS;
+        draft.document_rounds += usize::from(earned);
+        let last_round = rounds_left == 0 && !earned;
         let mut results = Vec::with_capacity(calls.len());
         for (call, (outcome, took)) in calls.iter().zip(outcomes) {
             let outcome = match outcome {
@@ -3925,9 +3939,16 @@ impl Engine {
                 let notes = self.file_notes(call, file, draft, rounds_left).await;
                 done.output.content.push_str(&notes);
             }
-            done.output
-                .content
-                .push_str(&budget_note(call, draft, rounds_left == 0, out_of_time));
+            // The time limit is on looking things up: a document half saved
+            // must not be told to answer.
+            let saving = matches!(call.name.as_str(), WRITE_DOCUMENT | EDIT_DOCUMENT)
+                && !done.output.is_error;
+            done.output.content.push_str(&budget_note(
+                call,
+                draft,
+                last_round,
+                out_of_time && !saving,
+            ));
             // Recorded before anything is sent, so a browser that leaves mid-round
             // does not take the record with it.
             draft.recorder.tool(ToolTrace {
